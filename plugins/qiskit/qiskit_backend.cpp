@@ -12,6 +12,23 @@
  * and simulators.
  */
 
+#include <memory>
+
 #include "qiskit.h"
 
 #include "quantfx/core/backend.hpp"
+#include "quantfx/core/registry.hpp"
+
+class QiskitBackend : public quantfx::IBackend {
+
+    std::string name() const override { return "qiskit"; }
+
+  quantfx::Result run(const quantfx::Circuit& circuit, const quantfx::RunOptions& opts) override {
+    quantfx::Result r;
+    return r;
+  }
+};
+
+extern "C" void qfx_register_plugin(quantfx::BackendRegistry* reg) {
+  reg->register_backend("echo", [](){ return std::make_unique<QiskitBackend>(); });
+}
