@@ -4,5 +4,5 @@ cmake_minimum_required(VERSION 3.20)
 
 set(CMAKE_FOLDER extern)
 
-# add_subdirectory(qiskitc)
-add_subdirectory(qiskit)
+add_subdirectory(qiskit-run)
+# add_subdirectory(qiskit)
