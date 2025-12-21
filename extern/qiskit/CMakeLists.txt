@@ -1,5 +1,8 @@
 #=============================================================================
 # Adds qiskit SDK
+# TODO: If only a plugin relies on this,
+# then maybe we move this from global dependencies
+# to local plugin dependency?
 
 cmake_minimum_required(VERSION 3.20)
 
