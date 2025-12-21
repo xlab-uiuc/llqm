@@ -20,6 +20,7 @@ ExternalProject_Add(qiskit_extern
   GIT_TAG main
   GIT_PROGRESS true
   GIT_SHALLOW true
+  UPDATE_DISCONNECTED ON
   CONFIGURE_COMMAND make cheader
   BUILD_COMMAND make c
   BUILD_IN_SOURCE true
