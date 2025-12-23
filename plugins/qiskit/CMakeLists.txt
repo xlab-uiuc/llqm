@@ -1,10 +1,12 @@
-add_library(qfx_backend_qiskit SHARED qiskit_backend.cpp)
+add_library(qiskit_plugin SHARED qiskit_backend.cpp)
 
-target_link_libraries(qfx_backend_qiskit PRIVATE quantfx qiskit_ibm_runtime qiskit)
+target_include_directories(qiskit_plugin PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
 
-target_include_directories(qfx_backend_qiskit PRIVATE include)
+target_link_libraries(qiskit_plugin PRIVATE quantfx qiskit_ibm_runtime qiskit)
 
-set_target_properties(qfx_backend_qiskit PROPERTIES
-OUTPUT_NAME "qfx_backend_qiskit"
+set_target_properties(qiskit_plugin PROPERTIES
+OUTPUT_NAME "qiskit_plugin"
 BUILD_RPATH "\$ORIGIN"
 )
