@@ -24,116 +24,46 @@
 #include "quantfx/core/backend.hpp"
 #include "quantfx/core/registry.hpp"
 
-namespace {
-
-// Helper function to map quantfx OpType to QkGate
-QkGate map_optype_to_qkgate(quantfx::OpType op) {
-  switch (op) {
-    case quantfx::OpType::H:
-      return QkGate_H;
-    case quantfx::OpType::X:
-      return QkGate_X;
-    case quantfx::OpType::RX:
-      return QkGate_RX;
-    case quantfx::OpType::RZ:
-      return QkGate_RZ;
-    case quantfx::OpType::CX:
-      return QkGate_CX;
-    default:
-      throw std::runtime_error("Unsupported gate type for conversion to qiskit");
-  }
-}
-
-// Convert quantfx::Circuit to QkCircuit
-QkCircuit* convert_to_qiskit_circuit(const quantfx::Circuit& circuit) {
-  // Create new qiskit circuit with the same number of qubits and classical bits
-  QkCircuit* qc = qk_circuit_new(circuit.num_qubits, circuit.num_clbits);
-  if (!qc) {
-    throw std::runtime_error("Failed to create qiskit circuit");
-  }
-
-  // Convert each instruction
-  for (const auto& inst : circuit.insts) {
-    switch (inst.op) {
-      case quantfx::OpType::H:
-      case quantfx::OpType::X:
-      case quantfx::OpType::RX:
-      case quantfx::OpType::RZ: {
-        // Single qubit gate
-        uint32_t qubits[1] = { static_cast<uint32_t>(inst.q0) };
-        double params[1] = { inst.theta };
-        QkExitCode res = qk_circuit_gate(qc, map_optype_to_qkgate(inst.op), 
-                                         qubits, 
-                                         (inst.op == quantfx::OpType::RX || inst.op == quantfx::OpType::RZ) ? params : nullptr);
-        if (res != QkExitCode_Success) {
-          qk_circuit_free(qc);
-          throw std::runtime_error("Failed to add gate to qiskit circuit");
-        }
-        break;
-      }
-      case quantfx::OpType::CX: {
-        // Two qubit gate
-        uint32_t qubits[2] = { static_cast<uint32_t>(inst.q0), static_cast<uint32_t>(inst.q1) };
-        QkExitCode res = qk_circuit_gate(qc, QkGate_CX, qubits, nullptr);
-        if (res != QkExitCode_Success) {
-          qk_circuit_free(qc);
-          throw std::runtime_error("Failed to add CX gate to qiskit circuit");
-        }
-        break;
-      }
-      case quantfx::OpType::MEASURE: {
-        // Measurement
-        QkExitCode res = qk_circuit_measure(qc, static_cast<uint32_t>(inst.q0), static_cast<uint32_t>(inst.c));
-        if (res != QkExitCode_Success) {
-          qk_circuit_free(qc);
-          throw std::runtime_error("Failed to add measurement to qiskit circuit");
-        }
-        break;
-      }
-      case quantfx::OpType::BARRIER: {
-        // Barrier - apply to all qubits
-        std::vector<uint32_t> all_qubits(circuit.num_qubits);
-        for (int i = 0; i < circuit.num_qubits; i++) {
-          all_qubits[i] = i;
-        }
-        QkExitCode res = qk_circuit_barrier(qc, all_qubits.data(), all_qubits.size());
-        if (res != QkExitCode_Success) {
-          qk_circuit_free(qc);
-          throw std::runtime_error("Failed to add barrier to qiskit circuit");
-        }
-        break;
-      }
-      case quantfx::OpType::NOP:
-        // Skip NOP
-        break;
-      default:
-        qk_circuit_free(qc);
-        throw std::runtime_error("Unsupported operation type");
-    }
-  }
-
-  return qc;
-}
-
-} // anonymous namespace
+#include "conv.hpp"
 
 class QiskitBackend : public quantfx::IBackend {
+private:
+
+  /// The circuit we are submitting
+  QkCircuit* qc = nullptr;
+
+  /// IBM service to utilize
+  Service* service = nullptr;
+
+public:
+
+  /**
+   * @brief Initializes the IBM service structure
+   * 
+   * We create the service structure via the IBM C runtime,
+   * and we save the pointer for later use.
+   *
+   * @return int32_t Result code, 0 for success and failure otherwise
+   */
+  int32_t init_service() {
+
+    return qkrt_service_new(&service);
+  }
 
   std::string name() const override { return "qiskit"; }
 
   quantfx::Result run(const quantfx::Circuit& circuit, const quantfx::RunOptions& opts) override {
     quantfx::Result result;
-    
-    // Convert quantfx circuit to qiskit circuit
-    QkCircuit* qc = nullptr;
+
+    // Convert the circuit into the qiskit format
+
     try {
-      qc = convert_to_qiskit_circuit(circuit);
+      qc = quantfx::qiskit::convert_to_qiskit_circuit(circuit);
     } catch (const std::exception& e) {
       throw std::runtime_error(std::string("Circuit conversion failed: ") + e.what());
     }
 
     // Initialize IBM Runtime service
-    Service* service = nullptr;
     int32_t res = qkrt_service_new(&service);
     if (res != 0) {
       qk_circuit_free(qc);
