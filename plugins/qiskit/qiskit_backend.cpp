@@ -12,6 +12,7 @@
  * and simulators.
  */
 
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -25,6 +26,8 @@
 #include "quantfx/core/registry.hpp"
 
 #include "conv.hpp"
+#include "back.hpp"
+#include "job.hpp"
 
 class QiskitBackend : public quantfx::IBackend {
 private:
@@ -35,7 +38,105 @@ private:
   /// IBM service to utilize
   Service* service = nullptr;
 
+  /// Backend results from searching
+  quantfx::qiskit::BackendCollection backc;
+
+  /// Current job we are working with
+  quantfx::qiskit::Job jobv;
+
+  /// Backend instance to utilize
+  quantfx::qiskit::Backend* back = nullptr;
+
 public:
+
+  QiskitBackend() =default;
+
+  /**
+   * @brief Destroy the Qiskit Backend object
+   *
+   * We free any components in use,
+   * if they exist.
+   * 
+   */
+  ~QiskitBackend() {
+
+    if (service != nullptr) {
+
+      qkrt_service_free(service);
+    }
+
+    // TODO: We should probably define a qiskit circuit
+    // class to provide this functionality for us
+
+    if (qc != nullptr) {
+
+      qk_circuit_free(qc);
+    }
+  }
+
+  std::string name() const override { return "qiskit"; }
+
+  /**
+   * @brief Preforms a backend search and returns results
+   *
+   * This will preform a backend search in the qiskit C runtime API,
+   * and will save the results to the internal backend instance.
+   *
+   * Once this is called, any previous backends you utilize
+   * will be INVALID!
+   * Be sure to discard any previous backends you are using
+   * after calling this method.
+   * 
+   * @return quantfx::qiskit::BackendCollection& Backend search results
+   */
+  quantfx::qiskit::BackendCollection& backends() {
+
+    // First, we need to manually clear any set backends,
+    // as soon they will become invalid
+
+    back = nullptr;
+
+    // Next, manually free the current collection
+
+    backc.free();
+
+    // Next, prefrom a backend search
+    // TODO: Preform error checking here
+
+    BackendSearchResults* backends = nullptr;
+    int32_t res = qkrt_backend_search(&backends, service);
+
+    // Save the backend pointer to the collection
+
+    backc.backend(backends);
+
+    return backc;
+  }
+
+  /**
+   * @brief Sets the backend to utilize
+   *
+   * We take in a reference to the backend component,
+   * which you can get from the BackendCollection.
+   * 
+   * @param back Backend to utilize
+   */
+  void backend(quantfx::qiskit::Backend& bck) {
+
+    back = &bck;
+  }
+
+  /**
+   * @brief Gets the current job instance
+   *
+   * If a job is currently running,
+   * you can get the instance to check it's status code.
+   * 
+   * @return quantfx::qiskit::Job& Job instance
+   */
+  quantfx::qiskit::Job& job() {
+    return jobv;
+  }
 
   /**
    * @brief Initializes the IBM service structure
@@ -47,13 +148,22 @@ public:
    */
   int32_t init_service() {
 
-    return qkrt_service_new(&service);
-  }
+    // Create the service instance
+    // TODO: Error correction
 
-  std::string name() const override { return "qiskit"; }
+    int32_t res = qkrt_service_new(&service);
+
+    // Set the service in the job
+
+    jobv.service(service);
+
+    return res;
+  }
 
   quantfx::Result run(const quantfx::Circuit& circuit, const quantfx::RunOptions& opts) override {
     quantfx::Result result;
+
+    int32_t res = 0;
 
     // Convert the circuit into the qiskit format
 
@@ -64,60 +174,56 @@ public:
     }
 
     // Initialize IBM Runtime service
-    int32_t res = qkrt_service_new(&service);
-    if (res != 0) {
-      qk_circuit_free(qc);
-      throw std::runtime_error("Failed to create IBM Runtime service");
-    }
+    // int32_t res = qkrt_service_new(&service);
+    // if (res != 0) {
+    //   qk_circuit_free(qc);
+    //   throw std::runtime_error("Failed to create IBM Runtime service");
+    // }
 
     // Search for available backends
-    BackendSearchResults* backends = nullptr;
-    res = qkrt_backend_search(&backends, service);
-    if (res != 0) {
-      qkrt_service_free(service);
-      qk_circuit_free(qc);
-      throw std::runtime_error("Failed to search for backends");
-    }
+    // BackendSearchResults* backends = nullptr;
+    // res = qkrt_backend_search(&backends, service);
+    // if (res != 0) {
+    //   qkrt_service_free(service);
+    //   qk_circuit_free(qc);
+    //   throw std::runtime_error("Failed to search for backends");
+    // }
 
     // Get the least busy backend
-    Backend* backend = qkrt_backend_search_results_least_busy(backends);
-    if (!backend) {
-      qkrt_backend_search_results_free(backends);
-      qkrt_service_free(service);
-      qk_circuit_free(qc);
-      throw std::runtime_error("No available backends found");
-    }
+    // Backend* backend = qkrt_backend_search_results_least_busy(backends);
+    // if (!backend) {
+    //   qkrt_backend_search_results_free(backends);
+    //   qkrt_service_free(service);
+    //   qk_circuit_free(qc);
+    //   throw std::runtime_error("No available backends found");
+    // }
 
     // Get backend name for logging
-    char* backend_name = qkrt_backend_name(backend);
+    std::string backend_name = back->name();
 
     // Submit job to IBM Runtime
-    Job* job = nullptr;
-    res = qkrt_sampler_job_run(&job, service, backend, qc, 
+    Job* jobp = nullptr;
+    res = qkrt_sampler_job_run(&jobp, service, *back, qc, 
                                static_cast<int32_t>(opts.shots), nullptr);
     
-    // Free backend name string
-    if (backend_name) {
-      qkrt_str_free(backend_name);
-    }
+    // Save the job to the job instance
+
+    jobv.job(jobp);
 
     if (res != 0) {
-      qkrt_backend_search_results_free(backends);
-      qkrt_service_free(service);
-      qk_circuit_free(qc);
-      throw std::runtime_error("Failed to submit job to IBM Runtime");
+      // TODO: Error correction
     }
 
     // Poll for job completion
     uint32_t status = 0;
     while (true) {
-      res = qkrt_job_status(&status, service, job);
+      res = jobv.status();
       if (res != 0) {
-        qkrt_job_free(job);
-        qkrt_backend_search_results_free(backends);
-        qkrt_service_free(service);
-        qk_circuit_free(qc);
-        throw std::runtime_error("Failed to get job status");
+        // qkrt_job_free(job);
+        // qkrt_backend_search_results_free(backends);
+        // qkrt_service_free(service);
+        // qk_circuit_free(qc);
+        // throw std::runtime_error("Failed to get job status");
       }
 
       // Status codes: 0 = Pending, 1 = Running, 2 = Completed, 3+ = Error states
@@ -131,11 +237,10 @@ public:
 
     // Check if job completed successfully
     if (status != 2) {
-      qkrt_job_free(job);
-      qkrt_backend_search_results_free(backends);
-      qkrt_service_free(service);
-      qk_circuit_free(qc);
-      throw std::runtime_error("Job failed with status: " + std::to_string(status));
+      // qkrt_job_free(job);
+      // qkrt_service_free(service);
+      // qk_circuit_free(qc);
+      // throw std::runtime_error("Job failed with status: " + std::to_string(status));
     }
 
     // Fetch results
@@ -143,7 +248,6 @@ public:
     res = qkrt_job_results(&samples, service, job);
     if (res != 0) {
       qkrt_job_free(job);
-      qkrt_backend_search_results_free(backends);
       qkrt_service_free(service);
       qk_circuit_free(qc);
       throw std::runtime_error("Failed to fetch job results");
@@ -163,9 +267,6 @@ public:
     // Cleanup
     qkrt_samples_free(samples);
     qkrt_job_free(job);
-    qkrt_backend_search_results_free(backends);
-    qkrt_service_free(service);
-    qk_circuit_free(qc);
 
     return result;
   }
