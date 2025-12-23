@@ -19,6 +19,9 @@
 #include <qiskit_ibm_runtime/qiskit_ibm_runtime.h>
 #include <vector>
 
+// Forward declaration for friend
+class QiskitBackend;
+
 namespace quantfx::qiskit {
 
 /**
@@ -39,10 +42,26 @@ namespace quantfx::qiskit {
 class Backend {
 private:
 
+    /// QiskitBackend is a friend (defined in global namespace)
+    friend class ::QiskitBackend;
+
     /// Backend handle we are managing
     /// We do NOT free this, the backend collection
     /// will handle this for us
     ::Backend* back = nullptr;
+
+protected:
+
+    /**
+     * @brief Implicit conversion to backend pointer*
+     *
+     * This will convert this instance into a proper
+     * qiskit backend pointer.
+     * We are protected, so we can only be used
+     * by friend classes.
+     * 
+     */
+    operator ::Backend*() const { return back; }
 
 public:
 
@@ -102,6 +121,9 @@ public:
 class BackendCollection {
 private:
 
+    /// QiskitBackend is a friend (defined in global namespace)
+    friend class ::QiskitBackend;
+
     /// Collection of backend instances
     BackendSearchResults* back = nullptr;
 
@@ -138,10 +160,68 @@ private:
         }
     }
 
+protected:
+
+    /**
+     * @brief Frees the underlying backend pointer
+     *
+     * This will DESTROY the backend pointer
+     * and make it unusable from now on.
+     * The only way to make this class workable again
+     * is to set the backend pointer again.
+     *
+     * If the backend pointer is nullptr
+     * (if this class was default constructed)
+     * then we do nothing here.
+     * 
+     */
+    void free() {
+
+        if (back != nullptr) {
+
+            // We must call the qiskit runtime function here,
+            // as it preforms many under the hood operations
+            qkrt_backend_search_results_free(back);
+        }
+    }
+
+    /**
+     * @brief Sets the backend pointer
+     *
+     * This will configure the backend pointer,
+     * effectively making this class take ownership over it.
+     * We will NOT free the old pointer if set,
+     * so it is highly recommended to only use this method
+     * if you used the default constructor! 
+     * 
+     * @param backs New backend result to take ownership over
+     */
+    void backend(BackendSearchResults* backs) {
+
+        // Set the backend result pointer
+
+        back = backs;
+
+        // Initialize our structures
+
+        init_collection();
+    }
+
+    /**
+     * @brief Gets the backend pointer
+     *
+     * This will return the backend pointer.
+     * It is highly recommended NOT to work with or free this value,
+     * as not doing so could cause trouble.
+     * Only trusted classes are allowed to interact with this value
+     * 
+     * @return BackendSearchResults* 
+     */
+    BackendSearchResults* backend() const { return back; }
+
 public:
 
-    /// Delete default constructor, we NEED the backend pointer
-    BackendCollection() =delete;
+    BackendCollection() =default;
 
     /**
      * @brief Creates a collection from the backend search results
@@ -162,9 +242,7 @@ public:
      */
     ~BackendCollection() {
 
-        // We must call the qiskit runtime function here,
-        // as it preforms many under the hood operations
-        qkrt_backend_search_results_free(back);
+        free();
     }
 
     /**
@@ -190,6 +268,16 @@ public:
      */
     std::vector<Backend>& data() {
         return backends;
+    }
+
+    /**
+     * @brief Gets the least busy backend in this collection
+     * 
+     * @return Backend Least busy backend
+     */
+    Backend least_busy() {
+
+        return {qkrt_backend_search_results_least_busy(back)};
     }
 };
 
