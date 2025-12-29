@@ -86,6 +86,16 @@ protected:
         servicep = serv;
     }
 
+    /**
+     * @brief Implicit conversion to job pointer
+     *
+     * This will convert this instance into a proper
+     * qiskit job pointer.
+     * We are protected, so we can only be used by friend classes.
+     * 
+     */
+    operator::Job*() const { return jobp; }
+
 public:
 
     Job() =default;

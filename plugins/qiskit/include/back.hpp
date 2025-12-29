@@ -53,7 +53,7 @@ private:
 protected:
 
     /**
-     * @brief Implicit conversion to backend pointer*
+     * @brief Implicit conversion to backend pointer
      *
      * This will convert this instance into a proper
      * qiskit backend pointer.
