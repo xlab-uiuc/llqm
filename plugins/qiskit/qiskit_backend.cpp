@@ -245,12 +245,12 @@ public:
 
     // Fetch results
     Samples* samples = nullptr;
-    res = qkrt_job_results(&samples, service, job);
+    res = qkrt_job_results(&samples, service, jobv);
     if (res != 0) {
-      qkrt_job_free(job);
-      qkrt_service_free(service);
-      qk_circuit_free(qc);
-      throw std::runtime_error("Failed to fetch job results");
+      // qkrt_job_free(jobv);
+      // qkrt_service_free(service);
+      // qk_circuit_free(qc);
+      // throw std::runtime_error("Failed to fetch job results");
     }
 
     // Process results into quantfx::Result format
@@ -266,7 +266,7 @@ public:
 
     // Cleanup
     qkrt_samples_free(samples);
-    qkrt_job_free(job);
+    // qkrt_job_free(&job);
 
     return result;
   }
