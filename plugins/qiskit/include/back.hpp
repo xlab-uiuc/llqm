@@ -85,7 +85,20 @@ public:
      * @return std::string Name of backend
      */
     std::string name() {
-        return std::string(qkrt_backend_name(back));
+
+        // Get the name from the backend
+
+        auto* nams = qkrt_backend_instance_name(back);
+
+        // Create a string from the name
+
+        std::string rname(nams);
+
+        // Free the raw string returned from qiskit
+
+        qkrt_str_free(nams);
+
+        return rname;
     }
 
     /**
@@ -94,7 +107,20 @@ public:
      * @return std::string Instance CRN of the backend
      */
     std::string inst_crn() {
-        return {qkrt_backend_instance_crn(back)};
+
+        // Get the ID from the backend
+
+        auto* ids = qkrt_backend_instance_crn(back);
+
+        // Create a string from the ID
+
+        std::string rid(ids);
+
+        // Free the raw string returned from qiskit
+
+        qkrt_str_free(ids);
+
+        return rid;
     }
 
     /**
@@ -103,7 +129,20 @@ public:
      * @return std::string Instance name of the backend
      */
     std::string inst_name() {
-        return {qkrt_backend_instance_name(back)};
+        
+        // Get the instance name
+
+        auto* ins = qkrt_backend_instance_name(back);
+
+        // Create a string from the instance name
+
+        std::string inr(ins);
+
+        // Free the raw string returned from qiskit
+
+        qkrt_str_free(ins);
+
+        return inr;
     }
 };
 
