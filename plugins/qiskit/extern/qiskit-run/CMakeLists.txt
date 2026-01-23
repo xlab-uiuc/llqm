@@ -7,9 +7,19 @@ cmake_minimum_required(VERSION 3.20)
 
 include(FetchContent)
 
+##
+# We need a patch to fix a build error
+# in this subproject 
+##
+
+set(patch_command
+  COMMAND git apply --ignore-whitespace ${CMAKE_CURRENT_SOURCE_DIR}/path.patch)
+
 FetchContent_Declare(qiskitr-extern
   GIT_REPOSITORY https://github.com/Qiskit/qiskit-ibm-runtime-c.git
   GIT_TAG main
+  GIT_SHALLOW TRUE
+  PATCH_COMMAND ${patch_command}
   SYSTEM
 )
 

@@ -7,9 +7,6 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(QFX_BUILD_PLUGINS "Build example plugins" ON)
 
-# Add external dependencies
-add_subdirectory(extern)
-
 add_library(quantfx SHARED
   src/core/ir.cpp
   src/core/qasm2_parser.cpp
