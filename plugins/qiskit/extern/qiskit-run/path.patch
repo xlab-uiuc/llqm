@@ -1,18 +1,19 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 7db2ea2..921622e 100644
+index 7db2ea2..5cd5b17 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -82,11 +82,11 @@ add_dependencies(qiskit qiskit_src)
+@@ -82,12 +82,11 @@ add_dependencies(qiskit qiskit_src)
  add_custom_command(
          OUTPUT ${RUST_LIBPATH}
          COMMAND ${CARGO_EXECUTABLE} build
 -        --manifest-path ${CMAKE_SOURCE_DIR}/crates/client/Cargo.toml
-+	--manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/crates/client/Cargo.toml
++        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/crates/client/Cargo.toml
          --profile ${CARGO_PROFILE}
          --locked
          --target-dir ${CARGO_TARGET_DIR}
 -        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-+	WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-         BYPRODUCTS ${RUST_LIBPATH}
+-        BYPRODUCTS ${RUST_LIBPATH}
++        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
          COMMENT "Building Rust library (cargo ${CARGO_PROFILE} → ${RUST_LIBPATH})"
          VERBATIM
+ )
