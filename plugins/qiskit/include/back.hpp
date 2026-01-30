@@ -94,10 +94,6 @@ public:
 
         std::string rname(nams);
 
-        // Free the raw string returned from qiskit
-
-        qkrt_str_free(nams);
-
         return rname;
     }
 
@@ -116,10 +112,6 @@ public:
 
         std::string rid(ids);
 
-        // Free the raw string returned from qiskit
-
-        qkrt_str_free(ids);
-
         return rid;
     }
 
@@ -137,10 +129,6 @@ public:
         // Create a string from the instance name
 
         std::string inr(ins);
-
-        // Free the raw string returned from qiskit
-
-        qkrt_str_free(ins);
 
         return inr;
     }
