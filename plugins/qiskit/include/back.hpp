@@ -1,12 +1,4 @@
 /**
- * @file back.hpp
- * @author Owen Cochell (owencochell@gmail.com)
- * @brief Components for interacting with IBM cloud backends
- * @version 0.1
- * @date 2025-12-22
- * 
- * @copyright Copyright (c) 2025
- * 
  * We define classes for representing backends and backend results.
  * These classes not only simply the process of talking to backends,
  * but also handles the process of allocating and freeing backend components.

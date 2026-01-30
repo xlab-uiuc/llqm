@@ -1,12 +1,4 @@
 /**
- * @file conv.hpp
- * @author Owen Cochell (owencochell@gmail.com)
- * @brief Tools for converting into qiskit circuits
- * @version 0.1
- * @date 2025-12-21
- * 
- * @copyright Copyright (c) 2025
- * 
  * This file contains components for converting quantfx circuits
  * into qiskit circuits and vice-a-versa.
  * These operations are used throughout this plugin.

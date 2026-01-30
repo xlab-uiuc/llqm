@@ -1,14 +1,3 @@
-/**
- * @file conv.cpp
- * @author Owen Cochell (owencochell@gmail.com)
- * @brief Implementations for circuit conversions
- * @version 0.1
- * @date 2026-01-22
- * 
- * @copyright Copyright (c) 2026
- * 
- */
-
 #include "conv.hpp"
 
 QkGate op_quantfx_qiskit(quantfx::OpType op) {

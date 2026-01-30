@@ -1,12 +1,4 @@
 /**
- * @file job.hpp
- * @author Owen Cochell (owencochell@gmail.com)
- * @brief Components for interacting with IBM qiskit cloud jobs
- * @version 0.1
- * @date 2025-12-23
- * 
- * @copyright Copyright (c) 2025
- * 
  * This file contains classes for representing IBM cloud jobs.
  * These classes will simplify the process of defining, querying,
  * and freeing cloud jobs.

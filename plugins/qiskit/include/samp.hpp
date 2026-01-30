@@ -1,12 +1,4 @@
 /**
- * @file samp.hpp
- * @author Owen Cochell (owencochell@gmail.com)
- * @brief Components for interacting with qiskit samples
- * @version 0.1
- * @date 2025-12-28
- * 
- * @copyright Copyright (c) 2025
- * 
  * This file contains classes for representing IBM cloud samples,
  * which are the raw results from QPU runs.
  */
