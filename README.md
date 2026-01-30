@@ -1,4 +1,4 @@
-# QuantFX (minimal quantum framework skeleton in C++)
+# LLQM: Low Level Quantum Machine
 
 A small, LLVM-like skeleton to connect **frontends** (parsers/transpilers) to **backends**
 (simulators/hardware), with **passes** and **benchmarking instrumentation**.

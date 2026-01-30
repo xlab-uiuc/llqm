@@ -1,5 +1,3 @@
 build
 *.json
-
-# Ignore clangd cache files
-.cache/
+.cache
