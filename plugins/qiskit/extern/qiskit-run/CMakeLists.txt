@@ -13,7 +13,7 @@ include(FetchContent)
 ##
 
 set(patch_command
-  COMMAND git apply --ignore-whitespace ${CMAKE_CURRENT_SOURCE_DIR}/path.patch)
+  COMMAND patch -s -f -N -l -i ${CMAKE_CURRENT_SOURCE_DIR}/path.patch || true)
 
 FetchContent_Declare(qiskitr-extern
   GIT_REPOSITORY https://github.com/Qiskit/qiskit-ibm-runtime-c.git
