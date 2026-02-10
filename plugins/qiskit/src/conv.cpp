@@ -1,5 +1,7 @@
 #include "conv.hpp"
 
+namespace quantfx::qiskit {
+
 QkGate op_quantfx_qiskit(quantfx::OpType op) {
   switch (op) {
     case quantfx::OpType::H:
@@ -87,3 +89,5 @@ QkCircuit* convert_to_qiskit_circuit(const quantfx::Circuit& circuit) {
 
   return qc;
 }
+
+} // namespace quantfx::qiskit
