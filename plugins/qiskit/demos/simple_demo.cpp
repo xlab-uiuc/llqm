@@ -9,16 +9,34 @@
  * 
  */
 
+#include <iostream>
+
 #include <quantfx/core/backend.hpp>
 #include "quantfx/core/registry.hpp"
 #include "quantfx/core/ir.hpp"
+
+#ifndef QFX_QISKIT_PLUGIN_PATH
+#define QFX_QISKIT_PLUGIN_PATH "plugins/qiskit/libqiskit_plugin.so"
+#endif
 
 int main() {
 
     // Get the qiskit backend
 
     auto reg = quantfx::global_registry();
+
+    try {
+        reg.load_plugin(QFX_QISKIT_PLUGIN_PATH);
+    } catch (const std::exception& e) {
+        std::cerr << "Failed to load qiskit plugin: " << e.what() << "\n";
+        return 1;
+    }
+
     auto back = reg.create("qiskit");
+    if (!back) {
+        std::cerr << "Qiskit backend is not registered" << "\n";
+        return 1;
+    }
 
     // Create a very simple circuit,
     // it will just contain a single gate operation and a measure
