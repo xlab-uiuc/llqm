@@ -12,7 +12,11 @@
 #include <cstring>
 
 #include "qiskit.h"
+
+// The IBM runtime header lacks an extern "C" guard.
+extern "C" {
 #include "qiskit_ibm_runtime/qiskit_ibm_runtime.h"
+}
 
 #include "quantfx/core/backend.hpp"
 #include "quantfx/core/registry.hpp"
@@ -156,6 +160,27 @@ public:
     quantfx::Result result;
 
     int32_t res = 0;
+
+    // Lazily initialize the IBM service if the caller did not explicitly
+    // configure one. This keeps the demo code simple and prevents null
+    // dereferences when the backend is used without prior setup.
+    if (service == nullptr) {
+      res = init_service();
+      if (res != 0) {
+        throw std::runtime_error("Failed to create IBM Runtime service");
+      }
+    }
+
+    // If no backend was selected, pick the least busy backend from the
+    // search results. Again, this avoids requiring the caller to perform
+    // the backend selection ceremony for a quick demo.
+    if (back == nullptr) {
+      auto& backs = backends();
+      if (backs.size() == 0) {
+        throw std::runtime_error("No available backends found");
+      }
+      back = &backs.data().front();
+    }
 
     // Convert the circuit into the qiskit format
 
