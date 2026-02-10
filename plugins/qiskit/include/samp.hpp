@@ -5,57 +5,55 @@
 
 #pragma once
 
+extern "C" {
 #include <qiskit_ibm_runtime/qiskit_ibm_runtime.h>
+}
 
 /// Forward declaration for QiskitBackend
 class QiskitBackend;
 
-
 namespace quantfx::qiskit {
 
 class Samples {
-private:
+  private:
+  /// Sample pointer handle to utilize
+  ::Samples* sampp;
 
-    /// Sample pointer handle to utilize
-    ::Samples* sampp;
+  public:
+  /**
+   * @brief Automatically frees the sample on destruction
+   *
+   */
+  ~Samples() { qkrt_samples_free(sampp); }
 
-public:
+  /**
+   * @brief Gets the number of samples present
+   *
+   * @return std::size_t Sample count
+   */
+  std::size_t size() { return qkrt_samples_num_samples(sampp); }
 
-    /**
-     * @brief Automatically frees the sample on destruction
-     * 
-     */
-    ~Samples() { qkrt_samples_free(sampp); }
+  /**
+   * @brief Gets the sample string at the given index
+   *
+   * @param index Index to retrieve
+   * @return std::string Sample string at index
+   */
+  std::string at(std::size_t index) {
+    // Get the sample at the given index
 
-    /**
-     * @brief Gets the number of samples present
-     * 
-     * @return std::size_t Sample count
-     */
-    std::size_t size() { return qkrt_samples_num_samples(sampp); }
+    auto* samp = qkrt_samples_get_sample(sampp, index);
 
-    /**
-     * @brief Gets the sample string at the given index
-     * 
-     * @param index Index to retrieve
-     * @return std::string Sample string at index
-     */
-    std::string at(std::size_t index) {
+    // Create a string from the results
 
-        // Get the sample at the given index
+    std::string sampr(samp);
 
-        auto* samp = qkrt_samples_get_sample(sampp, index);
+    // Free the raw qiskit string
 
-        // Create a string from the results
+    qkrt_str_free(samp);
 
-        std::string sampr(samp);
-
-        // Free the raw qiskit string
-
-        qkrt_str_free(samp);
-
-        return sampr;
-    }
+    return sampr;
+  }
 };
 
-}
+}  // namespace quantfx::qiskit

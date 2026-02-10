@@ -8,7 +8,9 @@
 
 #include <string>
 
+extern "C" {
 #include <qiskit_ibm_runtime/qiskit_ibm_runtime.h>
+}
 #include <vector>
 
 // Forward declaration for friend
