@@ -116,7 +116,9 @@ class Job {
 
     // TODO: Do error correction here
 
-    return qkrt_job_status(&res, servicep, jobp);
+    qkrt_job_status(&res, servicep, jobp);
+
+    return res;
   }
 };
 
