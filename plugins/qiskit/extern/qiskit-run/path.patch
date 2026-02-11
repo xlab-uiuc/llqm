@@ -1,13 +1,23 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 7db2ea2..5cd5b17 100644
+index 7db2ea2..5ea9772 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -82,12 +82,11 @@ add_dependencies(qiskit qiskit_src)
+@@ -62,7 +62,8 @@ ExternalProject_Add(qiskit_src
+         GIT_REPOSITORY    ${QISKIT_REPO}
+         GIT_TAG           main
+         GIT_SHALLOW       1
+-        UPDATE_COMMAND    ${GIT_EXECUTABLE} fetch --depth 1 origin main
++        UPDATE_COMMAND    ""
++       UPDATE_DISCONNECTED TRUE
+         COMMAND ${GIT_EXECUTABLE} reset --hard origin/main
+         CONFIGURE_COMMAND ""
+         BUILD_IN_SOURCE   1
+@@ -82,12 +83,11 @@ add_dependencies(qiskit qiskit_src)
  add_custom_command(
          OUTPUT ${RUST_LIBPATH}
          COMMAND ${CARGO_EXECUTABLE} build
 -        --manifest-path ${CMAKE_SOURCE_DIR}/crates/client/Cargo.toml
-+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/crates/client/Cargo.toml
++       --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/crates/client/Cargo.toml
          --profile ${CARGO_PROFILE}
          --locked
          --target-dir ${CARGO_TARGET_DIR}

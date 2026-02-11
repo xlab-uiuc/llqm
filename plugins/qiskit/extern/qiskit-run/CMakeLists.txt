@@ -13,7 +13,7 @@ include(FetchContent)
 ##
 
 set(patch_command
-  COMMAND patch -s -f -N -l -i ${CMAKE_CURRENT_SOURCE_DIR}/path.patch || true)
+  COMMAND patch -s -f -N -l -p1 -i ${CMAKE_CURRENT_SOURCE_DIR}/path.patch || true)
 
 FetchContent_Declare(qiskitr-extern
   GIT_REPOSITORY https://github.com/Qiskit/qiskit-ibm-runtime-c.git
