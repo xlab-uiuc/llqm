@@ -190,6 +190,44 @@ public:
       throw std::runtime_error(std::string("Circuit conversion failed: ") + e.what());
     }
 
+    // Transpile the circuit to match the selected backend target
+    QkTarget* target = qkrt_get_backend_target(service, *back);
+    if (target == nullptr) {
+      qk_circuit_free(qc);
+      qc = nullptr;
+      throw std::runtime_error("Failed to fetch backend target for transpilation");
+    }
+
+    QkTranspileResult transpile_result{};
+    char* transpile_error = nullptr;
+    QkExitCode transpile_code = qk_transpile(qc, target, nullptr, &transpile_result, &transpile_error);
+
+    qk_target_free(target);
+
+    if (transpile_code != QkExitCode_Success) {
+      std::string error_msg = "unknown error";
+      if (transpile_error != nullptr) {
+        error_msg.assign(transpile_error);
+        qk_str_free(transpile_error);
+      }
+      qk_circuit_free(qc);
+      qc = nullptr;
+      throw std::runtime_error("Transpilation failed: " + error_msg);
+    }
+
+    if (transpile_result.layout != nullptr) {
+      qk_transpile_layout_free(transpile_result.layout);
+    }
+
+    if (transpile_result.circuit == nullptr) {
+      qk_circuit_free(qc);
+      qc = nullptr;
+      throw std::runtime_error("Transpilation did not return a circuit");
+    }
+
+    qk_circuit_free(qc);
+    qc = transpile_result.circuit;
+
     // Initialize IBM Runtime service
     // int32_t res = qkrt_service_new(&service);
     // if (res != 0) {
@@ -234,7 +272,7 @@ public:
     // Poll for job completion
     uint32_t status = 0;
     while (true) {
-      res = jobv.status();
+      status = jobv.status();
       if (res != 0) {
         // qkrt_job_free(job);
         // qkrt_backend_search_results_free(backends);
