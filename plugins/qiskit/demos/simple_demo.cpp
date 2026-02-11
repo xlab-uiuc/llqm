@@ -43,6 +43,7 @@ int main() {
 
     quantfx::Circuit cir;
     cir.num_qubits = 1;
+    cir.num_clbits = 1;
 
     quantfx::Inst ham;
     ham.q0 = 0;
@@ -50,6 +51,7 @@ int main() {
 
     quantfx::Inst meas;
     meas.q0 = 0;
+    meas.c = 0;
     meas.op = quantfx::OpType::MEASURE;
 
     cir.insts.push_back(ham);
