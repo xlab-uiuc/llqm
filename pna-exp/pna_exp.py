@@ -196,6 +196,7 @@ pm = generate_preset_pass_manager(backend=backend, optimization_level=0)
 isa_circuit = pm.run(circuit)
 isa_observable = observable.apply_layout(isa_circuit.layout)
 isa_circuit.draw("mpl", fold=-1)
+layout = isa_circuit.layout
 
 ###
 # Circuit Boxing
