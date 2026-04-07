@@ -76,7 +76,7 @@ token = "<YOUR_TOKEN>"
 
 # TODO: This section needs a big change
 
-service = QiskitRuntimeService()
+service = QiskitRuntimeService(token=token)
 
 backend = service.least_busy(operational=True, simulator=False, num_qubits=num_qubits)
 
