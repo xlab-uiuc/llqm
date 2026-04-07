@@ -1,5 +1,5 @@
 """
-A full experiment testing stuff?????    
+A demo program that preform PNA methods for analysis 
 """
 
 from qiskit import QuantumCircuit
@@ -76,9 +76,9 @@ token = "<YOUR_TOKEN>"
 
 # TODO: This section needs a big change
 
-#service = QiskitRuntimeService()
+service = QiskitRuntimeService()
 
-backend = FakeBrisbane()
+backend = service.least_busy(operational=True, simulator=False, num_qubits=num_qubits)
 
 
 def box_circuit(circuit):
