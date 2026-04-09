@@ -25,6 +25,7 @@ from samplomatic.utils import get_annotation, find_unique_box_instructions
 import time
 import numpy as np
 import matplotlib.pyplot as plt
+import pprint
 
 ###
 # Circuit Generation Parameters
@@ -63,6 +64,10 @@ shots_per_randomization_nl = 128
 strategy = "edge"
 enable_postsel = True
 x_pulse_type = "rx"
+# ID of a cached noise learner run to pull from.
+# This will save time and will not require interaction with a physical QPU.
+# If 'None' then we will preform noise learning on the real configured backend
+noise_job_id = "d76m57k6ji0c738bsa7g"
 
 ###
 # Backend Configuration
@@ -72,13 +77,13 @@ x_pulse_type = "rx"
 backend_name = "ibm_kingston"
 
 # Token required for interacting with backend
-token = "<YOUR_TOKEN>"
+token = "TOKEN"
 
 # TODO: This section needs a big change
 
 service = QiskitRuntimeService(token=token)
 
-backend = service.least_busy(operational=True, simulator=False, num_qubits=num_qubits)
+backend = service.backend(backend_name, use_fractional_gates=True)
 
 
 def box_circuit(circuit):
@@ -95,31 +100,64 @@ def box_circuit(circuit):
     return pm.run(circuit)
 
 
-def learn_noise(circuit):
+def learn_noise(circuit, job_id=None):
+    """
+    Learns the noise from the given circuit
+
+    Noise learning is a critical step for PNA operations,
+    because TODO: explain.
+    We also consider the currently selected backend,
+    which must be a real QPU.
+    Alternatively, one can provide a job ID where
+    the results of a previous noise learning operation can be pulled from.
+
+    Args:
+        circuit (_type_): Circuit to learn the noise for
+        job_id (_type_, optional): Job ID to pull previous results from. Defaults to None.
+
+    Returns:
+        _type_: _description_
+    """
 
     # Find the unique instructions (layers) from boxed-up circuit
     unique_2q_layers_and_meas = find_unique_box_instructions(
         circuit, normalize_annotations=None, undress_boxes=True
     )
 
-    noise_learner_params = {
-        "num_randomizations": num_randomizations_nl,
-        "shots_per_randomization": shots_per_randomization_nl,
-        "layer_pair_depths": [1, 2, 4, 8, 12, 16, 24, 32, 40, 48],
-        "post_selection": {
-            "enable": enable_postsel,
-            "strategy": strategy,
-            "x_pulse_type": x_pulse_type,
-        },
-        "experimental": {},
-    }
-    # set the options
-    noise_learner_options = NoiseLearnerV3Options(**noise_learner_params)
+    # Check to see if there is a cached job we can pull from
 
-    # run the noise learner job
-    noise_learner = NoiseLearnerV3(backend, noise_learner_options)
-    noise_learner_job = noise_learner.run(unique_2q_layers_and_meas)
-    noise_learner_result = noise_learner_job.result()
+    if job_id:
+
+        print(f"Pulling pre-computed noise model w/ ID [{job_id}]...")
+
+        noise_learner_job = service.job(job_id)
+        noise_learner_result = noise_learner_job.result()
+
+    else:
+
+        noise_learner_params = {
+            "num_randomizations": num_randomizations_nl,
+            "shots_per_randomization": shots_per_randomization_nl,
+            "layer_pair_depths": [1, 2, 4, 8, 12, 16, 24, 32, 40, 48],
+            "post_selection": {
+                "enable": enable_postsel,
+                "strategy": strategy,
+                "x_pulse_type": x_pulse_type,
+            },
+            "experimental": {},
+        }
+
+
+
+        # set the options
+        noise_learner_options = NoiseLearnerV3Options(**noise_learner_params)
+
+        # run the noise learner job
+        noise_learner = NoiseLearnerV3(backend, noise_learner_options)
+        noise_learner_job = noise_learner.run(unique_2q_layers_and_meas)
+        noise_learner_result = noise_learner_job.result()
+
+        print(f"Noise Learner JobID: {noise_learner_job.job_id}")
 
     # map inject noise refs to pauli lindblad maps
     refs_to_noise_models = {}
@@ -234,7 +272,7 @@ draw_circ.draw("mpl", fold=-1, scale=0.3, idle_wires=False)
 # Noise Learning
 ###
 
-noise_learner_result, refs_to_noise_models = learn_noise(boxed_circuit)
+noise_learner_result, refs_to_noise_models = learn_noise(boxed_circuit, noise_job_id)
 
 plot_noise(noise_learner_result)
 
