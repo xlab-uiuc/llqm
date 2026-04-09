@@ -592,6 +592,9 @@ class ResourceProfiler:
         self._pcm:    IntelPcmCollector  | None = None
         self._uprof:  AmdUProfCollector  | None = None
 
+        self._stop_event = threading.Event()
+        self._bg_thread: threading.Thread | None = None
+
     # ── collector setup ──────────────────────────────────────────────────────
 
     def _setup_collectors(self):
@@ -714,7 +717,7 @@ class ResourceProfiler:
 
         try:
             with open(self.output_path, "w", newline="") as csvfile:
-                while True:
+                while not self._stop_event.is_set():
                     elapsed = time.monotonic() - start_time
                     if self.duration is not None and elapsed >= self.duration:
                         break
@@ -759,7 +762,7 @@ class ResourceProfiler:
                     )
 
                     sleep_for = max(0.0, self.interval_s - (time.monotonic() - t0))
-                    time.sleep(sleep_for)
+                    self._stop_event.wait(timeout=sleep_for)
 
         except KeyboardInterrupt:
             print("\n\nInterrupted by user.")
@@ -774,6 +777,19 @@ class ResourceProfiler:
                     collector.stop()
                 except Exception:
                     pass
+
+    def start_background(self):
+        """Start profiling in a background thread. Call stop() to finish."""
+        self._stop_event.clear()
+        self._bg_thread = threading.Thread(target=self.run, daemon=True)
+        self._bg_thread.start()
+
+    def stop(self):
+        """Signal the profiler to stop and wait for the background thread."""
+        self._stop_event.set()
+        if self._bg_thread is not None:
+            self._bg_thread.join(timeout=10)
+            self._bg_thread = None
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
