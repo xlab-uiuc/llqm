@@ -22,10 +22,12 @@ import samplomatic
 from samplomatic.transpiler import generate_boxing_pass_manager
 from samplomatic.annotations import InjectNoise
 from samplomatic.utils import get_annotation, find_unique_box_instructions
+from profile_resources import ResourceProfiler
 import time
 import numpy as np
 import matplotlib.pyplot as plt
 import pprint
+import os
 
 ###
 # Circuit Generation Parameters
@@ -44,14 +46,28 @@ rx_angle = np.pi / 8
 
 # PNA parameters
 num_processes = 8
-max_err_terms = 10_000
-max_obs_terms = 10_000
+err_terms = [100, 1_000, 10_000]
+obs_terms = [100, 1_000, 10_000]
 num_to_measure = num_qubits
+
+###
+# Resource Profiling Parameters
+###
+
+# Sampling interval in seconds
+profiler_interval_s = 1.0
+# Directory to store profiling CSV files
+profiler_output_dir = "profiles"
+# Enable/disable specific collectors
+profiler_use_perf = True
+profiler_use_gpu = True
 
 ###
 # Execution Parameters
 ###
 
+# Determines if we should execute the circuit
+execute = False
 shots_per_randomization_exec = 64
 num_randomizations_exec = 6144
 
@@ -81,10 +97,6 @@ token = "TOKEN"
 
 # TODO: This section needs a big change
 
-service = QiskitRuntimeService(token=token)
-
-backend = service.backend(backend_name, use_fractional_gates=True)
-
 
 def box_circuit(circuit):
 
@@ -100,7 +112,7 @@ def box_circuit(circuit):
     return pm.run(circuit)
 
 
-def learn_noise(circuit, job_id=None):
+def learn_noise(circuit, service, backend, job_id=None):
     """
     Learns the noise from the given circuit
 
@@ -113,6 +125,8 @@ def learn_noise(circuit, job_id=None):
 
     Args:
         circuit (_type_): Circuit to learn the noise for
+        service: QiskitRuntimeService instance
+        backend: Backend instance
         job_id (_type_, optional): Job ID to pull previous results from. Defaults to None.
 
     Returns:
@@ -147,7 +161,8 @@ def learn_noise(circuit, job_id=None):
             "experimental": {},
         }
 
-
+        print("Running noise learner with the following parameters:")
+        pprint.pprint(noise_learner_params)
 
         # set the options
         noise_learner_options = NoiseLearnerV3Options(**noise_learner_params)
@@ -207,220 +222,256 @@ def plot_noise(noise_learner_result):
     plt.legend()
 
 
-###
-# Circuit Generation
-###
+if __name__ == "__main__":
 
-# Avg single-site magnetization
-id_pauli = Pauli("I" * num_qubits)
-observable = SparsePauliOp([id_pauli.dot(Pauli("Z"), [i]) for i in range(num_qubits)]) / num_qubits
+    service = QiskitRuntimeService(token=token)
+    backend = service.backend(backend_name, use_fractional_gates=True)
 
-# Implement Trotterized kicked-Ising model
-circuit = QuantumCircuit(num_qubits)
-for _step in range(num_trotter_steps):
-    circuit.rx(rx_angle, range(num_qubits))
-    for first_qubit in (1, 2):
-        for idx in range(first_qubit, num_qubits, 2):
-            # equivalent to Rzz(-pi/2):
-            circuit.sdg([idx - 1, idx])
-            circuit.cz(idx - 1, idx)
-# Append the inverse circuit to complete the mirroring
-circuit.compose(circuit.inverse(), inplace=True)
-circuit.measure_active()
-circuit.draw("mpl", fold=-1)
+    ###
+    # Circuit Generation
+    ###
 
-# Transpile the circuit for the target backend
-pm = generate_preset_pass_manager(backend=backend, optimization_level=0)
-isa_circuit = pm.run(circuit)
-isa_observable = observable.apply_layout(isa_circuit.layout)
-isa_circuit.draw("mpl", fold=-1)
-layout = isa_circuit.layout
+    # Avg single-site magnetization
+    id_pauli = Pauli("I" * num_qubits)
+    observable = SparsePauliOp([id_pauli.dot(Pauli("Z"), [i]) for i in range(num_qubits)]) / num_qubits
 
-###
-# Circuit Boxing
-###
+    # Implement Trotterized kicked-Ising model
+    circuit = QuantumCircuit(num_qubits)
+    for _step in range(num_trotter_steps):
+        circuit.rx(rx_angle, range(num_qubits))
+        for first_qubit in (1, 2):
+            for idx in range(first_qubit, num_qubits, 2):
+                # equivalent to Rzz(-pi/2):
+                circuit.sdg([idx - 1, idx])
+                circuit.cz(idx - 1, idx)
+    # Append the inverse circuit to complete the mirroring
+    circuit.compose(circuit.inverse(), inplace=True)
+    circuit.measure_active()
+    circuit.draw("mpl", fold=-1)
 
-boxed_circuit = box_circuit(isa_circuit)
+    layout = [44, 45, 46, 47, 57, 67, 68, 69, 78, 89, 88, 87, 97, 107, 106, 105, 117, 125, 126, 127, 128, 129, 118, 109, 110, 111, 98, 91, 92, 93]
 
-# Display the results of the boxed circuit
+    # Transpile the circuit for the target backend
+    pm = generate_preset_pass_manager(backend=backend, optimization_level=0, initial_layout=layout)
+    isa_circuit = pm.run(circuit)
+    isa_observable = observable.apply_layout(isa_circuit.layout)
+    isa_circuit.draw("mpl", fold=-1)
 
-draw_circ = QuantumCircuit(boxed_circuit.num_qubits)
-draw_circ.append(boxed_circuit.data[0], qargs=boxed_circuit.data[0].qubits)
-draw_circ.append(boxed_circuit.data[1], qargs=boxed_circuit.data[1].qubits)
-draw_circ.draw("mpl", fold=-1, scale=0.3, idle_wires=False)
+    ###
+    # Circuit Boxing
+    ###
 
-# TODO: This next section uses samplomatic for circuit randomization...
-# Maybe we don't want this?
+    boxed_circuit = box_circuit(isa_circuit)
 
-# Build template circuit and samplex for later use with the "Executor"
-template_circuit, samplex = samplomatic.build(boxed_circuit)
+    # Display the results of the boxed circuit
 
-# Add post-selection instructions to the template circuit
-post_selection_pm = PassManager(
-    [
-        AddSpectatorMeasures(backend.coupling_map),
-        AddPostSelectionMeasures(x_pulse_type="rx"),
+    draw_circ = QuantumCircuit(boxed_circuit.num_qubits)
+    draw_circ.append(boxed_circuit.data[0], qargs=boxed_circuit.data[0].qubits)
+    draw_circ.append(boxed_circuit.data[1], qargs=boxed_circuit.data[1].qubits)
+    draw_circ.draw("mpl", fold=-1, scale=0.3, idle_wires=False)
+
+    # TODO: This next section uses samplomatic for circuit randomization...
+    # Maybe we don't want this?
+
+    # Build template circuit and samplex for later use with the "Executor"
+    template_circuit, samplex = samplomatic.build(boxed_circuit)
+
+    # Add post-selection instructions to the template circuit
+    post_selection_pm = PassManager(
+        [
+            AddSpectatorMeasures(backend.coupling_map),
+            AddPostSelectionMeasures(x_pulse_type="rx"),
+        ]
+    )
+    template_circuit = post_selection_pm.run(template_circuit)
+
+    draw_circ = template_circuit.copy_empty_like()
+    draw_circ.data = template_circuit.data[:324]
+    draw_circ.draw("mpl", fold=-1, scale=0.3, idle_wires=False)
+
+    ###
+    # Noise Learning
+    ###
+
+    noise_learner_result, refs_to_noise_models = learn_noise(boxed_circuit, service, backend, noise_job_id)
+
+    plot_noise(noise_learner_result)
+
+    # Iterate over the parameters to test
+
+    for num in range(len(err_terms)):
+
+        max_err_terms = err_terms[num]
+        max_obs_terms = obs_terms[num]
+
+        print(f"Running PNA {num + 1}/{len(err_terms)}...")
+        print(f"Max error terms: {max_err_terms}")
+        print(f"Max observation terms: {max_obs_terms}")
+
+        # Start resource profiler for this run
+        os.makedirs(profiler_output_dir, exist_ok=True)
+        csv_name = f"pna_run{num}_err{max_err_terms}_obs{max_obs_terms}.csv"
+        profiler = ResourceProfiler(
+            interval_s=profiler_interval_s,
+            output=os.path.join(profiler_output_dir, csv_name),
+            use_perf=profiler_use_perf,
+            use_gpu=profiler_use_gpu,
+            output_dir=profiler_output_dir,
+        )
+        profiler.start_background()
+
+        # Apply the PNA operation
+
+        obs_tilde_isa = generate_noise_mitigating_observable(
+            boxed_circuit,
+            isa_observable,
+            refs_to_noise_models,
+            max_err_terms=max_err_terms,
+            max_obs_terms=max_obs_terms,
+            num_processes=num_processes,
+            print_progress=True,
+            search_step=8,
+        )
+
+        profiler.stop()
+        print(f"Profiling results saved to: {os.path.join(profiler_output_dir, csv_name)}")
+        p_2_v = {p: v for v, p in enumerate(layout)}
+        obs_tilde_virtual = SparsePauliOp.from_sparse_list(
+            [
+                (pstr, [p_2_v[p] for p in p_qubits], coeff)
+                for (pstr, p_qubits, coeff) in obs_tilde_isa.to_sparse_list()
+            ],
+            num_qubits=num_qubits,
+        )
+        obs_tilde_virtual = obs_tilde_virtual[np.argsort(np.abs(obs_tilde_virtual.coeffs))[::-1]][
+            :num_to_measure
+        ]
+
+        # Visualize PNA results
+
+        obs_tilde_isa = obs_tilde_isa[np.argsort(np.abs(obs_tilde_isa.coeffs))][::-1]
+        plt.xscale("log")
+        plt.yscale("log")
+        plt.title(r"$\tilde{O}$ coeff magnitudes")
+        plt.ylabel("Magnitude")
+        plt.xlabel("Pauli term index")
+        plt.plot(np.abs(obs_tilde_isa.coeffs), ".")
+
+    meas_box = boxed_circuit.data[-1]
+    canonical_qubits = [
+        idx for idx, qubit in enumerate(boxed_circuit.qubits) if qubit in meas_box.qubits
     ]
-)
-template_circuit = post_selection_pm.run(template_circuit)
+    c_2_p = {c: p for c, p in enumerate(canonical_qubits)}  # canonical -> physical
+    p_2_v = {p: v for v, p in enumerate(layout)}  # physical -> virtual
+    c_2_v = {c: p_2_v[p] for c, p in c_2_p.items()}  # canonical -> virtual
+    meas_bases, bases_reverser = get_measurement_bases(obs_tilde_virtual)
+    meas_bases_canonical = [
+        np.array([base[c_2_v[c]] for c in range(num_qubits)], dtype=np.uint8) for base in meas_bases
+    ]
 
-draw_circ = template_circuit.copy_empty_like()
-draw_circ.data = template_circuit.data[:324]
-draw_circ.draw("mpl", fold=-1, scale=0.3, idle_wires=False)
+    ###
+    # Execution
+    ###
 
-###
-# Noise Learning
-###
+    if not execute:
 
-noise_learner_result, refs_to_noise_models = learn_noise(boxed_circuit, noise_job_id)
+        exit()
 
-plot_noise(noise_learner_result)
+    # Zero out the noise to prevent noise from being injected during execution.
+    # We only added InjectNoise annotations so PNA could associate the noise
+    # to layers in the circuit
+    samplex_inputs = {f"noise_scales.{ref}": 0.0 for ref in refs_to_noise_models}
+    samplex_inputs |= {"pauli_lindblad_maps": refs_to_noise_models}
 
-# Apply the PNA operation
+    # Specify the bases to measure
+    bases_broadcastable = np.expand_dims(np.array(meas_bases_canonical), axis=1)
+    samplex_inputs |= {"basis_changes": {"basis2": bases_broadcastable}}
 
-obs_tilde_isa = generate_noise_mitigating_observable(
-    boxed_circuit,
-    isa_observable,
-    refs_to_noise_models,
-    max_err_terms=max_err_terms,
-    max_obs_terms=max_obs_terms,
-    num_processes=num_processes,
-    print_progress=True,
-    search_step=8,
-)
-p_2_v = {p: v for v, p in enumerate(isa_circuit.layout)}
-obs_tilde_virtual = SparsePauliOp.from_sparse_list(
-    [
-        (pstr, [p_2_v[p] for p in p_qubits], coeff)
-        for (pstr, p_qubits, coeff) in obs_tilde_isa.to_sparse_list()
-    ],
-    num_qubits=num_qubits,
-)
-obs_tilde_virtual = obs_tilde_virtual[np.argsort(np.abs(obs_tilde_virtual.coeffs))[::-1]][
-    :num_to_measure
-]
+    # Convert samplex_inputs into a dict to pass to QuantumProgram
+    samplex_arguments = samplex.inputs().make_broadcastable().bind(**samplex_inputs)
 
-# Visualize PNA results
+    # Instantiate the QuantumProgram with the specified parameters
+    program = QuantumProgram(shots=shots_per_randomization_exec)
+    program.append_samplex_item(
+        circuit=template_circuit,
+        samplex=samplex,
+        samplex_arguments=samplex_arguments,
+        shape=(num_randomizations_exec),
+    )
 
-obs_tilde_isa = obs_tilde_isa[np.argsort(np.abs(obs_tilde_isa.coeffs))][::-1]
-plt.xscale("log")
-plt.yscale("log")
-plt.title(r"$\tilde{O}$ coeff magnitudes")
-plt.ylabel("Magnitude")
-plt.xlabel("Pauli term index")
-plt.plot(np.abs(obs_tilde_isa.coeffs), ".")
+    # Execute (sample) the circuit
+    executor = Executor(backend)
+    job_exec = executor.run(program)
+    exec_results = job_exec.result()
+    time_saved = time.gmtime()
+    exec_results_metadata = {
+        "job_id": job_exec.job_id(),
+        "layout": layout,
+        "gmtime_saved": time_saved,
+    }
 
-meas_box = boxed_circuit.data[-1]
-canonical_qubits = [
-    idx for idx, qubit in enumerate(boxed_circuit.qubits) if qubit in meas_box.qubits
-]
-c_2_p = {c: p for c, p in enumerate(canonical_qubits)}  # canonical -> physical
-p_2_v = {p: v for v, p in enumerate(layout)}  # physical -> virtual
-c_2_v = {c: p_2_v[p] for c, p in c_2_p.items()}  # canonical -> virtual
-meas_bases, bases_reverser = get_measurement_bases(obs_tilde_virtual)
-meas_bases_canonical = [
-    np.array([base[c_2_v[c]] for c in range(num_qubits)], dtype=np.uint8) for base in meas_bases
-]
+    ###
+    # Preform PNA on results
+    ###
 
-###
-# Execution
-###
+    # Computing the TREX factors
+    measurement_noise_map = noise_learner_result[2].to_pauli_lindblad_map()
+    trex_rescale_factors = trex_factors(measurement_noise_map, bases_reverser)
 
-# Zero out the noise to prevent noise from being injected during execution.
-# We only added InjectNoise annotations so PNA could associate the noise
-# to layers in the circuit
-samplex_inputs = {f"noise_scales.{ref}": 0.0 for ref in refs_to_noise_models}
-samplex_inputs |= {"pauli_lindblad_maps": refs_to_noise_models}
+    # Post-select the results
+    post_selector = PostSelector.from_circuit(
+        circuit=template_circuit, coupling_map=backend.coupling_map
+    )
 
-# Specify the bases to measure
-bases_broadcastable = np.expand_dims(np.array(meas_bases_canonical), axis=1)
-samplex_inputs |= {"basis_changes": {"basis2": bases_broadcastable}}
+    # Compute the ps mask for filtering results
+    mask = post_selector.compute_mask(exec_results[0], strategy="edge")
 
-# Convert samplex_inputs into a dict to pass to QuantumProgram
-samplex_arguments = samplex.inputs().make_broadcastable().bind(**samplex_inputs)
-
-# Instantiate the QuantumProgram with the specified parameters
-program = QuantumProgram(shots=shots_per_randomization_exec)
-program.append_samplex_item(
-    circuit=template_circuit,
-    samplex=samplex,
-    samplex_arguments=samplex_arguments,
-    shape=(num_randomizations_exec),
-)
-
-# Execute (sample) the circuit
-executor = Executor(backend)
-job_exec = executor.run(program)
-exec_results = job_exec.result()
-time_saved = time.gmtime()
-exec_results_metadata = {
-    "job_id": job_exec.job_id(),
-    "layout": layout,
-    "gmtime_saved": time_saved,
-}
-
-###
-# Preform PNA on results
-###
-
-# Computing the TREX factors
-measurement_noise_map = noise_learner_result[2].to_pauli_lindblad_map()
-trex_rescale_factors = trex_factors(measurement_noise_map, bases_reverser)
-
-# Post-select the results
-post_selector = PostSelector.from_circuit(
-    circuit=template_circuit, coupling_map=backend.coupling_map
-)
-
-# Compute the ps mask for filtering results
-mask = post_selector.compute_mask(exec_results[0], strategy="edge")
-
-# Compute expvals using post selected results
-results = executor_expectation_values(
-    exec_results[0]["meas"],
-    bases_reverser,
-    meas_basis_axis=0,
-    avg_axis=1,
-    measurement_flips=exec_results[0]["measurement_flips.meas"],
-    pauli_signs=exec_results[0].get("pauli_signs", None),
-    postselect_mask=mask,
-    rescale_factors=trex_rescale_factors,
-)
-
-bases_reverser_unmit = {Pauli("Z" * num_qubits): [observable]}
-args = [
-    (bases_reverser_unmit, None, None),
-    (bases_reverser, None, None),
-    (bases_reverser, None, trex_rescale_factors),
-    (bases_reverser, mask, None),
-    (bases_reverser, mask, trex_rescale_factors),
-]
-
-evs = []
-for reverser, postsel_mask, factors in args:
     # Compute expvals using post selected results
-    res_ps = executor_expectation_values(
+    results = executor_expectation_values(
         exec_results[0]["meas"],
-        reverser,
+        bases_reverser,
         meas_basis_axis=0,
         avg_axis=1,
         measurement_flips=exec_results[0]["measurement_flips.meas"],
         pauli_signs=exec_results[0].get("pauli_signs", None),
-        postselect_mask=postsel_mask,
-        rescale_factors=factors,
+        postselect_mask=mask,
+        rescale_factors=trex_rescale_factors,
     )
-    res_ps = np.array(res_ps)
-    evs.append(res_ps[:, 0][0])
 
-experiments = ["PNA", "PNA+TREX", "PNA+PS", "PNA+PS+TREX"]
-colors = ["#d9d9d9", "#b0b0b0", "#7f7f7f", "#4c4c4c"]
-plt.bar(experiments, evs[1:], color=colors)
-plt.axhline(y=1, color="green", linestyle="--", linewidth=2, label="Ideal")
-plt.axhline(y=evs[0], color="red", linestyle="--", linewidth=2, label="Unmitigated")
-plt.ylabel("Expectation value", fontsize=14)
+    bases_reverser_unmit = {Pauli("Z" * num_qubits): [observable]}
+    args = [
+        (bases_reverser_unmit, None, None),
+        (bases_reverser, None, None),
+        (bases_reverser, None, trex_rescale_factors),
+        (bases_reverser, mask, None),
+        (bases_reverser, mask, trex_rescale_factors),
+    ]
 
-plt.title(r"30q Mirrored Ising, 10 Trotter steps, $\theta_{rx}=\frac{\pi}{8}$", fontsize=14)
-plt.legend(loc="upper left", bbox_to_anchor=(1.05, 1), borderaxespad=0.0)
-plt.xticks(rotation=45)
-plt.tight_layout()
-plt.show()
+    evs = []
+    for reverser, postsel_mask, factors in args:
+        # Compute expvals using post selected results
+        res_ps = executor_expectation_values(
+            exec_results[0]["meas"],
+            reverser,
+            meas_basis_axis=0,
+            avg_axis=1,
+            measurement_flips=exec_results[0]["measurement_flips.meas"],
+            pauli_signs=exec_results[0].get("pauli_signs", None),
+            postselect_mask=postsel_mask,
+            rescale_factors=factors,
+        )
+        res_ps = np.array(res_ps)
+        evs.append(res_ps[:, 0][0])
+
+    experiments = ["PNA", "PNA+TREX", "PNA+PS", "PNA+PS+TREX"]
+    colors = ["#d9d9d9", "#b0b0b0", "#7f7f7f", "#4c4c4c"]
+    plt.bar(experiments, evs[1:], color=colors)
+    plt.axhline(y=1, color="green", linestyle="--", linewidth=2, label="Ideal")
+    plt.axhline(y=evs[0], color="red", linestyle="--", linewidth=2, label="Unmitigated")
+    plt.ylabel("Expectation value", fontsize=14)
+
+    plt.title(r"30q Mirrored Ising, 10 Trotter steps, $\theta_{rx}=\frac{\pi}{8}$", fontsize=14)
+    plt.legend(loc="upper left", bbox_to_anchor=(1.05, 1), borderaxespad=0.0)
+    plt.xticks(rotation=45)
+    plt.tight_layout()
+    plt.show()
