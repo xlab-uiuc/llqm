@@ -3,3 +3,5 @@ build
 .cache
 .python-version
 *.bin
+*.csv
+**/__pycache__/**
