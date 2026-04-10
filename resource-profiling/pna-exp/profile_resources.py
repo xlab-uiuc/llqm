@@ -34,6 +34,7 @@ try:
     import psutil
     HAS_PSUTIL = True
 except ImportError:
+    psutil = None  # type: ignore[assignment]
     HAS_PSUTIL = False
 
 
@@ -81,6 +82,8 @@ class PerfStatCollector:
         "cache-references",
         "branch-misses",
         "branches",
+        "LLC-load-misses",
+        "LLC-store-misses",
     ]
 
     # Matches lines like:
@@ -91,8 +94,9 @@ class PerfStatCollector:
         r"^\s*([\d.]+)\s+([\d,]+|<not counted>|<not supported>)\s+(\S+)"
     )
 
-    def __init__(self, interval_ms: int):
+    def __init__(self, interval_ms: int, pid: int | None = None):
         self._interval_ms = interval_ms
+        self._pid = pid
         self._lock = threading.Lock()
         self._latest: dict = {}
         self._pending: dict = {}
@@ -108,10 +112,14 @@ class PerfStatCollector:
         return raw.split(":")[0]
 
     def start(self) -> bool:
+        if self._pid is not None:
+            scope_args = ["-p", str(self._pid)]
+        else:
+            scope_args = ["-a"]
         cmd = [
             "perf", "stat",
             "-I", str(self._interval_ms),
-            "-a",
+            *scope_args,
             "-e", ",".join(self.EVENTS),
             "sleep", "infinity",
         ]
@@ -575,15 +583,19 @@ class ResourceProfiler:
         use_pcm: bool = True,
         use_uprof: bool = True,
         output_dir: str = ".",
+        pid: int | None = None,
+        include_children: bool = False,
     ):
-        self.interval_s  = interval_s
-        self.output_path = output
-        self.duration    = duration
-        self.use_perf    = use_perf
-        self.use_gpu     = use_gpu
-        self.use_pcm     = use_pcm
-        self.use_uprof   = use_uprof
-        self.output_dir  = output_dir
+        self.interval_s       = interval_s
+        self.output_path      = output
+        self.duration         = duration
+        self.use_perf         = use_perf
+        self.use_gpu          = use_gpu
+        self.use_pcm          = use_pcm
+        self.use_uprof        = use_uprof
+        self.output_dir       = output_dir
+        self.pid              = pid
+        self.include_children = include_children
 
         self.cpu_vendor = detect_cpu_vendor()
 
@@ -591,6 +603,9 @@ class ResourceProfiler:
         self._nvidia: NvidiaSmiCollector | None = None
         self._pcm:    IntelPcmCollector  | None = None
         self._uprof:  AmdUProfCollector  | None = None
+
+        self._process: psutil.Process | None = None  # type: ignore[union-attr]
+        self._child_procs: dict[int, psutil.Process] = {}  # type: ignore[union-attr]
 
         self._stop_event = threading.Event()
         self._bg_thread: threading.Thread | None = None
@@ -601,7 +616,7 @@ class ResourceProfiler:
         interval_ms = int(self.interval_s * 1000)
 
         if self.use_perf:
-            self._perf = PerfStatCollector(interval_ms)
+            self._perf = PerfStatCollector(interval_ms, pid=self.pid)
             if not self._perf.start():
                 self._perf = None
             else:
@@ -633,20 +648,64 @@ class ResourceProfiler:
     def _collect_psutil(self) -> dict:
         if not HAS_PSUTIL:
             return {}
+        assert psutil is not None
         row: dict = {}
-        row["cpu_util_pct"]      = psutil.cpu_percent(interval=None)
         freq = psutil.cpu_freq()
-        row["cpu_freq_mhz"]      = round(freq.current, 1) if freq else None
-        row["cpu_count_logical"] = psutil.cpu_count(logical=True)
+        row["cpu_freq_mhz"]       = round(freq.current, 1) if freq else None
+        row["cpu_count_logical"]  = psutil.cpu_count(logical=True)
         row["cpu_count_physical"] = psutil.cpu_count(logical=False)
-        mem = psutil.virtual_memory()
-        row["ram_used_gb"]       = round(mem.used   / 1e9, 3)
-        row["ram_total_gb"]      = round(mem.total  / 1e9, 3)
-        row["ram_util_pct"]      = mem.percent
-        row["ram_available_gb"]  = round(mem.available / 1e9, 3)
-        swap = psutil.swap_memory()
-        row["swap_used_gb"]      = round(swap.used  / 1e9, 3)
-        row["swap_util_pct"]     = swap.percent
+
+        if self.pid is not None:
+            try:
+                # Reuse persistent Process objects so cpu_percent() deltas work
+                if self._process is None:
+                    self._process = psutil.Process(self.pid)
+
+                procs = [self._process]
+                if self.include_children:
+                    try:
+                        live_children = {c.pid: c for c in self._process.children(recursive=True)}
+                    except psutil.NoSuchProcess:
+                        live_children = {}
+                    # Add new children, keep existing objects for delta tracking
+                    for cpid, cproc in live_children.items():
+                        if cpid not in self._child_procs:
+                            self._child_procs[cpid] = cproc
+                    # Remove dead children
+                    self._child_procs = {
+                        cpid: p for cpid, p in self._child_procs.items()
+                        if cpid in live_children
+                    }
+                    procs += list(self._child_procs.values())
+
+                cpu_total = 0.0
+                rss_total = 0
+                for p in procs:
+                    try:
+                        cpu_total += p.cpu_percent(interval=None)
+                        rss_total += p.memory_info().rss
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
+
+                total_ram = psutil.virtual_memory().total
+                row["cpu_util_pct"] = cpu_total
+                row["ram_used_gb"]  = round(rss_total / 1e9, 3)
+                row["ram_util_pct"] = round(rss_total / total_ram * 100, 3)
+            except psutil.NoSuchProcess:
+                row["cpu_util_pct"] = None
+                row["ram_used_gb"]  = None
+                row["ram_util_pct"] = None
+        else:
+            row["cpu_util_pct"]     = psutil.cpu_percent(interval=None)
+            mem = psutil.virtual_memory()
+            row["ram_used_gb"]      = round(mem.used / 1e9, 3)
+            row["ram_total_gb"]     = round(mem.total / 1e9, 3)
+            row["ram_util_pct"]     = mem.percent
+            row["ram_available_gb"] = round(mem.available / 1e9, 3)
+            swap = psutil.swap_memory()
+            row["swap_used_gb"]     = round(swap.used / 1e9, 3)
+            row["swap_util_pct"]    = swap.percent
+
         return row
 
     def _collect_perf(self) -> dict:
@@ -663,6 +722,8 @@ class ResourceProfiler:
             "perf_branch_misses":   data.get("branch-misses"),
             "perf_branches":        data.get("branches"),
             "perf_branch_miss_pct": data.get("branch_miss_pct"),
+            "perf_llc_load_misses": data.get("LLC-load-misses"),
+            "perf_llc_store_misses": data.get("LLC-store-misses")
         }
 
     def _collect_gpu(self) -> dict:
@@ -698,12 +759,24 @@ class ResourceProfiler:
         print(f"  Interval   : {self.interval_s}s")
         print(f"  Output     : {self.output_path}")
         print(f"  Duration   : {'until Ctrl+C' if self.duration is None else f'{self.duration}s'}")
+        if self.pid is not None:
+            children_note = " (+ children)" if self.include_children else ""
+            print(f"  Target PID : {self.pid}{children_note}")
         print("\nStarting collectors ...")
         self._setup_collectors()
 
         # Prime psutil (first call returns 0 by design)
         if HAS_PSUTIL:
-            psutil.cpu_percent(interval=None)
+            assert psutil is not None
+            if self.pid is not None:
+                try:
+                    proc = psutil.Process(self.pid)
+                    self._process = proc
+                    proc.cpu_percent(interval=None)
+                except psutil.NoSuchProcess:
+                    pass
+            else:
+                psutil.cpu_percent(interval=None)
 
         # Brief pause so background collectors have their first sample ready
         time.sleep(min(self.interval_s, 2.0))
@@ -842,6 +915,14 @@ perf hardware counters require:
         "--output-dir", default=".",
         help="Directory for temporary tool output files (default: current dir)",
     )
+    parser.add_argument(
+        "--pid", type=int, default=None,
+        help="Limit CPU and memory metrics to a specific process ID (default: system-wide)",
+    )
+    parser.add_argument(
+        "--include-children", action="store_true",
+        help="Aggregate metrics across the target PID and all its child processes (requires --pid)",
+    )
     args = parser.parse_args()
 
     if not HAS_PSUTIL:
@@ -857,6 +938,8 @@ perf hardware counters require:
         use_pcm=not args.no_pcm,
         use_uprof=not args.no_uprof,
         output_dir=args.output_dir,
+        pid=args.pid,
+        include_children=args.include_children,
     )
     profiler.run()
 
