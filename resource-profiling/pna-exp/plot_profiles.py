@@ -79,6 +79,56 @@ def plot_profiles(csv_paths: list[Path], output_dir: Path | None = None):
     if not output_dir:
         plt.show()
 
+def report_stats(csv_paths: list[Path]):
+    """
+    Reports certain stats on the given CSV.
+    These are printed to the terminal at the end of the plotting operation.
+
+    Args:
+        csv_paths (list[Path]): Path of CSV files to process
+    """
+
+    # Iterate over each CSV file to compute
+
+    for cpath in csv_paths:
+
+        # Load the CSV file
+
+        label, data = load_run(cpath)
+
+        # Get the total number of instructions
+
+        intst = data['perf_instructions'].sum()
+
+        # Get total number of cache misses,
+        # the meaning of this metric can vary depending on the CPU used
+
+        cachm = data['perf_cache_misses'].sum()
+
+        # Compute Misses per Kilo Instruction (MPKI)
+
+        mpki = (cachm / intst) * 1000
+
+        # Compute total LLC load misses
+
+        llcl = data['perf_llc_load_misses'].sum()
+
+        # Compute total LLC store misses
+
+        llcs = data['perf_llc_store_misses'].sum()
+
+        total_bytes = (llcl + llcs) * 64
+
+        ai = intst / total_bytes
+
+        print(f"-== Stats for [{label}] ==--")
+        print(f"Total Instructions: {intst}")
+        print(f"Total Cache Misses: {cachm}")
+        print(f"Total LLC Load Misses: {llcl}")
+        print(f"Total LLC Store Misses: {llcs}")
+        print(f"MPKI: {mpki}")
+        print(f"Total Bytes: {total_bytes}")
+        print(f"AI: {ai}")
 
 def main():
     parser = argparse.ArgumentParser(description="Plot resource profiling CSVs.")
@@ -94,6 +144,7 @@ def main():
             sys.exit(1)
 
     plot_profiles(args.csvs, args.output_dir)
+    report_stats(args.csvs)
 
 
 if __name__ == "__main__":
