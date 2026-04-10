@@ -45,9 +45,9 @@ rx_angle = np.pi / 8
 ###
 
 # PNA parameters
-num_processes = 8
-err_terms = [100, 1_000, 10_000]
-obs_terms = [100, 1_000, 10_000]
+num_processes = 1
+err_terms = [100, 1_000, 10_000, 100_000]
+obs_terms = [100, 1_000, 10_000, 100_000]
 num_to_measure = num_qubits
 
 ###
@@ -317,6 +317,8 @@ if __name__ == "__main__":
             use_perf=profiler_use_perf,
             use_gpu=profiler_use_gpu,
             output_dir=profiler_output_dir,
+            pid=os.getpid(),
+            include_children=True,
         )
         profiler.start_background()
 
