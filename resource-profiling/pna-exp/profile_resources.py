@@ -75,16 +75,39 @@ class PerfStatCollector:
     Note: system-wide (-a) requires perf_event_paranoid <= 1 or root.
     """
 
-    EVENTS = [
+    # Common events supported on both Intel and AMD
+    _BASE_EVENTS = [
         "instructions",
         "cycles",
         "cache-misses",
         "cache-references",
         "branch-misses",
         "branches",
+    ]
+
+    # Intel-only LLC events (not supported on AMD)
+    _INTEL_EVENTS = [
         "LLC-load-misses",
         "LLC-store-misses",
     ]
+
+    # AMD L1 data-cache events (useful complement on AMD where LLC-* is absent)
+    _AMD_EVENTS = [
+        "l1-dcache-load-misses",
+        "l1-dcache-loads",
+    ]
+
+    @classmethod
+    def _build_events(cls) -> list[str]:
+        vendor = detect_cpu_vendor()
+        events = list(cls._BASE_EVENTS)
+        if vendor == "intel":
+            events += cls._INTEL_EVENTS
+        elif vendor == "amd":
+            events += cls._AMD_EVENTS
+        return events
+
+    EVENTS: list[str] = []  # populated in __init__
 
     # Matches lines like:
     #   "     2.001234567      1,234,567,890      instructions"
@@ -97,6 +120,8 @@ class PerfStatCollector:
     def __init__(self, interval_ms: int, pid: int | None = None):
         self._interval_ms = interval_ms
         self._pid = pid
+        # Build the event list once per instance based on CPU vendor
+        self.EVENTS = self._build_events()
         self._lock = threading.Lock()
         self._latest: dict = {}
         self._pending: dict = {}
@@ -712,7 +737,7 @@ class ResourceProfiler:
         if not self._perf:
             return {}
         data = self._perf.get()
-        return {
+        row = {
             "perf_instructions":    data.get("instructions"),
             "perf_cycles":          data.get("cycles"),
             "perf_ipc":             data.get("ipc"),
@@ -722,9 +747,21 @@ class ResourceProfiler:
             "perf_branch_misses":   data.get("branch-misses"),
             "perf_branches":        data.get("branches"),
             "perf_branch_miss_pct": data.get("branch_miss_pct"),
-            "perf_llc_load_misses": data.get("LLC-load-misses"),
-            "perf_llc_store_misses": data.get("LLC-store-misses")
         }
+        # Vendor-specific cache columns
+        if self.cpu_vendor == "intel":
+            row["perf_llc_load_misses"]  = data.get("LLC-load-misses")
+            row["perf_llc_store_misses"] = data.get("LLC-store-misses")
+        elif self.cpu_vendor == "amd":
+            row["perf_l1d_load_misses"] = data.get("l1-dcache-load-misses")
+            row["perf_l1d_loads"]       = data.get("l1-dcache-loads")
+            l1_misses = data.get("l1-dcache-load-misses")
+            l1_loads  = data.get("l1-dcache-loads")
+            if l1_misses is not None and l1_loads and l1_loads > 0:
+                row["perf_l1d_miss_pct"] = round(l1_misses / l1_loads * 100, 3)
+            else:
+                row["perf_l1d_miss_pct"] = None
+        return row
 
     def _collect_gpu(self) -> dict:
         if not self._nvidia:
