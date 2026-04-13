@@ -109,26 +109,31 @@ def report_stats(csv_paths: list[Path]):
 
         mpki = (cachm / intst) * 1000
 
-        # Compute total LLC load misses
+        # Estimate total DRAM traffic (bytes).
+        # Intel: use LLC-load-misses + LLC-store-misses for precise load/store breakdown.
+        # AMD: LLC-* events are unavailable; fall back to generic cache-misses (= L3 misses).
+        if 'perf_llc_load_misses' in data.columns and 'perf_llc_store_misses' in data.columns:
+            llcl = data['perf_llc_load_misses'].sum()
+            llcs = data['perf_llc_store_misses'].sum()
+            llc_total = llcl + llcs
+        else:
+            llcl = None
+            llcs = None
+            llc_total = cachm
 
-        llcl = data['perf_llc_load_misses'].sum()
+        total_bytes = llc_total * 64
 
-        # Compute total LLC store misses
-
-        llcs = data['perf_llc_store_misses'].sum()
-
-        total_bytes = (llcl + llcs) * 64
-
-        ai = intst / total_bytes
+        ai = intst / total_bytes if total_bytes > 0 else float('inf')
 
         print(f"-== Stats for [{label}] ==--")
         print(f"Total Instructions: {intst}")
-        print(f"Total Cache Misses: {cachm}")
-        print(f"Total LLC Load Misses: {llcl}")
-        print(f"Total LLC Store Misses: {llcs}")
+        print(f"Total Cache Misses (LLC): {cachm}")
+        if llcl is not None:
+            print(f"  LLC Load Misses:  {llcl}")
+            print(f"  LLC Store Misses: {llcs}")
         print(f"MPKI: {mpki}")
-        print(f"Total Bytes: {total_bytes}")
-        print(f"AI: {ai}")
+        print(f"Estimated DRAM Traffic: {total_bytes} bytes ({total_bytes / 1e9:.3f} GB)")
+        print(f"Arithmetic Intensity: {ai:.4f} insn/byte")
 
 def main():
     parser = argparse.ArgumentParser(description="Plot resource profiling CSVs.")
