@@ -19,7 +19,7 @@ A framework for profiling compute, memory and other resource bottlenecks in quan
 * [ ] Workloads:
   * [ ] Create problem generator based on IBM's library for now, can expand later.
     * [ ] VQE generator
-    * [ ] Trotter circuits
+    * [X] Trotter circuits
     * [ ] SQD problems
     * [ ] QAOA problems
   * [ ] Create benchmark generator - list of circuits from existing and implemented benchmarks.

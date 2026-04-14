@@ -63,7 +63,8 @@ class ProblemConfig:
     # Observables
     # If None, the generator picks sensible defaults for the problem type.
     # Otherwise supply a list of Pauli strings (e.g. ["ZZI", "IXZ", ...]) to specify the observables to measure.
-    observables: list[str] | None = None
+    # Each string is associated with a complex coefficient (e.g. {"ZZI": 1.0, "IXZ": 0.5 - 0.5j}) to support linear combinations of Paulis.
+    observables: dict[str, complex] | None = None
 
     # Mirror Circuit transformation
     # Append inverse so ideal output state is |0>^n
