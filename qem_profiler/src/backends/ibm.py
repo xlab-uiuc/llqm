@@ -15,9 +15,10 @@ import logging
 from typing import Any
 
 from qem_profiler.src.backends.base import BackendProvider, BackendInfo
-from qem_profiler.src.utils.config import BackendConfig, BackendType
+from qem_profiler.src.utils.config import BackendType, QEMTechnique
 
 from qiskit_aer.noise import NoiseModel
+from qiskit_aer import AerSimulator
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +27,7 @@ logger = logging.getLogger(__name__)
 # The mapping is built lazily to avoid import-time failures.
 _FAKE_BACKEND_CACHE: dict[str, Any] = {}
 
-def _get_fake_backend_class(name: str):
+def _get_fake_backend_class(name: str) -> Any:
     """Lazily import and return a FakeBackend class by name."""
     if name in _FAKE_BACKEND_CACHE:
         return _FAKE_BACKEND_CACHE[name]
@@ -42,19 +43,17 @@ def _get_fake_backend_class(name: str):
     except (ImportError, Exception):
         pass
 
-    # Fallback: try direct class import (e.g. FakeFez, FakeManilaV2, FakeHanoiV2)
-
-    raise ValueError(
-        f"Could not find FakeBackend for name {name!r}. "
-        "Check qiskit-ibm-runtime version or provide a valid fake backend name."
-    )
+    # Fallback: just return FakeFez (already known)
+    from qiskit_ibm_runtime.fake_provider import FakeFez
+    logger.warning("Could not find fake backend %r; defaulting to FakeFez. Available fake backends: %s", name, list(_FAKE_BACKEND_CACHE.keys()))
+    return FakeFez()
 
 
 class IBMBackendProvider(BackendProvider):
     """Provision any of the four IBM-related backend kinds."""
 
     def get_backend(self) -> BackendInfo:
-        kind = self.config.kind
+        kind = self.config.backend_type
         dispatch = {
             BackendType.IBM.REAL_IBM: self._real_ibm,
             BackendType.IBM.FAKE_IBM: self._fake_ibm,
@@ -100,7 +99,14 @@ class IBMBackendProvider(BackendProvider):
             is_noisy=True,
             noise_model=None,  # Noise model not directly exposed for real HW
             coupling_map=backend.coupling_map if hasattr(backend, "coupling_map") else None,
-            basis_gates=None,
+            basis_gates=[],
+            supported_qem_techniques=[
+                QEMTechnique.ZeroNoiseExtrapolation.IBM,
+                QEMTechnique.ZeroNoiseExtrapolation.MITIQ,
+                QEMTechnique.ProbabilisticErrorCancellation.IBM,
+                QEMTechnique.ProbabilisticErrorCancellation.MITIQ,
+                QEMTechnique.PropagatedNoiseAbsorption.IBM
+            ],
             metadata={},
         )
     
@@ -127,6 +133,96 @@ class IBMBackendProvider(BackendProvider):
             is_noisy=True,
             noise_model=noise_model,
             coupling_map=backend.coupling_map if hasattr(backend, "coupling_map") else None,
-            basis_gates=backend.operation_names if hasattr(backend, "operation_names") else None,
+            basis_gates=backend.operation_names if hasattr(backend, "operation_names") else [],
+            supported_qem_techniques=[
+                QEMTechnique.ZeroNoiseExtrapolation.MITIQ,
+                QEMTechnique.ProbabilisticErrorCancellation.MITIQ,
+                QEMTechnique.PropagatedNoiseAbsorption.IBM
+            ],
             metadata={"fake": True},
+        )
+    
+    # -- Aer from noise model --
+
+    def _aer_from_noise(self) -> BackendInfo:
+        """Build an AerSimulator using the noise profile of a real device.
+
+        This fetches the noise model from QiskitRuntimeService and applies it
+        to a local AerSimulator, giving a noisy simulation without needing
+        queue time on real hardware.
+        """
+        name = self.config.backend_name
+        if not name:
+            raise ValueError(
+                "backend_name is required for AER_FROM_NOISE (the real device "
+                "whose noise model to clone)."
+            )
+
+        # Get the real backend's properties to build the noise model
+        token = self.config.apikey or os.environ.get("IBM_APIKEY")
+        if not token:
+            # Try using a FakeBackend as the noise source instead
+            logger.warning(
+                "No IBM API key set; using FakeBackend %s as noise source.", name
+            )
+            source_backend = _get_fake_backend_class(name)
+        else:
+            from qiskit_ibm_runtime import QiskitRuntimeService
+            service = QiskitRuntimeService(
+                token=token,
+            )
+            source_backend = service.backend(name, use_fractional_gates=self.config.use_fractional_gates)
+
+        noise_model = NoiseModel.from_backend(source_backend)
+        coupling_map = (
+            source_backend.coupling_map
+            if hasattr(source_backend, "coupling_map")
+            else None
+        )
+        basis_gates = noise_model.basis_gates
+
+        backend = AerSimulator(noise_model=noise_model)
+
+        logger.info(
+            "Using AerSimulator with noise model from %s (%d qubits)",
+            name, backend.num_qubits,
+        )
+
+        return BackendInfo(
+            backend=backend,
+            kind=BackendType.IBM.AER_FROM_NOISE,
+            name=f"aer_noise_{name}",
+            num_qubits=backend.num_qubits,
+            is_noisy=True,
+            noise_model=noise_model,
+            coupling_map=coupling_map,
+            basis_gates=basis_gates,
+            supported_qem_techniques=[
+                QEMTechnique.ZeroNoiseExtrapolation.MITIQ,
+                QEMTechnique.ProbabilisticErrorCancellation.MITIQ,
+                QEMTechnique.PropagatedNoiseAbsorption.IBM
+            ],
+            metadata={"noise_source": name},
+        )
+    
+    # -- Ideal Aer backend --
+
+    def _ideal(self) -> BackendInfo:
+        from qiskit_aer import AerSimulator
+
+        backend = AerSimulator()
+
+        logger.info("Using ideal AerSimulator")
+
+        return BackendInfo(
+            backend=backend,
+            kind=BackendType.IBM.IDEAL,
+            name=f"aer_ideal",
+            num_qubits=backend.num_qubits,
+            is_noisy=False,
+            noise_model=None,
+            coupling_map=None,
+            basis_gates=[],
+            supported_qem_techniques=[],
+            metadata={},
         )

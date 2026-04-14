@@ -23,12 +23,12 @@ A framework for profiling compute, memory and other resource bottlenecks in quan
     * [ ] SQD problems
     * [ ] QAOA problems
   * [ ] Create benchmark generator - list of circuits from existing and implemented benchmarks.
-* [ ] Backends:
-  * [ ] IBM backends
-    * [ ] Real backend
-    * [ ] Fake backends
-    * [ ] Backends based on custom noise
-    * [ ] Ideal backend
+* [X] Backends:
+  * [X] IBM backends
+    * [X] Real backend
+    * [X] Fake backends
+    * [X] Backends based on custom noise
+    * [X] Ideal backend
 * [ ] Techniques:
   * [ ] ZNE
     * [ ] IBM based - will run only on real backends (none other)

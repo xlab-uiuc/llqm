@@ -83,10 +83,6 @@ class BackendConfig:
     backend_name: str | None = None       # e.g. "ibm_fez" for real IBM backend, or "FakeFez" for fake backend
     use_fractional_gates: bool = False    # Whether to use fractional gates
 
-    # Required for real IBM backends; optional for fake backends (ignored if backend doesn't require it)
-    # Also needed for fetching noise models from real backends to use with AerSimulator
-    ibm_token: str | None = None
-
     # Add more as needed (e.g. IBMQ account credentials, Aer simulator options, etc.)
     apikey: str | None = None              # API key for IBM Quantum account (if needed for backend access)
 
