@@ -36,19 +36,23 @@ class BackendType:
 
 class QEMTechnique:
     """Supported quantum error mitigation techniques."""
-    class ZeroNoiseExtrapolation(str, Enum):
-        """Supported zero-noise extrapolation (ZNE) implementations."""
-        IBM = "ibm"                         # IBM Quantum's ZNE implementation (real backends only)
-        MITIQ = "mitiq"                     # Mitiq's ZNE implementation (all backends)
+    ZNE  = "zne"        # Zero Noise Extrapolation
+    PEC  = "pec"        # Probabilistic Error Cancellation
+    PNA  = "pna"        # Propagated Noise Absorption
+    NONE = "none"       # No error mitigation (baseline)
 
-    class ProbabilisticErrorCancellation(str, Enum):
-        """Supported probabilistic error cancellation (PEC) implementations."""
-        IBM = "ibm"                         # IBM Quantum's PEC implementation (real backends only)
-        MITIQ = "mitiq"                     # Mitiq's PEC implementation (all backends) 
+class QEMProvider:
+    """Supported QEM provider libraries."""
+    class Mitiq(str, Enum):
+        """Supported Mitiq techniques."""
+        ZNE = "mitiq_zne"
+        PEC = "mitiq_pec"
     
-    class PropagatedNoiseAbsorption(str, Enum):
-        """Supported propagated noise absorption (PNA) implementations."""
-        IBM = "ibm"                         # IBM Quantum's PNA implementation
+    class Qiskit(str, Enum):
+        """Supported Qiskit techniques."""
+        ZNE = "qiskit_zne"
+        PEC = "qiskit_pec"
+        PNA = "qiskit_pna"
 
 # -- Problem generator config --
 

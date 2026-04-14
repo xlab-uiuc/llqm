@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from qiskit.providers import BackendV2
     from qiskit_aer.noise import NoiseModel
 
-from qem_profiler.src.utils.config import BackendConfig, BackendType, QEMTechnique
+from qem_profiler.src.utils.config import BackendConfig, BackendType, QEMTechnique, QEMProvider
 
 
 @dataclass
@@ -31,7 +31,7 @@ class BackendInfo:
     noise_model: Any | None = None     # NoiseModel when available
     coupling_map: Any | None = None
     basis_gates: list[str] = field(default_factory=list)
-    supported_qem_techniques: list[QEMTechnique] = field(default_factory=list)
+    supported_qem_techniques: dict[QEMTechnique, list[QEMProvider]] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
 
 

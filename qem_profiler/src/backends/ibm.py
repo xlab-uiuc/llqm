@@ -15,7 +15,7 @@ import logging
 from typing import Any
 
 from qem_profiler.src.backends.base import BackendProvider, BackendInfo
-from qem_profiler.src.utils.config import BackendType, QEMTechnique
+from qem_profiler.src.utils.config import BackendType, QEMTechnique, QEMProvider
 
 from qiskit_aer.noise import NoiseModel
 from qiskit_aer import AerSimulator
@@ -100,13 +100,9 @@ class IBMBackendProvider(BackendProvider):
             noise_model=None,  # Noise model not directly exposed for real HW
             coupling_map=backend.coupling_map if hasattr(backend, "coupling_map") else None,
             basis_gates=[],
-            supported_qem_techniques=[
-                QEMTechnique.ZeroNoiseExtrapolation.IBM,
-                QEMTechnique.ZeroNoiseExtrapolation.MITIQ,
-                QEMTechnique.ProbabilisticErrorCancellation.IBM,
-                QEMTechnique.ProbabilisticErrorCancellation.MITIQ,
-                QEMTechnique.PropagatedNoiseAbsorption.IBM
-            ],
+            supported_qem_techniques={QEMTechnique.ZNE: [QEMProvider.Mitiq.ZNE, QEMProvider.Qiskit.ZNE],
+                                      QEMTechnique.PEC: [QEMProvider.Mitiq.PEC, QEMProvider.Qiskit.PEC],
+                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA]},
             metadata={},
         )
     
@@ -134,11 +130,9 @@ class IBMBackendProvider(BackendProvider):
             noise_model=noise_model,
             coupling_map=backend.coupling_map if hasattr(backend, "coupling_map") else None,
             basis_gates=backend.operation_names if hasattr(backend, "operation_names") else [],
-            supported_qem_techniques=[
-                QEMTechnique.ZeroNoiseExtrapolation.MITIQ,
-                QEMTechnique.ProbabilisticErrorCancellation.MITIQ,
-                QEMTechnique.PropagatedNoiseAbsorption.IBM
-            ],
+            supported_qem_techniques={QEMTechnique.ZNE: [QEMProvider.Mitiq.ZNE],
+                                      QEMTechnique.PEC: [QEMProvider.Mitiq.PEC],
+                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA]},
             metadata={"fake": True},
         )
     
@@ -197,11 +191,9 @@ class IBMBackendProvider(BackendProvider):
             noise_model=noise_model,
             coupling_map=coupling_map,
             basis_gates=basis_gates,
-            supported_qem_techniques=[
-                QEMTechnique.ZeroNoiseExtrapolation.MITIQ,
-                QEMTechnique.ProbabilisticErrorCancellation.MITIQ,
-                QEMTechnique.PropagatedNoiseAbsorption.IBM
-            ],
+            supported_qem_techniques={QEMTechnique.ZNE: [QEMProvider.Mitiq.ZNE],
+                                      QEMTechnique.PEC: [QEMProvider.Mitiq.PEC],
+                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA]},
             metadata={"noise_source": name},
         )
     
@@ -223,6 +215,6 @@ class IBMBackendProvider(BackendProvider):
             noise_model=None,
             coupling_map=None,
             basis_gates=[],
-            supported_qem_techniques=[],
+            supported_qem_techniques={QEMTechnique.NONE},
             metadata={},
         )
