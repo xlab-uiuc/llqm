@@ -1,0 +1,222 @@
+"""
+Profiler that utilizes metrics from the linux perf program. 
+"""
+
+import subprocess
+import re
+import threading
+import time
+
+from .utils import CPUVendor, detect_cpu_vendor
+from .base import BaseProfiler
+
+
+class PerfStatCollector(BaseProfiler):
+    """
+    Runs 'perf stat -I <ms> -a' in the background and exposes the latest
+    interval's hardware counters via get().
+    The goal is to be relatively vendor agnostic,
+    so if you want something specific you should look at the profilers
+    that hook into vendor specific tools.
+
+    Note: system-wide (-a) requires perf_event_paranoid <= 1 or root.
+    """
+
+    # Prefix for all collected metrics
+    PREFIX = "perf_"
+
+    # Common events supported on both Intel and AMD
+    _BASE_EVENTS = [
+        "instructions",
+        "cycles",
+        "cache-misses",
+        "cache-references",
+        "branch-misses",
+        "branches",
+    ]
+
+    # Intel-only LLC events (not supported on AMD)
+    _INTEL_EVENTS = [
+        "LLC-load-misses",
+        "LLC-store-misses",
+    ]
+
+    # AMD L1 data-cache events (useful complement on AMD where LLC-* is absent)
+    _AMD_EVENTS = [
+        "l1-dcache-load-misses",
+        "l1-dcache-loads",
+    ]
+
+    @classmethod
+    def _build_events(cls) -> list[str]:
+        vendor = detect_cpu_vendor()
+        events = list(cls._BASE_EVENTS)
+        if vendor == CPUVendor.INTEL:
+            events += cls._INTEL_EVENTS
+        elif vendor == CPUVendor.AMD:
+            events += cls._AMD_EVENTS
+        return events
+
+    EVENTS: list[str] = []  # populated in __init__
+
+    # Matches lines like:
+    #   "     2.001234567      1,234,567,890      instructions"
+    # or hybrid-CPU lines like:
+    #   "     2.001234567      1,234,567,890      cpu_core/instructions/u"
+    _LINE_RE = re.compile(
+        r"^\s*([\d.]+)\s+([\d,]+|<not counted>|<not supported>)\s+(\S+)"
+    )
+
+    def __init__(self, interval_ms: int, pid: int | None = None):
+        self._interval_ms = interval_ms
+        self._pid = pid
+        # Build the event list once per instance based on CPU vendor
+        self.EVENTS = self._build_events()
+        self._lock = threading.Lock()
+        self._latest: dict = {}
+        self._pending: dict = {}
+        self._pending_ts: str | None = None
+        self._proc: subprocess.Popen | None = None
+        self._thread: threading.Thread | None = None
+        self.cpu_vendor = detect_cpu_vendor()
+
+    @staticmethod
+    def _normalize_event(raw: str) -> str:
+        """'cpu_core/instructions/u'  →  'instructions'."""
+        if "/" in raw:
+            return PerfStatCollector.PREFIX + raw.split("/")[1]
+        return PerfStatCollector.PREFIX + raw.split(":")[0]
+
+    def start(self) -> bool:
+
+        if self._pid is not None:
+            scope_args = ["-p", str(self._pid)]
+        else:
+            scope_args = ["-a"]
+        cmd = [
+            "perf", "stat",
+            "-I", str(self._interval_ms),
+            *scope_args,
+            "-e", ",".join(self.EVENTS),
+            "sleep", "infinity",
+        ]
+        try:
+            self._proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        except FileNotFoundError:
+            print("  [!] perf not found — CPU hardware counters disabled.")
+            return False
+
+        # Give perf a moment to fail on permissions
+        time.sleep(0.5)
+        if self._proc.poll() is not None:
+            stderr_out = self._proc.stderr.read()
+            if "Access" in stderr_out or "permission" in stderr_out.lower():
+                print(
+                    "  [!] perf requires elevated privileges (perf_event_paranoid > 1).\n"
+                    "      Run with sudo, or: echo 1 | sudo tee /proc/sys/kernel/perf_event_paranoid"
+                )
+            else:
+                print(f"  [!] perf exited early:\n{stderr_out[:300]}")
+            return False
+
+        self._thread = threading.Thread(target=self._reader, daemon=True)
+        self._thread.start()
+        return True
+
+    def _flush(self):
+        """Move _pending into _latest, computing derived metrics."""
+        data = dict(self._pending)
+        instr  = data.get("perf_instructions")
+        cycles = data.get("perf_cycles")
+        if instr and cycles and cycles > 0:
+            data["perf_ipc"] = round(instr / cycles, 4)
+        else:
+            data["perf_ipc"] = None
+
+        cache_m = data.get("perf_cache-misses")
+        cache_r = data.get("perf_cache-references")
+        if cache_m is not None and cache_r and cache_r > 0:
+            data["perf_cache_miss_pct"] = round(cache_m / cache_r * 100, 3)
+        else:
+            data["perf_cache_miss_pct"] = None
+
+        branch_m = data.get("perf_branch-misses")
+        branches = data.get("perf_branches")
+        if branch_m is not None and branches and branches > 0:
+            data["perf_branch_miss_pct"] = round(branch_m / branches * 100, 3)
+        else:
+            data["perf_branch_miss_pct"] = None
+
+        # Vendor-specific cache columns
+        if self.cpu_vendor == CPUVendor.INTEL:
+            data["perf_llc_load_misses"]  = data.get("perf_LLC-load-misses")
+            data["perf_llc_store_misses"] = data.get("perf_LLC-store-misses")
+
+            # Delete some old keys we don't need
+
+            del data["perf_LLC-load-misses"]
+            del data["perf_LLC-store-misses"]
+
+        elif self.cpu_vendor == CPUVendor.AMD:
+            data["perf_l1d_load_misses"] = data.get("perf_l1-dcache-load-misses")
+            data["perf_l1d_loads"]       = data.get("perf_l1-dcache-loads")
+            l1_misses = data.get("perf_l1-dcache-load-misses")
+            l1_loads  = data.get("perf_l1-dcache-loads")
+
+            # Remove some old keys we don't need
+
+            del data["perf_l1-dcache-load-misses"]
+            del data["perf_l1-dcache-loads"]
+
+            if l1_misses is not None and l1_loads and l1_loads > 0:
+                data["perf_l1d_miss_pct"] = round(l1_misses / l1_loads * 100, 3)
+            else:
+                data["perf_l1d_miss_pct"] = None
+
+        with self._lock:
+            self._latest = data
+
+    def _reader(self):
+        for line in self._proc.stderr:
+            m = self._LINE_RE.match(line)
+            if not m:
+                continue
+            ts, raw_val, raw_event = m.group(1), m.group(2), m.group(3)
+            event = self._normalize_event(raw_event)
+            if event not in self.EVENTS:
+                continue
+
+            # New timestamp → flush the previous interval
+            if self._pending_ts is not None and ts != self._pending_ts:
+                self._flush()
+                self._pending = {}
+
+            self._pending_ts = ts
+            try:
+                val = int(raw_val.replace(",", ""))
+            except ValueError:
+                val = None
+
+            # Accumulate across CPU clusters (hybrid CPUs emit one line per cluster)
+            if event in self._pending and self._pending[event] is not None:
+                if val is not None:
+                    self._pending[event] += val
+            else:
+                self._pending[event] = val
+
+    def get(self) -> dict:
+        with self._lock:
+            return dict(self._latest)
+
+    def stop(self):
+        if self._proc:
+            self._proc.terminate()
+            try:
+                self._proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
