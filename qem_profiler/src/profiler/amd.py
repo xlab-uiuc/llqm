@@ -9,8 +9,10 @@ import subprocess
 from pathlib import Path
 
 from .utils import cmd_exists
+from .base import BaseProfiler
 
-class AmdUProfCollector:
+
+class AmdUProfCollector(BaseProfiler):
     """
     Collects AMD CPU hardware metrics via AMDuProfCLI.
 
@@ -99,5 +101,6 @@ class AmdUProfCollector:
         with self._lock:
             return dict(self._latest)
 
-    def stop(self):
+    def stop(self) -> bool:
         self._stop_event.set()
+        return True
