@@ -12,6 +12,7 @@ from .perf import PerfStatCollector
 from .gpu import NvidiaSmiCollector
 from .intel import IntelPcmCollector
 from .amd import AmdUProfCollector
+from .psutil import PSUtilCollector
 
 from .utils import detect_cpu_vendor, CPUVendor
 from .base import BaseProfiler
@@ -24,10 +25,6 @@ class ResourceProfiler:
         interval_s: float = 2.0,
         output: str = "resource_profile.csv",
         duration: float | None = None,
-        use_perf: bool = True,
-        use_gpu: bool = True,
-        use_pcm: bool = True,
-        use_uprof: bool = True,
         output_dir: str = ".",
         pid: int | None = None,
         include_children: bool = False,
@@ -35,10 +32,6 @@ class ResourceProfiler:
         self.interval_s       = interval_s
         self.output_path      = output
         self.duration         = duration
-        self.use_perf         = use_perf
-        self.use_gpu          = use_gpu
-        self.use_pcm          = use_pcm
-        self.use_uprof        = use_uprof
         self.output_dir       = output_dir
         self.pid              = pid
         self.include_children = include_children
@@ -205,3 +198,6 @@ def load_defaults(rprof: ResourceProfiler, use_perf: bool = True, use_gpu: bool 
         uprof = AmdUProfCollector(rprof.interval_s, rprof.output_dir)
         rprof.load(uprof)
         print(f"  [+] AMD uProf: CPU metrics every {rprof.interval_s}s")
+
+    proc = PSUtilCollector(rprof.pid if rprof.pid is not None else 0, rprof.include_children)
+    rprof.load(proc)

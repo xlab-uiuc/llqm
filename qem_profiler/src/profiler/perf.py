@@ -73,12 +73,25 @@ class PerfStatCollector(BaseProfiler):
         # Build the event list once per instance based on CPU vendor
         self.EVENTS = self._build_events()
         self._lock = threading.Lock()
-        self._latest: dict = {}
         self._pending: dict = {}
         self._pending_ts: str | None = None
         self._proc: subprocess.Popen | None = None
         self._thread: threading.Thread | None = None
         self.cpu_vendor = detect_cpu_vendor()
+
+        # Pre-populate _latest with the expected output keys so that get()
+        # returns a properly-keyed dict before the first _flush().  This
+        # ensures the CSV DictWriter schema includes perf columns from the
+        # very first row.
+        self._latest: dict = {self.PREFIX + e: None for e in self._BASE_EVENTS}
+        self._latest.update({"perf_ipc": None, "perf_cache_miss_pct": None, "perf_branch_miss_pct": None})
+        if self.cpu_vendor == CPUVendor.INTEL:
+            self._latest["perf_llc_load_misses"] = None
+            self._latest["perf_llc_store_misses"] = None
+        elif self.cpu_vendor == CPUVendor.AMD:
+            self._latest["perf_l1d_load_misses"] = None
+            self._latest["perf_l1d_loads"] = None
+            self._latest["perf_l1d_miss_pct"] = None
 
     @staticmethod
     def _normalize_event(raw: str) -> str:
@@ -188,7 +201,7 @@ class PerfStatCollector(BaseProfiler):
                 continue
             ts, raw_val, raw_event = m.group(1), m.group(2), m.group(3)
             event = self._normalize_event(raw_event)
-            if event not in self.EVENTS:
+            if event.removeprefix(self.PREFIX) not in self.EVENTS:
                 continue
 
             # New timestamp → flush the previous interval
