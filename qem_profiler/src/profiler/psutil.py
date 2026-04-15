@@ -46,8 +46,13 @@ class PSUtilCollector(BaseProfiler):
             else:
                 psutil.cpu_percent(interval=None)
 
+            # Prime per-core sampling — psutil keeps separate internal state
+            # for percpu=True vs the aggregate call above, so it must be
+            # initialized independently for the first delta to be meaningful.
+            psutil.cpu_percent(interval=None, percpu=True)
+
             return True
-        
+
         return False
 
     def stop(self) -> bool:
@@ -67,6 +72,11 @@ class PSUtilCollector(BaseProfiler):
         row["cpu_freq_mhz"]       = round(freq.current, 1) if freq else None
         row["cpu_count_logical"]  = psutil.cpu_count(logical=True)
         row["cpu_count_physical"] = psutil.cpu_count(logical=False)
+
+        # Per-core utilization (system-wide, regardless of PID targeting)
+        per_core = psutil.cpu_percent(interval=None, percpu=True)
+        for idx, util in enumerate(per_core):
+            row[f"cpu{idx}_util_pct"] = util
 
         if self.pid is not None:
             try:
