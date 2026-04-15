@@ -20,7 +20,6 @@ packages = [
     "qem_profiler",
     "qem_profiler.src",
     "qem_profiler.src.backends",
-    "qem_profiler.src.backends.ibm",
     "qem_profiler.src.profiler",
     "qem_profiler.src.techniques",
     "qem_profiler.src.techniques.pec",

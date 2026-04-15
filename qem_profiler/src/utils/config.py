@@ -70,10 +70,25 @@ class ProblemConfig:
     # Append inverse so ideal output state is |0>^n
     generate_mirror: bool = False
 
-    # Number of iterations to run
-    shots: int = 4096
-
     # Add more as needed
 
 
 # -- Backend config --
+
+@dataclass
+class BackendConfig:
+    """Describes *where* to run the experiment."""
+    backend_type: BackendType = BackendType.IBM.FAKE_IBM
+
+    backend_name: str | None = None       # e.g. "ibm_fez" for real IBM backend, or "FakeFez" for fake backend
+    use_fractional_gates: bool = False    # Whether to use fractional gates
+
+    # Add more as needed (e.g. IBMQ account credentials, Aer simulator options, etc.)
+    apikey: str | None = None              # API key for IBM Quantum account (if needed for backend access)
+
+    # Number of iterations to run
+    shots: int = 4096
+
+    # Transpilation
+    optimization_level: int = 3           # Qiskit transpiler optimization level (0-3)
+    # TODO: Allow specifying a custom PassManager for advanced transpilation control
