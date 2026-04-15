@@ -5,17 +5,16 @@ High-level class for fusing different profiler sources together
 import threading
 import time
 import csv
-import datetime
+
+from datetime import datetime
+
+from .perf import PerfStatCollector
+from .gpu import NvidiaSmiCollector
+from .intel import IntelPcmCollector
+from .amd import AmdUProfCollector
 
 from .utils import detect_cpu_vendor, CPUVendor
 from .base import BaseProfiler
-
-try:
-    import psutil
-    HAS_PSUTIL = True
-except ImportError:
-    psutil = None  # type: ignore[assignment]
-    HAS_PSUTIL = False
 
 
 class ResourceProfiler:
@@ -55,7 +54,6 @@ class ResourceProfiler:
     # ── collector setup ──────────────────────────────────────────────────────
 
     def _setup_collectors(self):
-        interval_ms = int(self.interval_s * 1000)
 
         # Iterate over each profiler in the collection
 
@@ -175,33 +173,35 @@ class ResourceProfiler:
 
 
 def load_defaults(rprof: ResourceProfiler, use_perf: bool = True, use_gpu: bool = True, use_pcm: bool = True, use_uprof: bool = True):
+    """
+    Configures the given resource profiler with the default values.
+
+    Args:
+        rprof (ResourceProfiler): Resource profiler to configure
+        use_perf (bool, optional): Determines if perf profiler is used. Defaults to True.
+        use_gpu (bool, optional): Determines if GPU profiler is used. Defaults to True.
+        use_pcm (bool, optional): Determines if IntelPCM is used. Defaults to True.
+        use_uprof (bool, optional): Determines if AMD uprof is used. Defaults to True.
+    """
 
     interval_ms = int(rprof.interval_s * 1000)
 
     if use_perf:
-        self._perf = PerfStatCollector(interval_ms, pid=rprof.pid)
-        if not self._perf.start():
-            self._perf = None
-        else:
-            print(f"  [+] perf stat: hardware counters every {rprof.interval_s}s")
+        perf = PerfStatCollector(interval_ms, pid=rprof.pid)
+        rprof.load(perf)
+        print(f"  [+] perf stat: hardware counters every {rprof.interval_s}s")            
 
     if use_gpu:
-        self._nvidia = NvidiaSmiCollector(int(rprof.interval_s))
-        if not self._nvidia.start():
-            self._nvidia = None
-        else:
-            print(f"  [+] nvidia-smi dmon: GPU + PCIe every {rprof.interval_s}s")
+        nvidia = NvidiaSmiCollector(int(rprof.interval_s))
+        rprof.load(nvidia)
+        print(f"  [+] nvidia-smi dmon: GPU + PCIe every {rprof.interval_s}s")
 
     if rprof.cpu_vendor == CPUVendor.INTEL and use_pcm:
-        self._pcm = IntelPcmCollector(int(rprof.interval_s), rprof.output_dir)
-        if not self._pcm.start():
-            self._pcm = None
-        else:
-            print(f"  [+] Intel PCM: uncore metrics every {rprof.interval_s}s")
+        pcm = IntelPcmCollector(int(rprof.interval_s), rprof.output_dir)
+        rprof.load(pcm)
+        print(f"  [+] Intel PCM: uncore metrics every {rprof.interval_s}s")
 
     elif rprof.cpu_vendor == CPUVendor.AMD and use_uprof:
-        self._uprof = AmdUProfCollector(rprof.interval_s, self.output_dir)
-        if not self._uprof.start():
-            self._uprof = None
-        else:
-            print(f"  [+] AMD uProf: CPU metrics every {rprof.interval_s}s")
+        uprof = AmdUProfCollector(rprof.interval_s, rprof.output_dir)
+        rprof.load(uprof)
+        print(f"  [+] AMD uProf: CPU metrics every {rprof.interval_s}s")
