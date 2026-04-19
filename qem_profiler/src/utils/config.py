@@ -94,5 +94,17 @@ class BackendConfig:
     shots: int = 4096
 
     # Transpilation
-    optimization_level: int = 3           # Qiskit transpiler optimization level (0-3)
+    optimization_level: int = 0           # Qiskit transpiler optimization level (0-3)
     # TODO: Allow specifying a custom PassManager for advanced transpilation control
+
+@dataclass
+class ZNEConfig:
+    pass
+
+@dataclass
+class PECConfig:
+    pass
+
+@dataclass
+class PNAConfig:
+    pass
