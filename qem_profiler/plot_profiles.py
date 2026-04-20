@@ -3,7 +3,10 @@
 
 import argparse
 import sys
+import datetime
+
 from pathlib import Path
+from collections import deque
 
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -34,6 +37,9 @@ COL_NAMES = {
     "gpu0_pcie_tx_mbs":   ("GPU PCIe TX Bandwidth",   "MB/s"),
 }
 
+# Number of values to consider in the running average
+
+AVERAGE_PERIOD = 4
 
 def load_run(path: Path) -> tuple[str, pd.DataFrame]:
     """Load a CSV and return (label, dataframe)."""
@@ -103,6 +109,50 @@ def report_stats(csv_paths: list[Path], output_dir: Path | None = None):
 
         label, data = load_run(cpath)
 
+        # Get the first and last time value
+
+        format_time = "%Y-%m-%dT%H:%M:%S.%f"
+
+        ftime = datetime.datetime.strptime(data['timestamp'].iloc[0], format_time)
+        ltime = datetime.datetime.strptime(data['timestamp'].iloc[-1], format_time)        
+
+        # Compute the total number of seconds passed
+
+        total_seconds = (ltime - ftime).total_seconds()
+
+        # Get the maximum RAM usage
+
+        max_ram = data['ram_used_gb'].max()
+
+        # Compute the maximum running average
+
+        max_ram_avg = -1
+
+        # Initialize with all zeros
+
+        vals = deque([0] * AVERAGE_PERIOD, AVERAGE_PERIOD)
+
+        for val in data['ram_used_gb']:
+
+            # Add the value to the deque
+
+            vals.append(val)
+
+            # Compute the average of the deque
+
+            tsum = 0
+
+            for tval in vals:
+
+                tsum += tval
+
+            tmax = tsum / AVERAGE_PERIOD
+
+            # Determine if the maximum running average is larger than previous
+
+            if tmax > max_ram_avg:
+                max_ram_avg = tmax
+
         # Get the total number of instructions
 
         intst = data['perf_instructions'].sum()
@@ -135,6 +185,9 @@ def report_stats(csv_paths: list[Path], output_dir: Path | None = None):
         # Create the string to be outputted
 
         stats_str = f"-== Stats for [{label}] ==--\n"
+        stats_str += f"Total Time: {total_seconds} seconds\n"
+        stats_str += f"Maximum RAM Usage: {max_ram} GB\n"
+        stats_str += f"Running Maximum RAM Usage: {max_ram_avg} GB\n"
         stats_str += f"Total Instructions: {intst}\n"
         stats_str += f"Total Cache Misses (LLC): {cachm}\n"
         if llcl is not None:
