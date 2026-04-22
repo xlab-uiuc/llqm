@@ -60,12 +60,14 @@ class BackendProvider(ABC):
         """Return a ready-to-use backend plus its metadata."""
         ...
     
+    @staticmethod
     @abstractmethod
-    def execute_sampler(self, backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+    def execute_sampler(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
         """Execute a given problem on the provided backend and return raw bitstrings result."""
         ...
     
+    @staticmethod
     @abstractmethod
-    def execute_estimator(self, backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+    def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
         """Execute a given problem on the provided backend and return observable values."""
         ...

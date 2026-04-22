@@ -69,7 +69,8 @@ class IBMBackendProvider(BackendProvider):
             raise ValueError(f"IBMBackendProvider does not handle type = {kind}")
         return builder()
     
-    def execute_sampler(self, backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+    @staticmethod
+    def execute_sampler(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
         """Execute the given problem on the provided backend and return standardized results."""
         
         circuit = problem.circuit
@@ -102,7 +103,8 @@ class IBMBackendProvider(BackendProvider):
             }
         )
 
-    def execute_estimator(self, backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+    @staticmethod
+    def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
         """Execute the given problem on the provided backend and return standardized results."""
         
         circuit = problem.circuit
@@ -127,13 +129,13 @@ class IBMBackendProvider(BackendProvider):
             expectation_value = 1.0 - diff
         
         return ExecutionResult(
-            raw_result = job.result()[0].
+            raw_result = job.result()[0],
             result_type = ResultType.OBSERVABLE,
-            expectation_value=expectation_value
-            metadata=(
+            expectation_value = expectation_value,
+            metadata={
                 "primitive_type": "estimator",
                 "num_qubits": exec_circuit.num_qubits,
-            )
+            }
         )
 
     
