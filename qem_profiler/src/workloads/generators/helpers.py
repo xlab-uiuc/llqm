@@ -47,9 +47,11 @@ def make_mirror_circuit(problem: GeneratedProblem) -> GeneratedProblem:
     observable = SparsePauliOp([id_pauli.dot(Pauli("Z"), [i]) for i in range(n)]) / n
 
     return GeneratedProblem(
+        config=problem.config,
         circuit=mirror,
         observable=observable,
-        ideal_value=1.0,
+        ideal_bitstring="0" * mirror.num_qubits,
+        ideal_measurement_value=1.0,
         metadata={
             **problem.metadata,
             "mirror": True,

@@ -63,9 +63,11 @@ class TrotterGenerator(ProblemGenerator):
         observable = SparsePauliOp([id_pauli.dot(Pauli("Z"), [i]) for i in range(n)]) / n
 
         return make_mirror_circuit(GeneratedProblem(
+            config=self.config,
             circuit=qc,
             observable=observable,
-            ideal_value=None,
+            ideal_bitstring=None,
+            ideal_measurement_value=None,
             metadata={
                 "problem_type": "trotter",
                 "num_qubits": n,

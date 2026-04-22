@@ -23,9 +23,11 @@ from qem_profiler.src.utils.config import ProblemConfig
 @dataclass
 class GeneratedProblem:
     """Container returned by every generator."""
+    config: ProblemConfig
     circuit: QuantumCircuit
     observable: SparsePauliOp
-    ideal_value: float | None = None       # For accuracy benchmarking; None if not known    
+    ideal_bitstring: str | None = None                 # For calculating exp value and accuracy
+    ideal_measurement_value: float | None = None       # For accuracy benchmarking; None if not known    
     # Optional metadata dictionary for storing any additional info about the problem instance
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -51,7 +53,7 @@ class GeneratedProblem:
             coeffs.append(pauli_strings[ps])
         self.observables = [SparsePauliOp(labels, coeffs)]
         # Ideal values are no longer valid after replacing observables
-        self.ideal_value = ideal_value
+        self.ideal_measurement_value = ideal_value
 
 # -- Problem Generator Abstract Class --
 
@@ -69,7 +71,7 @@ class ProblemGenerator(ABC):
     def generate_with_overrides(
         self,
         custom_observables: dict[str, complex] | None = None,
-        ideal_value: float | None = None,
+        ideal_measurement_value: float | None = None,
         generate_mirror: bool | None = None,
     ) -> GeneratedProblem:
         """Generate and then apply user overrides from config or arguments."""
@@ -77,7 +79,7 @@ class ProblemGenerator(ABC):
 
         obs = custom_observables or self.config.custom_observables
         if obs is not None:
-            problem.replace_observables(obs, ideal_value)
+            problem.replace_observables(obs, ideal_measurement_value)
 
         mirror = generate_mirror if generate_mirror is not None else self.config.generate_mirror
         if mirror:

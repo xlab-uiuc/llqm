@@ -15,12 +15,14 @@ import logging
 from typing import Any
 
 from qem_profiler.src.backends.base import BackendProvider, BackendInfo, ExecutionResult
-from qem_profiler.src.utils.config import BackendType, QEMTechnique, QEMProvider
+from qem_profiler.src.utils.config import BackendType, QEMTechnique, QEMProvider, ResultType
 from qem_profiler.src.workloads.generators.base import GeneratedProblem
 
 from qiskit_aer.noise import NoiseModel
 from qiskit_aer import AerSimulator
 from qiskit.transpiler import generate_preset_pass_manager
+from qiskit_ibm_runtime import SamplerV2 as Sampler
+from qiskit_ibm_runtime import EstimatorV2 as Estimator
 
 logger = logging.getLogger(__name__)
 
@@ -67,20 +69,72 @@ class IBMBackendProvider(BackendProvider):
             raise ValueError(f"IBMBackendProvider does not handle type = {kind}")
         return builder()
     
-    def execute(self, backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+    def execute_sampler(self, backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
         """Execute the given problem on the provided backend and return standardized results."""
         
         circuit = problem.circuit
 
         pm = generate_preset_pass_manager(
             backend=backend_info.backend,
-            basis_gates=backend_info.basis_gates,
             optimization_level=backend_info.config.optimization_level,
         )
 
-        isa_circuit = pm.run(circuit)
-        isa_observable = problem.observable.apply_layout(isa_circuit.layout)
+        exec_circuit = pm.run(circuit)
+
+        sampler = Sampler(backend_info.backend)
+        job = sampler.run([exec_circuit], shots=problem.config.shots)
+
+        counts = job.result()[0].data.meas.get_counts()
+
+        result_string = problem.ideal_bitstring
+        if counts.get(result_string) is None:
+            expectation_value = 0.
+        else:
+            expectation_value = counts.get(result_string) / problem.config.shots
         
+        return ExecutionResult(
+            raw_result = job.result()[0],
+            result_type = ResultType.BITSTRINGS,
+            expectation_value = expectation_value,
+            metadata={
+                "primitive_type": "sampler",
+                "num_qubits": exec_circuit.num_qubits,
+            }
+        )
+
+    def execute_estimator(self, backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+        """Execute the given problem on the provided backend and return standardized results."""
+        
+        circuit = problem.circuit
+
+        pm = generate_preset_pass_manager(
+            backend=backend_info.backend,
+            optimization_level=backend_info.config.optimization_level,
+        )
+
+        exec_circuit = pm.run(circuit)
+        exec_observable = problem.observable.apply_layout(exec_circuit.layout)
+
+        estimator = Estimator(mode = backend_info.backend)
+        job = estimator.run([(exec_circuit, exec_observable)])
+
+        measurement_value = job.result()[0].data.evs[0]
+        
+        if problem.ideal_measurement_value is None:
+            expectation_value = 0.0
+        else:
+            diff = abs(measurement_value - problem.ideal_measurement_value) / problem.ideal_measurement_value
+            expectation_value = 1.0 - diff
+        
+        return ExecutionResult(
+            raw_result = job.result()[0].
+            result_type = ResultType.OBSERVABLE,
+            expectation_value=expectation_value
+            metadata=(
+                "primitive_type": "estimator",
+                "num_qubits": exec_circuit.num_qubits,
+            )
+        )
 
     
     # -- Real IBM backend --
