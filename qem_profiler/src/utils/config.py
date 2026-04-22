@@ -34,6 +34,11 @@ class BackendType:
         AER_FROM_NOISE = "aer_from_noise"   # AerSimulator seeded with a real device's noise model
         IDEAL = "ideal"                     # Noiseless AerSimulator (statevector / qasm)        
 
+class ResultType:
+    """Supported Result Types."""
+    OBSERVABLE = "observable_result"    # Calculating the value of the observable rather than raw bitstrings!
+    BITSTRINGS = "raw_bitstring_data"   # Output the raw bitstring measurements for each run!
+
 class QEMTechnique:
     """Supported quantum error mitigation techniques."""
     ZNE  = "zne"        # Zero Noise Extrapolation
@@ -70,6 +75,9 @@ class ProblemConfig:
     # Each string is associated with a complex coefficient (e.g. {"ZZI": 1.0, "IXZ": 0.5 - 0.5j}) to support linear combinations of Paulis.
     observables: dict[str, complex] | None = None
 
+    # Number of iterations to run
+    shots: int = 4096
+
     # Mirror Circuit transformation
     # Append inverse so ideal output state is |0>^n
     generate_mirror: bool = False
@@ -89,9 +97,6 @@ class BackendConfig:
 
     # Add more as needed (e.g. IBMQ account credentials, Aer simulator options, etc.)
     apikey: str | None = None              # API key for IBM Quantum account (if needed for backend access)
-
-    # Number of iterations to run
-    shots: int = 4096
 
     # Transpilation
     optimization_level: int = 0           # Qiskit transpiler optimization level (0-3)

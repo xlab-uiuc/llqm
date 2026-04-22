@@ -17,14 +17,21 @@ if TYPE_CHECKING:
     from qiskit.providers import BackendV2
     from qiskit_aer.noise import NoiseModel
 
-from qem_profiler.src.utils.config import BackendConfig, BackendType, QEMTechnique, QEMProvider
-
+from qem_profiler.src.utils.config import (
+    BackendConfig,
+    BackendType,
+    ResultType,
+    QEMTechnique,
+    QEMProvider
+)
+from qem_profiler.src.workloads.generators.base import GeneratedProblem                                         
 
 @dataclass
 class BackendInfo:
     """Metadata bundle returned alongside the backend object."""
     backend: Any                       # BackendV2 or BackendV1
     kind: BackendType
+    config: BackendConfig
     name: str
     num_qubits: int
     is_noisy: bool
@@ -34,6 +41,13 @@ class BackendInfo:
     supported_qem_techniques: dict[QEMTechnique, list[QEMProvider]] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
 
+@dataclass
+class ExecutionResult:
+    """Standardized execution result returned by every backend provider."""
+    raw_result: Any                                         # The original result object returned by the backend's execute method
+    result_type: ResultType                                 # The type of result
+    expectation_value: float | None                         # The resultant expectation value
+    metadata: dict[str, Any] = field(default_factory=dict)  # Any additional info about the execution
 
 class BackendProvider(ABC):
     """Interface every backend family must implement."""
@@ -44,4 +58,14 @@ class BackendProvider(ABC):
     @abstractmethod
     def get_backend(self) -> BackendInfo:
         """Return a ready-to-use backend plus its metadata."""
+        ...
+    
+    @abstractmethod
+    def execute_sampler(self, backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+        """Execute a given problem on the provided backend and return raw bitstrings result."""
+        ...
+    
+    @abstractmethod
+    def execute_estimator(self, backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+        """Execute a given problem on the provided backend and return observable values."""
         ...

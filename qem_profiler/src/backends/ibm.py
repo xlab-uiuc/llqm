@@ -14,11 +14,13 @@ import os
 import logging
 from typing import Any
 
-from qem_profiler.src.backends.base import BackendProvider, BackendInfo
+from qem_profiler.src.backends.base import BackendProvider, BackendInfo, ExecutionResult
 from qem_profiler.src.utils.config import BackendType, QEMTechnique, QEMProvider
+from qem_profiler.src.workloads.generators.base import GeneratedProblem
 
 from qiskit_aer.noise import NoiseModel
 from qiskit_aer import AerSimulator
+from qiskit.transpiler import generate_preset_pass_manager
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +67,22 @@ class IBMBackendProvider(BackendProvider):
             raise ValueError(f"IBMBackendProvider does not handle type = {kind}")
         return builder()
     
+    def execute(self, backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+        """Execute the given problem on the provided backend and return standardized results."""
+        
+        circuit = problem.circuit
+
+        pm = generate_preset_pass_manager(
+            backend=backend_info.backend,
+            basis_gates=backend_info.basis_gates,
+            optimization_level=backend_info.config.optimization_level,
+        )
+
+        isa_circuit = pm.run(circuit)
+        isa_observable = problem.observable.apply_layout(isa_circuit.layout)
+        
+
+    
     # -- Real IBM backend --
 
     def _real_ibm(self) -> BackendInfo:
@@ -94,6 +112,7 @@ class IBMBackendProvider(BackendProvider):
         return BackendInfo(
             backend=backend,
             kind=BackendType.IBM.REAL_IBM,
+            config=self.config,
             name=name,
             num_qubits=backend.num_qubits,
             is_noisy=True,
@@ -124,6 +143,7 @@ class IBMBackendProvider(BackendProvider):
         return BackendInfo(
             backend=backend,
             kind=BackendType.IBM.FAKE_IBM,
+            config=self.config,
             name=name,
             num_qubits=backend.num_qubits,
             is_noisy=True,
@@ -185,6 +205,7 @@ class IBMBackendProvider(BackendProvider):
         return BackendInfo(
             backend=backend,
             kind=BackendType.IBM.AER_FROM_NOISE,
+            config=self.config,
             name=f"aer_noise_{name}",
             num_qubits=backend.num_qubits,
             is_noisy=True,
@@ -209,6 +230,7 @@ class IBMBackendProvider(BackendProvider):
         return BackendInfo(
             backend=backend,
             kind=BackendType.IBM.IDEAL,
+            config=self.config,
             name=f"aer_ideal",
             num_qubits=backend.num_qubits,
             is_noisy=False,
