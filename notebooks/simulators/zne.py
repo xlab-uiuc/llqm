@@ -56,7 +56,7 @@ estimator = Estimator(mode=backend_info.backend)
 estimator.options.resilience.zne_mitigation = True
 estimator.options.resilience.zne.noise_factors = [1, 3, 5]
 estimator.options.resilience.zne.extrapolator = ("exponential", "linear")
-estimator.options.default_shots = backend_config.shots
+estimator.options.default_shots = config.shots
 
 job = estimator.run([(isa_circuit, isa_observable)])
 
