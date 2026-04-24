@@ -23,13 +23,14 @@ from samplomatic.transpiler import generate_boxing_pass_manager
 from samplomatic.annotations import InjectNoise
 from samplomatic.utils import get_annotation, find_unique_box_instructions
 # from profile_resources import ResourceProfiler
-from src.profiler.profile import ResourceProfiler, load_defaults
-from src.profiler.pinning import CorePinner
+from qem_profiler.src.profiler.profile import ResourceProfiler, load_defaults
+from qem_profiler.src.profiler.pinning import CorePinner
 import time
 import numpy as np
 import matplotlib.pyplot as plt
 import pprint
 import os
+import json
 
 ###
 # Circuit Generation Parameters
@@ -109,6 +110,10 @@ backend_name = "ibm_kingston"
 
 # Token required for interacting with backend
 token = ""
+
+# Import token from JSON file
+
+token = json.loads(open("token.json").read())["token"]
 
 # TODO: This section needs a big change
 
