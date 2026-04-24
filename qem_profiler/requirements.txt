@@ -69,3 +69,5 @@ typing-inspection==0.4.2
 typing_extensions==4.15.0
 urllib3==2.6.3
 wcwidth==0.6.0
+qiskit_addon_utils
+qiskit_addon_pna

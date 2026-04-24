@@ -1,0 +1,10 @@
+services:
+  qem_profiler:
+    privileged: true
+    build:
+      dockerfile: docker/Dockerfile
+    container_name: qem_profiler
+    volumes:
+      - .:/app
+    environment:
+      - PYTHONUNBUFFERED=1

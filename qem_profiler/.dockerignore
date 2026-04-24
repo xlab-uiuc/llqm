@@ -1,0 +1,14 @@
+# We don't want any python cache files
+
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# We also don't want any python build files
+
+*.egg-info/
+
+# Ignore any existing resource files
+
+*.csv
