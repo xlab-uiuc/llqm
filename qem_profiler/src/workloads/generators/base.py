@@ -28,8 +28,8 @@ class GeneratedProblem:
     observable: SparsePauliOp
     ideal_bitstring: str | None = None                 # For calculating exp value and accuracy
     ideal_measurement_value: float | None = None       # For accuracy benchmarking; None if not known    
-    # Optional metadata dictionary for storing any additional info about the problem instance
-    metadata: dict[str, Any] = field(default_factory=dict)
+    # Optional extra_params dictionary for storing any additional params for the problem instance
+    extra_params: dict[str, Any] = field(default_factory=dict)
 
     def replace_observable(self, pauli_strings: dict[str, complex], ideal_value: float | None) -> None:
         """Replace the default observable with user-supplied Pauli strings.

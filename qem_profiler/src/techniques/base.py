@@ -93,7 +93,7 @@ class NoMitigation(QEMTechniqueBase):
 
     def run(
         self,
-        problem: GeneratedProblem
+        problem: GeneratedProblem,
     ) -> MitigatedResult:
         
         # Required mitigation

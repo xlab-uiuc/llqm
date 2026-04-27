@@ -68,7 +68,7 @@ class TrotterGenerator(ProblemGenerator):
             observable=observable,
             ideal_bitstring=None,
             ideal_measurement_value=None,
-            metadata={
+            extra_params={
                 "problem_type": "trotter",
                 "num_qubits": n,
                 "num_steps": num_trotter_steps,

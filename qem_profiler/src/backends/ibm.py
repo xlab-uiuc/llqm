@@ -82,7 +82,12 @@ class IBMBackendProvider(BackendProvider):
 
         exec_circuit = pm.run(circuit)
 
-        sampler = Sampler(backend_info.backend)
+        options = problem.extra_params.get("sampler_options")
+        if options:
+            sampler = Sampler(mode=backend_info.backend, options=options)
+        else:
+            sampler = Sampler(backend_info.backend)
+
         job = sampler.run([exec_circuit], shots=problem.config.shots)
 
         counts = job.result()[0].data.meas.get_counts()
@@ -117,7 +122,12 @@ class IBMBackendProvider(BackendProvider):
         exec_circuit = pm.run(circuit)
         exec_observable = problem.observable.apply_layout(exec_circuit.layout)
 
-        estimator = Estimator(mode = backend_info.backend)
+        options = problem.extra_params.get("estimator_options")
+        if options:
+            estimator = Estimator(mode=backend_info.backend, options=options)
+        else:
+            estimator = Estimator(mode=backend_info.backend)
+
         job = estimator.run([(exec_circuit, exec_observable)])
 
         measurement_value = job.result()[0].data.evs[0]

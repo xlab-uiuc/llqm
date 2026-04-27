@@ -52,8 +52,8 @@ def make_mirror_circuit(problem: GeneratedProblem) -> GeneratedProblem:
         observable=observable,
         ideal_bitstring="0" * mirror.num_qubits,
         ideal_measurement_value=1.0,
-        metadata={
-            **problem.metadata,
+        extra_params={
+            **problem.extra_params,
             "mirror": True,
             "original_depth": original.depth(),
         },
