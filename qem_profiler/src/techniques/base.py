@@ -19,13 +19,20 @@ from typing import Any
 from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
-from qem_profiler.src.backends.base import BackendInfo
+from qem_profiler.src.utils.config import QEMProvider, MitigationConfig
+from qem_profiler.src.backends.base import BackendInfo, ExecutionResult
 from qem_profiler.src.workloads.generators.base import GeneratedProblem
 
 
 @dataclass
 class MitigatedResult:
     """Output of a single mitigated estimation run."""
+    # Mitigation Technique used
+    technique: QEMProvider
+
+    # Result of Execution (if needed)
+    results: list[ExecutionResult] = field(default_factory=list)
+
     # Mitigated expectation value (single observable)
     mitigated_value: float
     # Raw (unmitigated) value for comparison
@@ -44,7 +51,7 @@ class MitigatedResult:
 class QEMTechniqueBase(ABC):
     """Interface for all QEM technique implementations."""
 
-    def __init__(self, backend_info: BackendInfo, params: dict[str, Any]) -> None:
+    def __init__(self, backend_info: BackendInfo, config: MitigationConfig) -> None:
         """
         Parameters
         ----------
@@ -55,7 +62,7 @@ class QEMTechniqueBase(ABC):
             E.g. {"scale_factors": [1, 3, 5], "extrapolator": "linear"}.
         """
         self.backend_info = backend_info
-        self.params = params
+        self.config = config
 
     @abstractmethod
     def run(
@@ -69,24 +76,16 @@ class QEMTechniqueBase(ABC):
           2. Execution on the backend (provided by backends interface)
           3. Post-processing of raw results
 
-        Parameters
-        ----------
-        circuit : QuantumCircuit
-            The (bound) circuit to estimate.
-        observable : SparsePauliOp
-            Observable whose expectation value is needed.
-        shots : int
-            Base number of shots per circuit execution.
-
         Returns
         -------
         MitigatedResult
         """
         ...
+    
 
     @property
     def technique_name(self) -> str:
-        return self.__class__.__name__
+        return self.config.technique
 
 
 class NoMitigation(QEMTechniqueBase):
@@ -96,12 +95,17 @@ class NoMitigation(QEMTechniqueBase):
         self,
         problem: GeneratedProblem
     ) -> MitigatedResult:
+        
+        # Required mitigation
+        assert(self.config.technique == QEMProvider.UNMITIGATED)
+
         from qem_profiler.src.backends.ibm import IBMBackendProvider
-        from qem_profiler.src.utils.config import BackendType
 
         result = IBMBackendProvider.execute_estimator(self.backend_info, problem)
 
         return MitigatedResult(
+            technique=self.config.technique,
+            results=[result],
             mitigated_values=result.data.evs[0],
             raw_values=result.data.evs[0],
             num_circuits_executed=len(problem.observable),

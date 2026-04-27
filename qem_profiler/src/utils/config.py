@@ -48,6 +48,8 @@ class QEMTechnique:
 
 class QEMProvider:
     """Supported QEM provider libraries."""
+    UNMITIGATED = "no_mitigation"
+
     class Mitiq(str, Enum):
         """Supported Mitiq techniques."""
         ZNE = "mitiq_zne"
@@ -58,6 +60,7 @@ class QEMProvider:
         ZNE = "qiskit_zne"
         PEC = "qiskit_pec"
         PNA = "qiskit_pna"
+
 
 # -- Problem generator config --
 
@@ -102,14 +105,42 @@ class BackendConfig:
     optimization_level: int = 0           # Qiskit transpiler optimization level (0-3)
     # TODO: Allow specifying a custom PassManager for advanced transpilation control
 
+
+# -- Mitigation config --
+
 @dataclass
 class ZNEConfig:
-    pass
+    """ZNE Parameters"""
+    scale_factors:      list[list[float]] # e.g. [[1,3,5], [1,2,3,4,5]]
+    extrapolator:       list[str]         # e.g. ["linear", "polynomial", "exponential"]
+    folding_method:     list[str]         # e.g. ["global", "local", "random"]
+    num_trials_per_sf:  list[int] = []    # (for random folding)
+
+    # Add more as needed
 
 @dataclass
 class PECConfig:
-    pass
+    """PEC Parameters"""
+    num_samples:        list[int]   # "number of Monte-Carlo samples"
+    noise_model_source: list[str]   # "learned" | "from_backend"
+    representation:     list[str]   # sparse Pauli-Lindblad basis etc.
+
+    # Add more as needed
 
 @dataclass
 class PNAConfig:
+    # Add more as needed
     pass
+
+MitigationConfigType = ZNEConfig | PECConfig | PNAConfig
+
+@dataclass
+class MitigationConfig:
+    """Describes *what* mitigation technique and parameters to use."""
+    technique: QEMProvider
+    technique_config: MitigationConfigType
+
+    # Number of independent repetitions per parameter combo (for statistics)
+    repetitions: int = 0
+
+    # Add more common configuration parameters as needed
