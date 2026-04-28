@@ -62,7 +62,7 @@ class TrotterGenerator(ProblemGenerator):
         id_pauli = Pauli("I" * n)
         observable = SparsePauliOp([id_pauli.dot(Pauli("Z"), [i]) for i in range(n)]) / n
 
-        return make_mirror_circuit(GeneratedProblem(
+        problem = GeneratedProblem(
             config=self.config,
             circuit=qc,
             observable=observable,
@@ -74,4 +74,9 @@ class TrotterGenerator(ProblemGenerator):
                 "num_steps": num_trotter_steps,
                 "rx_angle": self.rx_angle,
             },
-        ))
+        )
+
+        if self.config.generate_mirror:
+            problem = make_mirror_circuit(problem)
+
+        return problem

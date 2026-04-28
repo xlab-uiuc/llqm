@@ -13,6 +13,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
 from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
@@ -26,8 +27,9 @@ class GeneratedProblem:
     config: ProblemConfig
     circuit: QuantumCircuit
     observable: SparsePauliOp
-    ideal_bitstring: str | None = None                 # For calculating exp value and accuracy
-    ideal_measurement_value: float | None = None       # For accuracy benchmarking; None if not known    
+    ideal_bitstring: str | None = None                 # For calculating exp value and accuracy (if using sampler)
+    ideal_measurement_value: float | None = None       # For accuracy benchmarking; None if not known (if using estimator)   
+
     # Optional extra_params dictionary for storing any additional params for the problem instance
     extra_params: dict[str, Any] = field(default_factory=dict)
 
@@ -40,20 +42,25 @@ class GeneratedProblem:
             Each string must match the qubit count of ``self.circuit``.
             E.g. ``["ZZII", "IIZZ"]`` for a 4-qubit circuit.
         """
-        n = self.circuit.num_qubits
-        labels = []
-        coeffs = []
-        for ps in pauli_strings.keys():
-            if len(ps) != n:
-                raise ValueError(
-                    f"Pauli string {ps!r} has length {len(ps)} but circuit "
-                    f"has {n} qubits."
-                )
-            labels.append(ps)
-            coeffs.append(pauli_strings[ps])
-        self.observables = [SparsePauliOp(labels, coeffs)]
-        # Ideal values are no longer valid after replacing observables
-        self.ideal_measurement_value = ideal_value
+        if pauli_strings:
+            n = self.circuit.num_qubits
+            labels = []
+            coeffs = []
+            for ps in pauli_strings.keys():
+                if len(ps) != n:
+                    raise ValueError(
+                        f"Pauli string {ps!r} has length {len(ps)} but circuit "
+                        f"has {n} qubits."
+                    )
+                labels.append(ps)
+                coeffs.append(pauli_strings[ps])
+            self.observable = SparsePauliOp(labels, np.array(coeffs, dtype=complex))
+
+            # Ideal values are no longer valid after replacing observables
+            self.ideal_measurement_value = None
+
+        if ideal_value:
+            self.ideal_measurement_value = ideal_value
 
 # -- Problem Generator Abstract Class --
 
@@ -77,9 +84,9 @@ class ProblemGenerator(ABC):
         """Generate and then apply user overrides from config or arguments."""
         problem = self.generate()
 
-        obs = custom_observables or self.config.custom_observables
+        obs = custom_observables or self.config.observables
         if obs is not None:
-            problem.replace_observables(obs, ideal_measurement_value)
+            problem.replace_observable(obs, ideal_measurement_value)
 
         mirror = generate_mirror if generate_mirror is not None else self.config.generate_mirror
         if mirror:

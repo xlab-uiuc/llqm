@@ -7,7 +7,7 @@ runs are fully reproducible from a single config object / YAML file.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 # --Types--
@@ -25,6 +25,8 @@ class WorkloadType:
         """Supported benchmark types."""
         QASMBench = "qasm_bench"
 
+AnyWorkloadType = WorkloadType.Application | WorkloadType.Benchmark
+
 class BackendType:
     """Supported backend types."""
     class IBM(str, Enum):
@@ -32,7 +34,9 @@ class BackendType:
         REAL_IBM = "real_ibm"               # Live IBM Quantum hardware
         FAKE_IBM = "fake_ibm"               # qiskit-ibm-runtime FakeBackend (local noisy sim)
         AER_FROM_NOISE = "aer_from_noise"   # AerSimulator seeded with a real device's noise model
-        IDEAL = "ideal"                     # Noiseless AerSimulator (statevector / qasm)        
+        IDEAL = "ideal"                     # Noiseless AerSimulator (statevector / qasm)
+
+AnyBackendType = BackendType.IBM
 
 class ResultType:
     """Supported Result Types."""
@@ -67,7 +71,7 @@ class QEMProvider:
 @dataclass
 class ProblemConfig:
     """Describes *what* quantum program to generate."""
-    problem_type: WorkloadType = WorkloadType.Application.TROTTER
+    problem_type: AnyWorkloadType
     num_qubits: int = 30
     depth: int | None = 10                # Circuit depth hint; None = use problem default
     num_layers: int | None = 10           # For variational circuits (VQE / QAOA)
@@ -93,7 +97,7 @@ class ProblemConfig:
 @dataclass
 class BackendConfig:
     """Describes *where* to run the experiment."""
-    backend_type: BackendType = BackendType.IBM.FAKE_IBM
+    backend_type: AnyBackendType
 
     backend_name: str | None = None       # e.g. "ibm_fez" for real IBM backend, or "FakeFez" for fake backend
     use_fractional_gates: bool = False    # Whether to use fractional gates
@@ -111,10 +115,10 @@ class BackendConfig:
 @dataclass
 class ZNEConfig:
     """ZNE Parameters"""
-    scale_factors:      list[float]       # e.g. [1,3,5] or [1,2,3,4,5]
-    extrapolator:       tuple[str]        # e.g. ("linear", "polynomial", "exponential")
-    folding_method:     list[str]         # e.g. ["global", "local", "random"]
-    num_trials_per_sf:  list[int] = []    # (for random folding)
+    scale_factors:      list[float]                             # e.g. [1,3,5] or [1,2,3,4,5]
+    extrapolator:       tuple[str]                              # e.g. ("linear", "polynomial", "exponential")
+    folding_method:     list[str]                               # e.g. ["global", "local", "random"]
+    num_trials_per_sf:  list[int] = field(default_factory=list) # (for random folding)
 
     # Add more as needed
 
