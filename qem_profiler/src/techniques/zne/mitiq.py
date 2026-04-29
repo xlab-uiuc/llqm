@@ -9,8 +9,6 @@ Two provider backends:
   - Mitiq: Uses mitiq's zne module for local simulation
 """
 
-from __future__ import annotations
-
 import logging
 from typing import Any
 
@@ -154,8 +152,8 @@ class ZNE_Mitiq(QEMTechniqueBase):
             mitigated_value=best_value,
             raw_value=raw_value,
             std_error=None, #TODO check how to calculate this
-            num_circuits_executed=1+len(results),
-            total_shots=problem.config.shots * (1+len(results)),
+            num_circuits_executed=len(results),
+            total_shots=problem.config.shots * len(results),
             metadata={
                 "technique": "zne",
                 "provider": "mitiq",
