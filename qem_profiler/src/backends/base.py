@@ -46,7 +46,7 @@ class ExecutionResult:
     """Standardized execution result returned by every backend provider."""
     raw_result: Any                                         # The original result object returned by the backend's execute method
     result_type: ResultType                                 # The type of result
-    expectation_value: float | None                         # The resultant expectation value
+    expectation_value: float                                # The resultant expectation value
     metadata: dict[str, Any] = field(default_factory=dict)  # Any additional info about the execution
 
 class BackendProvider(ABC):

@@ -121,7 +121,7 @@ class BackendConfig:
 class ZNEConfig:
     """ZNE Parameters"""
     scale_factors:      list[float]                             # e.g. [1,3,5] or [1,2,3,4,5]
-    extrapolator:       tuple[str]                              # e.g. ("linear", "polynomial", "exponential")
+    extrapolator:       list[str]                              # e.g. ("linear", "polynomial", "exponential")
     folding_method:     list[str]                               # e.g. ["global", "local", "random"]
     num_trials_per_sf:  list[int] = field(default_factory=list) # (for random folding)
 

@@ -72,3 +72,4 @@ wcwidth==0.6.0
 qiskit_addon_utils
 qiskit_addon_pna
 geni-lib
+mitiq==1.0.0

@@ -41,10 +41,10 @@ class ZNE_IBM(QEMTechniqueBase):
         assert(self.config.provider == QEMProvider.Qiskit.ZNE)
         assert(self.config.technique in self.backend_info.supported_qem_techniques)
         assert(self.config.provider in self.backend_info.supported_qem_techniques[self.config.technique])
+        assert isinstance(self.config.technique_config, ZNEConfig)
 
         from qiskit_ibm_runtime import EstimatorOptions
 
-        assert isinstance(self.config.technique_config, ZNEConfig)
         zne_cfg = self.config.technique_config
 
         # Build options
@@ -61,7 +61,7 @@ class ZNE_IBM(QEMTechniqueBase):
         try:
             options.resilience.zne_mitigation = True  # type: ignore[union-attr]
             options.resilience.zne.noise_factors = scale_factors  # type: ignore[union-attr]
-            options.resilience.zne.extrapolator = extrapolator  # type: ignore[union-attr]
+            options.resilience.zne.extrapolator = tuple(extrapolator)  # type: ignore[union-attr]
         except AttributeError:
             logger.warning(
                 "Could not set detailed ZNE options; using resilience_level=2 defaults."
