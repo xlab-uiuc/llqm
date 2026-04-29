@@ -110,7 +110,7 @@ class IBMBackendProvider(BackendProvider):
 
     @staticmethod
     def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
-        """Execute the given problem on the provided backend and return standardized results."""
+        """Execute the given problem on the provided backend and return measured observable results."""
         
         circuit = problem.circuit
 
@@ -137,6 +137,10 @@ class IBMBackendProvider(BackendProvider):
         else:
             diff = abs(measurement_value - problem.ideal_measurement_value) / problem.ideal_measurement_value
             expectation_value = 1.0 - diff
+
+            # The value is highly inaccurate
+            if expectation_value < 0:
+                expectation_value = 0.0
         
         return ExecutionResult(
             raw_result = job.result()[0],
@@ -303,6 +307,6 @@ class IBMBackendProvider(BackendProvider):
             noise_model=None,
             coupling_map=None,
             basis_gates=[],
-            supported_qem_techniques={QEMTechnique.NONE},
+            supported_qem_techniques={},
             metadata={},
         )

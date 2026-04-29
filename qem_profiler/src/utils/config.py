@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import TypeAlias
 
 # --Types--
 
@@ -25,7 +26,7 @@ class WorkloadType:
         """Supported benchmark types."""
         QASMBench = "qasm_bench"
 
-AnyWorkloadType = WorkloadType.Application | WorkloadType.Benchmark
+AnyWorkloadType: TypeAlias = WorkloadType.Application | WorkloadType.Benchmark
 
 class BackendType:
     """Supported backend types."""
@@ -36,14 +37,14 @@ class BackendType:
         AER_FROM_NOISE = "aer_from_noise"   # AerSimulator seeded with a real device's noise model
         IDEAL = "ideal"                     # Noiseless AerSimulator (statevector / qasm)
 
-AnyBackendType = BackendType.IBM
+AnyBackendType: TypeAlias = BackendType.IBM
 
-class ResultType:
+class ResultType(str, Enum):
     """Supported Result Types."""
     OBSERVABLE = "observable_result"    # Calculating the value of the observable rather than raw bitstrings!
     BITSTRINGS = "raw_bitstring_data"   # Output the raw bitstring measurements for each run!
 
-class QEMTechnique:
+class QEMTechnique(str, Enum):
     """Supported quantum error mitigation techniques."""
     ZNE  = "zne"        # Zero Noise Extrapolation
     PEC  = "pec"        # Probabilistic Error Cancellation
@@ -52,19 +53,22 @@ class QEMTechnique:
 
 class QEMProvider:
     """Supported QEM provider libraries."""
-    UNMITIGATED = "no_mitigation"
+    class Custom(str, Enum):
+        """Techniques implemented in-house (no external provider dependency)."""
+        UNMITIGATED = "no_mitigation"
 
     class Mitiq(str, Enum):
         """Supported Mitiq techniques."""
         ZNE = "mitiq_zne"
         PEC = "mitiq_pec"
-    
+
     class Qiskit(str, Enum):
         """Supported Qiskit techniques."""
         ZNE = "qiskit_zne"
         PEC = "qiskit_pec"
         PNA = "qiskit_pna"
 
+AnyQEMProvider: TypeAlias = QEMProvider.Custom | QEMProvider.Mitiq | QEMProvider.Qiskit
 
 # -- Problem generator config --
 
@@ -85,7 +89,7 @@ class ProblemConfig:
     # Number of iterations to run
     shots: int = 4096
 
-    # Mirror Circuit transformation
+    # Mirror Circuit transformation (needed for accuracy testing)
     # Append inverse so ideal output state is |0>^n
     generate_mirror: bool = False
 
@@ -99,14 +103,15 @@ class BackendConfig:
     """Describes *where* to run the experiment."""
     backend_type: AnyBackendType
 
-    backend_name: str | None = None       # e.g. "ibm_fez" for real IBM backend, or "FakeFez" for fake backend
-    use_fractional_gates: bool = False    # Whether to use fractional gates
+    backend_name: str | None = None         # e.g. "ibm_fez" for real IBM backend, or "FakeFez" for fake backend
+    use_fractional_gates: bool = False      # Whether to use fractional gates
 
     # Add more as needed (e.g. IBMQ account credentials, Aer simulator options, etc.)
-    apikey: str | None = None              # API key for IBM Quantum account (if needed for backend access)
+    apikey: str | None = None               # API key for IBM Quantum account (if needed for backend access)
 
     # Transpilation
-    optimization_level: int = 0           # Qiskit transpiler optimization level (0-3)
+    optimization_level: int = 0             # Qiskit transpiler optimization level (0-3)
+
     # TODO: Allow specifying a custom PassManager for advanced transpilation control
 
 
@@ -136,12 +141,12 @@ class PNAConfig:
     # Add more as needed
     pass
 
-MitigationConfigType = ZNEConfig | PECConfig | PNAConfig
+MitigationConfigType: TypeAlias = ZNEConfig | PECConfig | PNAConfig
 
 @dataclass
 class MitigationConfig:
     """Describes *what* mitigation technique and parameters to use."""
-    technique: QEMProvider
+    technique: AnyQEMProvider
     technique_config: MitigationConfigType
 
     # Number of independent repetitions per parameter combo (for statistics)

@@ -19,10 +19,10 @@ if TYPE_CHECKING:
 
 from qem_profiler.src.utils.config import (
     BackendConfig,
-    BackendType,
+    AnyBackendType,
     ResultType,
     QEMTechnique,
-    QEMProvider
+    AnyQEMProvider,
 )
 from qem_profiler.src.workloads.generators.base import GeneratedProblem                                         
 
@@ -30,7 +30,7 @@ from qem_profiler.src.workloads.generators.base import GeneratedProblem
 class BackendInfo:
     """Metadata bundle returned alongside the backend object."""
     backend: Any                       # BackendV2 or BackendV1
-    kind: BackendType
+    kind: AnyBackendType
     config: BackendConfig
     name: str
     num_qubits: int
@@ -38,7 +38,7 @@ class BackendInfo:
     noise_model: Any | None = None     # NoiseModel when available
     coupling_map: Any | None = None
     basis_gates: list[str] = field(default_factory=list)
-    supported_qem_techniques: dict[QEMTechnique, list[QEMProvider]] = field(default_factory=dict)
+    supported_qem_techniques: dict[QEMTechnique, list[AnyQEMProvider]] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
 
 @dataclass
