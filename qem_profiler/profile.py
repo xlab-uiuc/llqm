@@ -21,14 +21,11 @@ request = pc.makeRequestRSpec()
 
 # We want a single node RawPC with 8 cores, 16 GB of RAM, and 10 GB of disk space
 node = request.RawPC("node")
-node.disk_image = "urn:publicid:IDN+utah.cloudlab.us+image+qemc-PG0:pna_base"
+node.disk_image = "urn:publicid:IDN+utah.cloudlab.us+image+qemc-PG0:pna_exp"
 node.addHardware(pg.Hardware(type="pc", arch="amd64", cores=8, ram=16*1024, disk=10*1024))
 
-# Ensure we are up to date
-node.addService(pg.Execute(shell="bash", command="cd /local/llqm && sudo git pull"))
-
 # Invoke the main benchmark script
-node.addService(pg.Execute(shell="bash", command="cd /local/llqm/qem_profiler && source venv/bin/activate && python scripts/pna_exp.py"))
+node.addService(pg.Execute(shell="bash", command="cd /local/llqm/qem_profiler && bash ./docker/cl_entry.sh | tee /tmp/startup.log"))
 
 # Print the RSpec to the enclosing page.
 pc.printRequestRSpec(request)
