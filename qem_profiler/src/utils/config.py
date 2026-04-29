@@ -141,15 +141,16 @@ class PNAConfig:
     # Add more as needed
     pass
 
-MitigationConfigType: TypeAlias = ZNEConfig | PECConfig | PNAConfig
+TechniqueConfigType: TypeAlias = ZNEConfig | PECConfig | PNAConfig
 
 @dataclass
-class MitigationConfig:
+class TechniqueConfig:
     """Describes *what* mitigation technique and parameters to use."""
-    technique: AnyQEMProvider
-    technique_config: MitigationConfigType
+    technique: QEMTechnique
+    provider: AnyQEMProvider
+    technique_config: TechniqueConfigType | None
 
-    # Number of independent repetitions per parameter combo (for statistics)
-    repetitions: int = 0
+    # TODO Number of independent repetitions per parameter combo (for statistics)
+    # repetitions: int = 3
 
     # Add more common configuration parameters as needed

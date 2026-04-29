@@ -130,7 +130,7 @@ class IBMBackendProvider(BackendProvider):
 
         job = estimator.run([(exec_circuit, exec_observable)])
 
-        measurement_value = job.result()[0].data.evs[0]
+        measurement_value = job.result()[0].data.evs
         
         if problem.ideal_measurement_value is None:
             expectation_value = 0.0
