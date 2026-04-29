@@ -6,7 +6,7 @@ source ./venv/bin/activate
 
 # Pull to make sure we have the latest code
 
-git pull
+sudo git pull
 
 # Next, execute the benchmark script
 
