@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 
+from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, ZNEConfig
 from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult
 from qem_profiler.src.workloads.generators.base import GeneratedProblem
 from qem_profiler.src.backends.ibm import IBMBackendProvider
@@ -34,38 +35,49 @@ class ZNE_IBM(QEMTechniqueBase):
         self,
         problem: GeneratedProblem,
     ) -> MitigatedResult:
-        from qiskit_ibm_runtime import EstimatorV2, EstimatorOptions
+
+        # Required Mitigation
+        assert(self.config.technique == QEMTechnique.ZNE)
+        assert(self.config.provider == QEMProvider.Qiskit.ZNE)
+        assert(self.config.technique in self.backend_info.supported_qem_techniques)
+        assert(self.config.provider in self.backend_info.supported_qem_techniques[self.config.technique])
+
+        from qiskit_ibm_runtime import EstimatorOptions
+
+        assert isinstance(self.config.technique_config, ZNEConfig)
+        zne_cfg = self.config.technique_config
 
         # Build options
         options = EstimatorOptions()
-        options.default_shots = problem.config.shots
+        options.default_shots = problem.config.shots  # type: ignore[misc]
 
         # Configure ZNE-specific options
-        scale_factors = self.config.technique_config.scale_factors
-        extrapolator = self.config.technique_config.extrapolator
+        scale_factors = zne_cfg.scale_factors
+        extrapolator = zne_cfg.extrapolator
 
         # TODO: The exact options API changes between qiskit-ibm-runtime versions.
         #       As of ~0.23, resilience options are under options.resilience.
         #       Verify and update for your installed version.
         try:
-            options.resilience.zne_mitigation = True
-            options.resilience.zne.noise_factors = scale_factors
-            options.resilience.zne.extrapolator = extrapolator
+            options.resilience.zne_mitigation = True  # type: ignore[union-attr]
+            options.resilience.zne.noise_factors = scale_factors  # type: ignore[union-attr]
+            options.resilience.zne.extrapolator = extrapolator  # type: ignore[union-attr]
         except AttributeError:
             logger.warning(
                 "Could not set detailed ZNE options; using resilience_level=2 defaults."
             )
-            options.resilience_level = 2
+            options.resilience_level = 2  # type: ignore[misc]
 
         problem.extra_params["estimator_options"] = options
         result = IBMBackendProvider.execute_estimator(self.backend_info, problem)
 
         return MitigatedResult(
-            technique=self.config.technique,
+            technique_provider=self.config.provider,
+            config=self.config,
             results=[result],
-            mitigated_value=result.raw_result.data.evs[0],
-            raw_values=None,  # IBM doesn't easily expose unmitigated in same call
-            std_errors=result.raw_result.data.stds[0],
+            mitigated_value=result.raw_result.data.evs,
+            raw_value=None,  # IBM doesn't easily expose unmitigated in same call
+            std_error=result.raw_result.data.stds,
             num_circuits_executed=len(problem.observable) * len(scale_factors),
             total_shots=problem.config.shots * len(problem.observable) * len(scale_factors),
             metadata={

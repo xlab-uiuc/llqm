@@ -2,14 +2,14 @@ from pathlib import Path
 import json
 
 from qem_profiler.src.workloads.generators.trotter import TrotterGenerator
-from qem_profiler.src.utils.config import ProblemConfig, BackendConfig, BackendType
+from qem_profiler.src.utils.config import ProblemConfig, BackendConfig, BackendType, WorkloadType
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 
 from qiskit.transpiler import generate_preset_pass_manager
 from qiskit_ibm_runtime import EstimatorV2 as Estimator
 
 # --- 1. Problem Configuration & Circuit Generation ---
-config = ProblemConfig(num_qubits=30, depth=10)
+config = ProblemConfig(problem_type=WorkloadType.Application.TROTTER, num_qubits=30, depth=10)
 quantum_prog = TrotterGenerator(config).generate()
 circuit = quantum_prog.circuit
 
