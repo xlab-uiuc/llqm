@@ -21,7 +21,7 @@ request = pc.makeRequestRSpec()
 
 # We want a single node RawPC with 8 cores, 16 GB of RAM, and 10 GB of disk space
 node = request.RawPC("node")
-node.disk_image = "urn:publicid:IDN+utah.cloudlab.us+image+qemc-PG0:pna_exp"
+node.disk_image = "urn:publicid:IDN+utah.cloudlab.us+image+qemc-PG0:pna_exp:1"
 node.addHardware(pg.Hardware(type="pc", arch="amd64", cores=8, ram=16*1024, disk=10*1024))
 
 # Invoke the main benchmark script
