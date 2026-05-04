@@ -197,15 +197,27 @@ class PerfStatCollector(BaseProfiler):
             del data["perf_LLC-store-misses"]
 
         elif self.cpu_vendor == CPUVendor.AMD:
-            data["perf_l1d_load_misses"] = data.get("perf_l1-dcache-load-misses")
-            data["perf_l1d_loads"]       = data.get("perf_l1-dcache-loads")
-            l1_misses = data.get("perf_l1-dcache-load-misses")
-            l1_loads  = data.get("perf_l1-dcache-loads")
 
-            # Remove some old keys we don't need
+            if "perf_l1-dcache-load-misses" not in data:
 
-            del data["perf_l1-dcache-load-misses"]
-            del data["perf_l1-dcache-loads"]
+                # This is the EPYC variant
+
+                data["perf_l1d_load_misses"] = data.get("perf_L1-dcache-load-misses")
+                data["perf_l1d_loads"]       = data.get("perf_L1-dcache-loads")
+
+                del data["perf_L1-dcache-load-misses"]
+                del data["perf_L1-dcache-loads"]
+
+            else:
+
+                data["perf_l1d_load_misses"] = data.get("perf_l1-dcache-load-misses")
+                data["perf_l1d_loads"]       = data.get("perf_l1-dcache-loads")
+
+                del data["perf_l1-dcache-load-misses"]
+                del data["perf_l1-dcache-loads"]
+
+            l1_misses = data.get("perf_l1d_load_misses")
+            l1_loads  = data.get("perf_l1d_loads")
 
             if l1_misses is not None and l1_loads and l1_loads > 0:
                 data["perf_l1d_miss_pct"] = round(l1_misses / l1_loads * 100, 3)
