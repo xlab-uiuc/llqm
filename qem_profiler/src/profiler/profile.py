@@ -10,6 +10,7 @@ from datetime import datetime
 
 from .perf import PerfStatCollector
 from .gpu import NvidiaSmiCollector
+from .nsight import NsightSystemsCollector
 from .intel import IntelPcmCollector
 from .amd import AmdUProfCollector
 from .psutil import PSUtilCollector
@@ -165,7 +166,14 @@ class ResourceProfiler:
         self.profs.append(prof)
 
 
-def load_defaults(rprof: ResourceProfiler, use_perf: bool = True, use_gpu: bool = True, use_pcm: bool = True, use_uprof: bool = True):
+def load_defaults(
+    rprof: ResourceProfiler,
+    use_perf: bool = True,
+    use_gpu: bool = True,
+    use_pcm: bool = True,
+    use_uprof: bool = True,
+    use_nsight: bool = True,
+):
     """
     Configures the given resource profiler with the default values.
 
@@ -175,6 +183,7 @@ def load_defaults(rprof: ResourceProfiler, use_perf: bool = True, use_gpu: bool 
         use_gpu (bool, optional): Determines if GPU profiler is used. Defaults to True.
         use_pcm (bool, optional): Determines if IntelPCM is used. Defaults to True.
         use_uprof (bool, optional): Determines if AMD uprof is used. Defaults to True.
+        use_nsight (bool, optional): Determines if Nsight Systems is used. Defaults to False.
     """
 
     interval_ms = int(rprof.interval_s * 1000)
@@ -182,12 +191,21 @@ def load_defaults(rprof: ResourceProfiler, use_perf: bool = True, use_gpu: bool 
     if use_perf:
         perf = PerfStatCollector(interval_ms, pid=rprof.pid)
         rprof.load(perf)
-        print(f"  [+] perf stat: hardware counters every {rprof.interval_s}s")            
+        print(f"  [+] perf stat: hardware counters every {rprof.interval_s}s")
 
     if use_gpu:
         nvidia = NvidiaSmiCollector(int(rprof.interval_s))
         rprof.load(nvidia)
         print(f"  [+] nvidia-smi dmon: GPU + PCIe every {rprof.interval_s}s")
+
+    if use_nsight:
+        nsight = NsightSystemsCollector(
+            rprof.interval_s,
+            output_dir=rprof.output_dir,
+            pid=rprof.pid,
+        )
+        rprof.load(nsight)
+        print(f"  [+] Nsight Systems: CUDA trace + GPU metrics (post-stop summary)")
 
     if rprof.cpu_vendor == CPUVendor.INTEL and use_pcm:
         pcm = IntelPcmCollector(int(rprof.interval_s), rprof.output_dir)
