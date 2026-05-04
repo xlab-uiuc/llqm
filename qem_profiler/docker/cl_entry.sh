@@ -4,12 +4,16 @@
 
 source ./venv/bin/activate
 
+# Change the paranoid mode for the profiler
+
+echo -1 | sudo tee /proc/sys/kernel/perf_event_paranoid
+
 # Pull to make sure we have the latest code
 
 sudo git pull
 
 # Next, execute the benchmark script
 
-python3 scripts/pna_exp.py
+sudo /local/llqm/qem_profiler/venv/bin/python3 scripts/pna_exp.py
 
 # Finally, upload results to remote server TODO
