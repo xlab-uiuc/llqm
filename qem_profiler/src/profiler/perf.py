@@ -47,6 +47,12 @@ class PerfStatCollector(BaseProfiler):
         "l1-dcache-loads",
     ]
 
+    # Some machines (such as cloudlab EPYC CPUs) these events have different names
+    _AMD_EVENTS_EPYC = [
+        "L1-dcache-load-misses",
+        "L1-dcache-loads",
+    ]
+
     @classmethod
     def _build_events(cls) -> list[str]:
         vendor = detect_cpu_vendor()
@@ -54,7 +60,22 @@ class PerfStatCollector(BaseProfiler):
         if vendor == CPUVendor.INTEL:
             events += cls._INTEL_EVENTS
         elif vendor == CPUVendor.AMD:
-            events += cls._AMD_EVENTS
+
+            # Determine if this is an EPYC CPU
+
+            skip = False
+
+            with open("/proc/cpuinfo") as f:
+                for line in f:
+                    if "EPYC" in line:
+                        # We have an EPYC CPU, use special events
+                        events += cls._AMD_EVENTS_EPYC
+                        skip = True
+                        break
+
+            if not skip:
+                # Otherwise, just load default events
+                events += cls._AMD_EVENTS
         return events
 
     EVENTS: list[str] = []  # populated in __init__
