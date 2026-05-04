@@ -6,3 +6,6 @@ build
 *.csv
 **/__pycache__/**
 *.egg-info
+*.sqlite
+*.nsys-rep
+*.nsys.log
