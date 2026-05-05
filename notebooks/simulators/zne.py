@@ -9,7 +9,7 @@ from qiskit.transpiler import generate_preset_pass_manager
 from qiskit_ibm_runtime import EstimatorV2 as Estimator
 
 # --- 1. Problem Configuration & Circuit Generation ---
-config = ProblemConfig(problem_type=WorkloadType.Application.TROTTER, num_qubits=30, depth=10)
+config = ProblemConfig(problem_type=WorkloadType.Application.TROTTER, num_qubits=30, depth=10, generate_mirror=True)
 quantum_prog = TrotterGenerator(config).generate()
 circuit = quantum_prog.circuit
 
