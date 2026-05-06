@@ -4,6 +4,10 @@
 
 source ./venv/bin/activate
 
+# Sleep for some time to ensure network is setup
+
+sleep 120
+
 # Change the paranoid mode for the profiler
 
 echo -1 | sudo tee /proc/sys/kernel/perf_event_paranoid
