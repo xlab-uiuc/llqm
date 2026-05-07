@@ -23,8 +23,8 @@ sudo /local/llqm/qem_profiler/venv/bin/python3 scripts/pna_exp.py
 # Rename the results directory with the current timestamp
 
 timestamp=$(date +"%Y%m%d_%H%M%S")
-mv /local/llqm/qem_profiler/profiles /local/llqm/qem_profiler/results_$timestamp
+sudo mv /local/llqm/qem_profiler/profiles /local/llqm/qem_profiler/results_$timestamp
 
 # Finally, upload results to remote server
 
-scp -o "StrictHostKeyChecking=no" -o "UserKnownHostsFile=/dev/null" -i /local/qem_ed25519 -P 22 -r /local/llqm/qem_profiler/results_$timestamp qem-project@trojanhorse:pna_results/
+sudo scp -o "StrictHostKeyChecking=no" -o "UserKnownHostsFile=/dev/null" -i /local/qem_ed25519 -P 22 -r /local/llqm/qem_profiler/results_$timestamp qem-project@trojanhorse:pna_results/
