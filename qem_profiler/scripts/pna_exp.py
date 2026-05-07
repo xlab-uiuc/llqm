@@ -26,10 +26,10 @@ from qem_profiler.src.techniques.zne.mitiq import ZNE_Mitiq
 ###
 
 # Number of QBITs to use in the circuit
-num_qubits = 15
+num_qubits = 10
 
 # Depth of the circuit to generate
-depth = 30
+depth = 5
 
 ###
 # CPU Pinning Parameters
