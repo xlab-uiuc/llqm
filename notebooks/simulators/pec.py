@@ -29,7 +29,7 @@ print("API Key:", token)
 backend_config = BackendConfig(
     backend_name="ibm_kingston",
     apikey=token,
-    backend_type=BackendType.IBM.AER_FROM_NOISE,
+    backend_type=BackendType.IBM.REAL_IBM,
 )
 
 backend_info = IBMBackendProvider(backend_config).get_backend()
@@ -51,16 +51,50 @@ isa_circuit.draw("mpl", fold=-1)
 
 # --- 5. Runtime Execution with PEC ---
 estimator = Estimator(mode=backend_info.backend)
-estimator.options.simulator.coupling_map = backend_info.coupling_map
+# estimator.options.simulator.coupling_map = backend_info.coupling_map
 
 # For PEC
 estimator.options.resilience.pec_mitigation = True
 estimator.options.resilience.pec.max_overhead = 100
 
-
 estimator.options.default_shots = backend_config.shots
 
-job = estimator.run([(isa_circuit, isa_observable)])
+# job_pec = estimator.run([(isa_circuit, isa_observable)])
 
-# --- 6. Results ---
-print("Job ID:", job.job_id())
+# # --- 6. Results ---
+# print("Job ID:", job_pec.job_id())
+
+# # Wait until we get the job results
+
+# results = job_pec.result()[0]
+
+# if not results.success:
+#     raise Exception("QEM failed to evaluate!")
+
+# # Print the results
+
+# print(results.data.evs)
+
+# Results should be close to zero
+
+# -- 7. Run with non-QEM
+
+estimator_non = Estimator(mode=backend_info.backend)
+estimator_non.options.resilience_level = 0
+
+estimator_non.options.default_shots = backend_config.shots
+
+job_non = estimator_non.run([isa_circuit, isa_observable])
+
+print("Job ID:", job_non.job_id())
+
+# Wait until we get the job results
+
+results_non = job_non.result()[0]
+
+if not results_non.success:
+    raise Exception("QEM failed to evaluate!")
+
+# Print the results
+
+print(results_non.data.evs)
