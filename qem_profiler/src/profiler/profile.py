@@ -5,6 +5,7 @@ High-level class for fusing different profiler sources together
 import threading
 import time
 import csv
+import pathlib
 
 from datetime import datetime
 
@@ -26,14 +27,14 @@ class ResourceProfiler:
         interval_s: float = 2.0,
         output: str = "resource_profile.csv",
         duration: float | None = None,
-        output_dir: str = ".",
+        output_dir: str = "",
         pid: int | None = None,
         include_children: bool = False,
     ):
         self.interval_s       = interval_s
         self.output_path      = output
         self.duration         = duration
-        self.output_dir       = output_dir
+        self.output_dir: pathlib.Path       = pathlib.Path(output_dir)
         self.pid              = pid
         self.include_children = include_children
 
@@ -44,6 +45,12 @@ class ResourceProfiler:
 
         self._stop_event = threading.Event()
         self._bg_thread: threading.Thread | None = None
+
+        # If we have no output directory, just use the system time
+
+        if output_dir == "":
+
+            self.output_dir = pathlib.Path("pdata/" + str(time.time()))
 
     # ── collector setup ──────────────────────────────────────────────────────
 
@@ -82,7 +89,7 @@ class ResourceProfiler:
         start_time = time.monotonic()
 
         try:
-            with open(self.output_path, "w", newline="") as csvfile:
+            with open(self.output_dir / self.output_path, "w", newline="") as csvfile:
                 while not self._stop_event.is_set():
                     elapsed = time.monotonic() - start_time
                     if self.duration is not None and elapsed >= self.duration:
