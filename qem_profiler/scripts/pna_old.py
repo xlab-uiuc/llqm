@@ -337,8 +337,7 @@ if __name__ == "__main__":
         csv_name = f"pna_run{num}_err{max_err_terms}_obs{max_obs_terms}.csv"
         profiler = ResourceProfiler(
             interval_s=profiler_interval_s,
-            output=os.path.join(profiler_output_dir, csv_name),
-            output_dir=profiler_output_dir,
+            output=csv_name,
             pid=os.getpid(),
             include_children=True,
         )
