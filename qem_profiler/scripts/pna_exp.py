@@ -7,6 +7,8 @@ import os
 
 from typing import Any
 
+import qiskit.qasm3
+
 from mitiq.zne.inference import BatchedFactory
 
 from qem_profiler.src.workloads.generators.trotter import TrotterGenerator
@@ -51,7 +53,7 @@ pinning_worker_cores = [1, 2, 3, 4, 5, 6, 7, 8]
 # Sampling interval in seconds
 profiler_interval_s = 1.0
 # Directory to store profiling CSV files
-profiler_output_dir = "profiles"
+profiler_output_dir = "pdata"
 # Enable/disable specific collectors
 profiler_use_perf = True
 profiler_use_gpu = True
@@ -88,13 +90,11 @@ def start_profile(factory: BatchedFactory, folding_method: Any, scale_factor: fl
 
     final_csv_name = f"pna_exp_{num_qubits}q_{factory_name}_{folding_method_name}_sf{scale_factor}.csv"
 
-    final_path = os.path.join(profiler_output_dir, final_csv_name)
-
     # Create the profiler directory if it doesn't exist
 
     profiler = ResourceProfiler(
         interval_s=profiler_interval_s,
-        output=final_path,
+        output=final_csv_name,
         pid=os.getpid(),
         include_children=True,
     )
@@ -121,6 +121,11 @@ def stop_profile(factory: BatchedFactory, folding_method: Any, scale_factor: flo
 
 
 if __name__ == "__main__":
+
+    # Create profile directory
+
+    if not os.path.exists(profiler_output_dir):
+        os.makedirs(profiler_output_dir)
 
     ###
     # Backend Setup
@@ -151,15 +156,26 @@ if __name__ == "__main__":
     # Without involving the entire mitigation module currently!
 
     result = IBMBackendProvider.execute_sampler(backend_info, problem)
-    print(result.raw_result.data.meas.get_counts())
-    result.expectation_value
+
+    with open("pdata/raw_counts.json", "w") as f:
+        json.dump(result.raw_result.data.meas.get_counts(), f, indent=4)
+
+    with open("pdata/exp_metadata.json", "w") as f:
+        json.dump({
+            "num_qubits": num_qubits,
+            "depth": depth,
+            "backend": backend_info.name,
+            "expectation_value": result.expectation_value,
+            "circuit": qiskit.qasm3.dumps(circuit),
+        }, f, indent=4)
 
     # Execution involving the workload and backend provided
     # Without involving the entire mitigation module currently!
 
     result = IBMBackendProvider.execute_estimator(backend_info, problem)
-    print(result.raw_result.data.evs)
-    result.expectation_value
+
+    with open("pdata/raw_evs.json", "w") as f:
+        json.dump(result.raw_result.data.evs.tolist(), f, indent=4)
 
     # No mitigation
 
@@ -170,7 +186,12 @@ if __name__ == "__main__":
     )
 
     mitigated_result = NoMitigation(backend_info, technique_config).run(problem)
-    mitigated_result.mitigated_value
+
+    with open("pdata/unmitigated_result.json", "w") as f:
+        json.dump({
+            "raw_value": mitigated_result.raw_value.tolist(),
+            "mitigated_value": mitigated_result.mitigated_value.tolist(),
+        }, f, indent=4)
 
     # ZNE Mitigation with Mitiq (open source)
 
@@ -185,6 +206,10 @@ if __name__ == "__main__":
     )
 
     mitigated_result = ZNE_Mitiq(backend_info, technique_config).run(problem, start_profile, stop_profile)
-    print(mitigated_result.raw_value)
-    print(mitigated_result.mitigated_value)
-    print(mitigated_result.num_circuits_executed)
+
+    with open("pdata/mitigated_result.json", "w") as f:
+        json.dump({
+            "raw_value": mitigated_result.raw_value.tolist(),
+            "mitigated_value": mitigated_result.mitigated_value.tolist(),
+            "num_circuits_executed": mitigated_result.num_circuits_executed,
+        }, f, indent=4)
