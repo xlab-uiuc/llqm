@@ -92,8 +92,6 @@ def start_profile(factory: BatchedFactory, folding_method: Any, scale_factor: fl
 
     # Create the profiler directory if it doesn't exist
 
-    os.makedirs(profiler_output_dir, exist_ok=True)
-
     profiler = ResourceProfiler(
         interval_s=profiler_interval_s,
         output=final_path,

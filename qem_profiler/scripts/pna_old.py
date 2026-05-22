@@ -333,7 +333,6 @@ if __name__ == "__main__":
         print(f"Max observation terms: {max_obs_terms}")
 
         # Start resource profiler for this run
-        os.makedirs(profiler_output_dir, exist_ok=True)
         csv_name = f"pna_run{num}_err{max_err_terms}_obs{max_obs_terms}.csv"
         profiler = ResourceProfiler(
             interval_s=profiler_interval_s,
