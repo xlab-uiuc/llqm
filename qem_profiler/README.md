@@ -30,11 +30,11 @@ A framework for profiling compute, memory and other resource bottlenecks in quan
     * [X] Backends based on custom noise
     * [X] Ideal backend
 * [ ] Techniques:
-  * [ ] ZNE
-    * [ ] IBM based - will run only on real backends (none other)
-    * [ ] Mitiq based - should run on all backends
+  * [X] ZNE
+    * [X] IBM based - will run only on real backends (none other)
+    * [X] Mitiq based - should run on all backends
   * [ ] PEC
-    * [ ] IBM based - will run only real backends (none other) - to confirm
+    * [X] IBM based - will run only real backends (none other) - to confirm
     * [ ] Mitiq based - should run on all backends
   * [ ] PNA
     * [ ] IBM based - works fully on real backends only.
