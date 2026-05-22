@@ -50,7 +50,9 @@ class ResourceProfiler:
 
         if output_dir == "":
 
-            self.output_dir = pathlib.Path("pdata/" + str(time.time()))
+            # Needs to output a nice timestamp in human readable format
+
+            self.output_dir = pathlib.Path("pdata/" + str(datetime.now().isoformat(timespec="milliseconds")).replace(":", "-"))
 
     # ── collector setup ──────────────────────────────────────────────────────
 
