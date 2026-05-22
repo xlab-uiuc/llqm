@@ -86,11 +86,6 @@ def plot_profiles(csv_paths: list[Path], output_dir: Path | None = None):
                 dest_path = output_dir / csv_path.name
                 if not dest_path.exists():
                     dest_path.write_bytes(csv_path.read_bytes())
-        else:
-            plt.show(block=False)
-
-    if not output_dir:
-        plt.show()
 
 def report_stats(csv_paths: list[Path], output_dir: Path | None = None):
     """
