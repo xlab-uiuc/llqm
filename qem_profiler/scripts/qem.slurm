@@ -7,7 +7,7 @@
 #SBATCH --partition=ghx4
 #SBATCH --time=00:80:00
 #SBATCH --job-name=qem
-#SBATCH --account=cochell2
+#SBATCH --account=bhjr-dtai-gh
 #SBATCH --constraint="projects"
 ### GPU options ###
 #SBATCH --gpus-per-node=0
@@ -27,7 +27,7 @@ time srun \
 
 # Zip up profile data and save
 
-tar czf /projects/bhjr/results/pdata-perf-$(date +%Y%m%d%H%M%S).tar.gz pdata
+tar czf /projects/bhjr/cochell2/results/pdata-perf-$(date +%Y%m%d%H%M%S).tar.gz pdata
 
 # Delete profile directory
 
@@ -40,7 +40,7 @@ time srun \
 
 # Again, zip up and save
 
-tar czf /projects/bhjr/results/pdata-noperf-$(date +%Y%m%d%H%M%S).tar.gz pdata
+tar czf /projects/bhjr/cochell2/results/pdata-noperf-$(date +%Y%m%d%H%M%S).tar.gz pdata
 
 # Delete profile directory
 
