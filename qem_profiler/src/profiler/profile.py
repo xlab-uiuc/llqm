@@ -89,6 +89,11 @@ class ResourceProfiler:
         start_time = time.monotonic()
 
         try:
+
+            # First, we need to ensure the output directory exists before we start writing
+
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+
             with open(self.output_dir / self.output_path, "w", newline="") as csvfile:
                 while not self._stop_event.is_set():
                     elapsed = time.monotonic() - start_time
