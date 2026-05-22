@@ -9,3 +9,5 @@ build
 *.sqlite
 *.nsys-rep
 *.nsys.log
+*.log
+*.out
