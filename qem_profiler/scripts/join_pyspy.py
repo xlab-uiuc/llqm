@@ -3,14 +3,12 @@
 Join py-spy speedscope output with one or many ResourceProfiler CSVs.
 
 Each ResourceProfiler CSV records absolute wall-clock times in its
-'timestamp' column. py-spy buffers samples in memory and writes the
-speedscope JSON in one shot at shutdown, so the file's mtime is
-approximately the end of the last sample — subtracting the trace's
-total duration gives py-spy's absolute start time. From there, each
-CSV's correct offset into the trace is just
-(csv_first_timestamp - pyspy_start). This means a single py-spy run
-that spans many sub-experiments can be sliced against every CSV
-without any manual alignment.
+'timestamp' column, so those are used directly as the time frame for
+the join. The only piece of absolute time the speedscope file lacks
+is py-spy's own start; that's anchored once at startup via
+    pyspy_start ≈ (speedscope file mtime) − (trace duration)
+because py-spy buffers samples and writes the JSON in one shot at
+shutdown. Pass --pyspy-start <ISO> to override the heuristic.
 
 Recording py-spy
 ----------------
@@ -39,15 +37,9 @@ Batch (one trace, many sub-experiment CSVs)
         --speedscope trace.json \\
         --exclude-pattern 'site-packages|/usr/lib'
 
-Every *.csv in the directory containing a 'timestamp' + 'elapsed_s'
-column is processed. Outputs are written alongside each input.
-
-Pinning py-spy's start time
----------------------------
-By default the start is derived from the speedscope file's mtime minus
-the trace duration. If you moved the JSON, ran py-spy in a container
-with a skewed clock, or just want certainty, pass
---pyspy-start <ISO timestamp> to override.
+Every *.csv in the directory containing both a 'timestamp' and an
+'elapsed_s' column is processed. Outputs are written alongside each
+input.
 """
 
 import argparse
@@ -71,7 +63,7 @@ SPEEDSCOPE_UNIT_SCALE = {
 
 
 def parse_speedscope(path: Path):
-    """Return (samples, frames) where samples is a list of (t_seconds, stack)."""
+    """Return (samples, frames) where samples is a list of (relative_seconds, stack)."""
     data = json.loads(path.read_text())
     frames = data["shared"]["frames"]
     profile = data["profiles"][0]
@@ -121,11 +113,20 @@ def attribute(stack, frames, exclude_re) -> str:
     return format_frame(frames[stack[-1]])
 
 
-def derive_pyspy_start(speedscope_path: Path, total_duration: float) -> datetime:
+def derive_pyspy_start(speedscope_path: Path, trace_duration: float) -> datetime:
     """py-spy writes the full speedscope JSON at shutdown, so file mtime
-    ≈ end of the last sample. Start ≈ mtime - duration."""
+    ≈ end of the last sample. Start ≈ mtime − duration."""
     end = datetime.fromtimestamp(speedscope_path.stat().st_mtime)
-    return end - timedelta(seconds=total_duration)
+    return end - timedelta(seconds=trace_duration)
+
+
+def parse_iso_naive_local(s: str) -> datetime:
+    """ResourceProfiler writes naive local timestamps; normalize any
+    timezone-aware --pyspy-start argument to the same frame."""
+    dt = datetime.fromisoformat(s)
+    if dt.tzinfo is not None:
+        dt = dt.astimezone().replace(tzinfo=None)
+    return dt
 
 
 def parse_args():
@@ -144,9 +145,6 @@ def parse_args():
                     help="override py-spy's absolute start time (ISO 8601). "
                          "If omitted, derived from the speedscope file's mtime "
                          "minus its total duration.")
-    ap.add_argument("--offset", type=float, default=None,
-                    help="(single-CSV mode only) force a fixed offset in seconds; "
-                         "skips auto-derivation from absolute timestamps")
     ap.add_argument("--top-n", type=int, default=3,
                     help="number of dominant functions to record per window")
     ap.add_argument("--exclude-pattern", default=None,
@@ -167,9 +165,8 @@ def process_csv(
     resource_path: Path,
     df: pd.DataFrame,
     *,
-    times: list[float],
-    funcs: list[str],
-    offset: float,
+    sample_times: list[datetime],
+    sample_funcs: list[str],
     top_n: int,
     min_share: float,
     merged_out: Path,
@@ -177,14 +174,16 @@ def process_csv(
 ):
     """Slice the (already attributed + sorted) py-spy samples against one CSV.
 
-    `offset` is the py-spy-relative time at which the CSV's elapsed_s=0
-    occurs, i.e. (csv_first_timestamp - pyspy_start) in seconds.
+    Both the CSV's `timestamp` column and `sample_times` are absolute
+    naive-local datetimes, so the join is a direct interval lookup —
+    no offset arithmetic.
     """
-    dt = float(df["elapsed_s"].diff().dropna().median())
-    if dt <= 0:
-        print(f"[{resource_path.name}] skipping: non-positive window width dt={dt}",
-              file=sys.stderr)
+    dt_seconds = float(df["elapsed_s"].diff().dropna().median())
+    if dt_seconds <= 0:
+        print(f"[{resource_path.name}] skipping: non-positive window width "
+              f"dt={dt_seconds}", file=sys.stderr)
         return
+    dt = timedelta(seconds=dt_seconds)
 
     metric_cols = [c for c in df.columns if c not in ("timestamp", "elapsed_s")]
 
@@ -194,11 +193,11 @@ def process_csv(
 
     rows_out = []
     for _, row in df.iterrows():
-        t0 = float(row["elapsed_s"]) + offset
+        t0 = datetime.fromisoformat(row["timestamp"])
         t1 = t0 + dt
-        lo = bisect.bisect_left(times, t0)
-        hi = bisect.bisect_left(times, t1)
-        counts = Counter(funcs[lo:hi])
+        lo = bisect.bisect_left(sample_times, t0)
+        hi = bisect.bisect_left(sample_times, t1)
+        counts = Counter(sample_funcs[lo:hi])
         total  = sum(counts.values())
 
         rec = row.to_dict()
@@ -243,17 +242,21 @@ def process_csv(
     pd.DataFrame(per_func).to_csv(per_func_out, index=False)
 
     zero = sum(1 for r in rows_out if r["pyspy_samples"] == 0)
-    csv_t0 = df["elapsed_s"].min() + offset
-    csv_t1 = df["elapsed_s"].max() + offset
+    csv_t0 = datetime.fromisoformat(df["timestamp"].iloc[0])
+    csv_t1 = datetime.fromisoformat(df["timestamp"].iloc[-1]) + dt
     print(
-        f"[{resource_path.name}] dt={dt:.3f}s  offset={offset:+.3f}s  "
-        f"rows={len(df)}  samples_covered={total_samples}  "
-        f"unique_funcs={len(func_counts)}",
+        f"[{resource_path.name}] dt={dt_seconds:.3f}s  rows={len(df)}  "
+        f"samples_covered={total_samples}  unique_funcs={len(func_counts)}",
         file=sys.stderr,
     )
     print(
-        f"   csv→pyspy time range: [{csv_t0:.2f}, {csv_t1:.2f}]s  "
-        f"(py-spy trace: [{times[0]:.2f}, {times[-1]:.2f}]s)",
+        f"   csv window:   [{csv_t0.isoformat(timespec='milliseconds')}, "
+        f"{csv_t1.isoformat(timespec='milliseconds')}]",
+        file=sys.stderr,
+    )
+    print(
+        f"   trace window: [{sample_times[0].isoformat(timespec='milliseconds')}, "
+        f"{sample_times[-1].isoformat(timespec='milliseconds')}]",
         file=sys.stderr,
     )
     if rows_out and zero / len(rows_out) > 0.5:
@@ -274,26 +277,26 @@ def main():
     trace_duration = samples[-1][0]
 
     if args.pyspy_start:
-        pyspy_start  = datetime.fromisoformat(args.pyspy_start)
+        pyspy_start  = parse_iso_naive_local(args.pyspy_start)
         start_source = "--pyspy-start"
     else:
         pyspy_start  = derive_pyspy_start(args.speedscope, trace_duration)
-        start_source = "auto-derived from mtime - duration"
+        start_source = "auto-derived from mtime − duration"
     print(
-        f"py-spy start ({start_source}): {pyspy_start.isoformat()}  "
+        f"py-spy start ({start_source}): "
+        f"{pyspy_start.isoformat(timespec='milliseconds')}  "
         f"duration={trace_duration:.2f}s",
         file=sys.stderr,
     )
 
     exclude_re = re.compile(args.exclude_pattern) if args.exclude_pattern else None
-    attributed = [(t, attribute(stack, frames, exclude_re)) for t, stack in samples]
+    attributed = [
+        (pyspy_start + timedelta(seconds=t), attribute(stack, frames, exclude_re))
+        for t, stack in samples
+    ]
     attributed.sort(key=lambda x: x[0])
-    times = [t for t, _ in attributed]
-    funcs = [f for _, f in attributed]
-
-    def offset_for(df) -> float:
-        csv_start = datetime.fromisoformat(df["timestamp"].iloc[0])
-        return (csv_start - pyspy_start).total_seconds()
+    sample_times = [t for t, _ in attributed]
+    sample_funcs = [f for _, f in attributed]
 
     if args.resource:
         df = pd.read_csv(args.resource)
@@ -303,23 +306,18 @@ def main():
         if len(df) < 2:
             sys.exit("need at least 2 rows in resource CSV to infer window width")
 
-        offset = args.offset if args.offset is not None else offset_for(df)
         merged_out   = args.merged_out   or args.resource.with_suffix(".merged.csv")
         per_func_out = args.per_func_out or args.resource.with_suffix(".per_func.csv")
 
         process_csv(
             args.resource, df,
-            times=times, funcs=funcs, offset=offset,
+            sample_times=sample_times, sample_funcs=sample_funcs,
             top_n=args.top_n, min_share=args.min_share,
             merged_out=merged_out, per_func_out=per_func_out,
         )
         return
 
     # batch mode
-    if args.offset is not None:
-        print("WARNING: --offset is ignored in --resource-dir mode "
-              "(each CSV gets its own offset from absolute timestamps)",
-              file=sys.stderr)
     if args.merged_out or args.per_func_out:
         print("WARNING: --merged-out / --per-func-out are ignored in "
               "--resource-dir mode (outputs go alongside each CSV)",
@@ -341,7 +339,7 @@ def main():
             continue
         process_csv(
             csv_path, df,
-            times=times, funcs=funcs, offset=offset_for(df),
+            sample_times=sample_times, sample_funcs=sample_funcs,
             top_n=args.top_n, min_share=args.min_share,
             merged_out=csv_path.with_suffix(".merged.csv"),
             per_func_out=csv_path.with_suffix(".per_func.csv"),
