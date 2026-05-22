@@ -62,7 +62,7 @@ pyspnego==0.12.1
 python-dateutil==2.9.0.post0
 pytz==2026.1.post1
 pyzmq==27.1.0
-qiskit==2.3.1
+qiskit[qasm3-import]==2.3.1
 qiskit-addon-pna==0.2.0
 qiskit-addon-utils==0.3.1
 qiskit-aer==0.17.2
