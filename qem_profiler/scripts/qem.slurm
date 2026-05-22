@@ -5,18 +5,45 @@
 #SBATCH --ntasks-per-socket=1
 #SBATCH --cpus-per-task=16
 #SBATCH --partition=ghx4
-#SBATCH --time=00:20:00
+#SBATCH --time=00:80:00
 #SBATCH --job-name=qem
-#SBATCH --account=account_name
+#SBATCH --account=cochell2
+#SBATCH --constraint="projects"
 ### GPU options ###
-#SBATCH --gpus-per-node=1
+#SBATCH --gpus-per-node=0
 #SBATCH --gpu-bind=verbose,closest
 
-module load python/miniforge3_pytorch
 module list
 echo "job is starting on `hostname`"
 
+# Make directory to contain profile output
+
+mkdir -p pdata
+
+# First, run with profiler data
+
 time srun \
-  python3 pna_exp.py
+  py-spy record -o pdata/trace.json --format speedscope --rate 100 --native --idle -- python pna_old.py
+
+# Zip up profile data and save
+
+tar czf /projects/bhjr/results/pdata-perf-$(date +%Y%m%d%H%M%S).tar.gz pdata
+
+# Delete profile directory
+
+rm -rf pdata
+
+# Now run without any profile info
+
+time srun \
+  python3 pna_old.py
+
+# Again, zip up and save
+
+tar czf /projects/bhjr/results/pdata-noperf-$(date +%Y%m%d%H%M%S).tar.gz pdata
+
+# Delete profile directory
+
+rm -rf pdata
 
 exit
