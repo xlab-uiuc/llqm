@@ -37,7 +37,7 @@ depth = 5
 
 # Pin the main process and PNA workers to specific cores to reduce
 # context-switching overhead and improve cache locality.
-enable_pinning = True
+enable_pinning = False
 # Core reserved for the coordinating/main process (set to None to leave it floating).
 pinning_parent_core = 0
 # Cores assigned to PNA worker subprocesses round-robin. Should have at least
@@ -95,7 +95,6 @@ def start_profile(factory: BatchedFactory, folding_method: Any, scale_factor: fl
     profiler = ResourceProfiler(
         interval_s=profiler_interval_s,
         output=final_path,
-        output_dir=profiler_output_dir,
         pid=os.getpid(),
         include_children=True,
     )
