@@ -14,6 +14,7 @@ from .gpu import NvidiaSmiCollector
 from .nsight import NsightSystemsCollector
 from .intel import IntelPcmCollector
 from .amd import AmdUProfCollector
+from .arm import GraceScfCollector
 from .psutil import PSUtilCollector
 
 from .utils import detect_cpu_vendor, CPUVendor
@@ -186,6 +187,7 @@ def load_defaults(
     use_gpu: bool = True,
     use_pcm: bool = True,
     use_uprof: bool = True,
+    use_scf: bool = True,
     use_nsight: bool = True,
 ):
     """
@@ -197,6 +199,7 @@ def load_defaults(
         use_gpu (bool, optional): Determines if GPU profiler is used. Defaults to True.
         use_pcm (bool, optional): Determines if IntelPCM is used. Defaults to True.
         use_uprof (bool, optional): Determines if AMD uprof is used. Defaults to True.
+        use_scf (bool, optional): Determines if the Grace SCF memory-bandwidth collector is used. Defaults to True.
         use_nsight (bool, optional): Determines if Nsight Systems is used. Defaults to False.
     """
 
@@ -230,6 +233,11 @@ def load_defaults(
         uprof = AmdUProfCollector(rprof.interval_s, rprof.output_dir)
         rprof.load(uprof)
         print(f"  [+] AMD uProf: CPU metrics every {rprof.interval_s}s")
+
+    elif rprof.cpu_vendor == CPUVendor.ARM and use_scf and GraceScfCollector.available():
+        scf = GraceScfCollector(interval_ms)
+        rprof.load(scf)
+        print(f"  [+] Grace SCF: memory bandwidth every {rprof.interval_s}s")
 
     proc = PSUtilCollector(rprof.pid if rprof.pid is not None else 0, rprof.include_children)
     rprof.load(proc)
