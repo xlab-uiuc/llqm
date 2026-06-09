@@ -22,7 +22,7 @@ mkdir -p pdata
 
 # First, run with profiler data
 
-time srun \
+time srun --output pdata/prof_out.log \
   py-spy record -o pdata/trace.json --format speedscope --rate 100 --native --idle -- python pna_old.py
 
 # Zip up profile data and save
@@ -35,7 +35,7 @@ rm -rf pdata
 
 # Now run without any profile info
 
-time srun \
+time srun --output pdata/noperf_out.log \
   python3 pna_old.py
 
 # Again, zip up and save
