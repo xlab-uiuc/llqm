@@ -232,7 +232,7 @@ def load_defaults(
     elif rprof.cpu_vendor == CPUVendor.AMD and use_uprof:
         uprof = AmdUProfCollector(rprof.interval_s, rprof.output_dir)
         rprof.load(uprof)
-        print(f"  [+] AMD uProf: CPU metrics every {rprof.interval_s}s")
+        print(f"  [+] AMD uProf: memory bandwidth every {rprof.interval_s}s")
 
     elif rprof.cpu_vendor == CPUVendor.ARM and use_scf and GraceScfCollector.available():
         scf = GraceScfCollector(interval_ms)
