@@ -35,8 +35,18 @@ class PerfStatCollector(BaseProfiler):
         "branches",
     ]
 
-    # Intel-only LLC events (not supported on AMD)
+    # Intel-only cache events (not supported on AMD).
+    # LLC-* are last-level (L3) cache events.  L1-dcache-* are the generic
+    # L1 data-cache events.  L2 has no generic perf alias, so we use Intel's
+    # model-specific 'l2_rqsts.*' named events (visible in `perf list`).
     _INTEL_EVENTS = [
+        # L1 data cache
+        "L1-dcache-loads",
+        "L1-dcache-load-misses",
+        # L2 cache (Intel-specific named events)
+        "l2_rqsts.references",
+        "l2_rqsts.miss",
+        # L3 / last-level cache
         "LLC-load-misses",
         "LLC-store-misses",
     ]
@@ -107,6 +117,12 @@ class PerfStatCollector(BaseProfiler):
         self._latest: dict = {self.PREFIX + e: None for e in self._BASE_EVENTS}
         self._latest.update({"perf_ipc": None, "perf_cache_miss_pct": None, "perf_branch_miss_pct": None})
         if self.cpu_vendor == CPUVendor.INTEL:
+            self._latest["perf_l1d_loads"] = None
+            self._latest["perf_l1d_load_misses"] = None
+            self._latest["perf_l1d_miss_pct"] = None
+            self._latest["perf_l2_references"] = None
+            self._latest["perf_l2_misses"] = None
+            self._latest["perf_l2_miss_pct"] = None
             self._latest["perf_llc_load_misses"] = None
             self._latest["perf_llc_store_misses"] = None
         elif self.cpu_vendor == CPUVendor.AMD:
@@ -188,13 +204,31 @@ class PerfStatCollector(BaseProfiler):
 
         # Vendor-specific cache columns
         if self.cpu_vendor == CPUVendor.INTEL:
-            data["perf_llc_load_misses"]  = data.get("perf_LLC-load-misses")
-            data["perf_llc_store_misses"] = data.get("perf_LLC-store-misses")
+            # L1 data cache
+            data["perf_l1d_loads"]        = data.pop("perf_L1-dcache-loads", None)
+            data["perf_l1d_load_misses"]  = data.pop("perf_L1-dcache-load-misses", None)
 
-            # Delete some old keys we don't need
+            l1_misses = data.get("perf_l1d_load_misses")
+            l1_loads  = data.get("perf_l1d_loads")
+            if l1_misses is not None and l1_loads and l1_loads > 0:
+                data["perf_l1d_miss_pct"] = round(l1_misses / l1_loads * 100, 3)
+            else:
+                data["perf_l1d_miss_pct"] = None
 
-            del data["perf_LLC-load-misses"]
-            del data["perf_LLC-store-misses"]
+            # L2 cache
+            data["perf_l2_references"] = data.pop("perf_l2_rqsts.references", None)
+            data["perf_l2_misses"]     = data.pop("perf_l2_rqsts.miss", None)
+
+            l2_misses = data.get("perf_l2_misses")
+            l2_refs   = data.get("perf_l2_references")
+            if l2_misses is not None and l2_refs and l2_refs > 0:
+                data["perf_l2_miss_pct"] = round(l2_misses / l2_refs * 100, 3)
+            else:
+                data["perf_l2_miss_pct"] = None
+
+            # L3 / last-level cache
+            data["perf_llc_load_misses"]  = data.pop("perf_LLC-load-misses", None)
+            data["perf_llc_store_misses"] = data.pop("perf_LLC-store-misses", None)
 
         elif self.cpu_vendor == CPUVendor.AMD:
 
