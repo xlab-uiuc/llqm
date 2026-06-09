@@ -11,7 +11,8 @@ class CPUVendor(Enum):
     """Represents the current vendor of the running CPU"""
     AMD = 1
     INTEL = 2
-    UNKNOWN = 3
+    ARM = 3
+    UNKNOWN = 4
 
 
 def detect_cpu_vendor() -> CPUVendor:
@@ -32,6 +33,10 @@ def detect_cpu_vendor() -> CPUVendor:
                         return CPUVendor.INTEL
                     if "AuthenticAMD" in line:
                         return CPUVendor.AMD
+                # ARM CPUs have no 'vendor_id' field; they expose a
+                # 'CPU implementer' field instead (e.g. 0x41 == ARM Ltd).
+                if line.startswith("CPU implementer"):
+                    return CPUVendor.ARM
     except OSError:
         pass
     return CPUVendor.UNKNOWN
