@@ -60,11 +60,13 @@ class AmdUProfCollector(BaseProfiler):
         self._interval_s = max(1.0, float(interval_s))
         self._output_dir = Path(output_dir)
         self._csv_path = self._output_dir / "_uprof_pcm_raw.csv"
+        self._log_path = self._output_dir / "_uprof_pcm.log"
         self._lock = threading.Lock()
         self._latest: dict = {}
         self._headers: list[str] = []
         self._stop_event = threading.Event()
         self._proc = None
+        self._log = None
         self._thread: threading.Thread | None = None
 
     # -- lifecycle ---------------------------------------------------------
@@ -79,10 +81,10 @@ class AmdUProfCollector(BaseProfiler):
         if not self._launch():
             return False
 
-        # Give the tool a moment to fail (permissions / unsupported -m group).
+        # Give the tool a moment to fail (e.g. MSR access, unsupported counters).
         time.sleep(1.5)
         if self._proc is not None and self._proc.poll() is not None:
-            print("  [!] AMDuProfPcm exited immediately (DF counters usually need root).")
+            print(f"  [!] AMDuProfPcm exited immediately — see {self._log_path} for the error.")
             return False
 
         self._thread = threading.Thread(target=self._reader, daemon=True)
@@ -94,24 +96,40 @@ class AmdUProfCollector(BaseProfiler):
         import subprocess
 
         # '-m memory'  : Data Fabric memory-bandwidth metric group
-        # '-a'         : aggregate / collect across the whole system
-        # '-d <sec>'   : run for this long, then exit (we relaunch on exit)
+        # '-a'         : collect from all cores (required for DF/memory metrics)
+        # '-A system'  : aggregate to a single system-wide bandwidth row
+        # '-I <ms>'    : reporting interval (defaults to 1000ms otherwise)
+        # '-d <sec>'   : run duration; set huge so one launch covers most runs.
+        #                The supervisor relaunches if it ever exits.
         # '-o <file>'  : CSV output
-        # The reporting interval AMDuProfPcm uses is its default (~1s); '-d' is
-        # set large so a single launch covers most runs and the supervisor only
-        # relaunches rarely.  Adjust flags here if your uProf version differs.
+        #
+        # Uses the default '-X' perf backend, which reads the amd_df (Data
+        # Fabric) counters via the kernel.  This requires the 'amd_uncore'
+        # module to be loaded and a kernel that exposes amd_df for this CPU;
+        # otherwise AMDuProfPcm errors with "kernel ... does not support amd_df
+        # counters" (see _uprof_pcm.log).  The MSR backend (--msr, root) is the
+        # fallback for kernels lacking that support.
+        interval_ms = max(100, int(self._interval_s * 1000))
         cmd = [
             "AMDuProfPcm",
             "-m", "memory",
             "-a",
+            "-A", "system",
+            "-I", str(interval_ms),
             "-d", "31536000",        # effectively "until terminated"
             "-o", str(self._csv_path),
         ]
         try:
+            # Keep stderr/stdout in a log so launch failures are diagnosable
+            # instead of vanishing into DEVNULL.  Close any prior handle first
+            # (the supervisor may relaunch).
+            if self._log is not None:
+                self._log.close()
+            self._log = open(self._log_path, "w")
             self._proc = subprocess.Popen(
                 cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=self._log,
+                stderr=subprocess.STDOUT,
             )
             return True
         except FileNotFoundError:
@@ -229,6 +247,8 @@ class AmdUProfCollector(BaseProfiler):
                 self._proc.wait(timeout=3)
             except Exception:
                 self._proc.kill()
+        if self._log is not None:
+            self._log.close()
         if self._csv_path.exists():
             try:
                 self._csv_path.unlink()
