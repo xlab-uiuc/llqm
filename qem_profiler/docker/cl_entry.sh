@@ -12,6 +12,10 @@ export PATH=$PATH:/opt/AMDuProf_5.3-518/bin
 
 sleep 120
 
+# Load the AMD uncore module for profiling
+
+sudo modprobe amd_uncore
+
 # Change the paranoid mode for the profiler
 
 echo -1 | sudo tee /proc/sys/kernel/perf_event_paranoid
@@ -28,6 +32,10 @@ sudo /local/llqm/qem_profiler/venv/bin/python3 scripts/pna_exp.py
 
 timestamp=$(date +"%Y%m%d_%H%M%S")
 sudo mv /local/llqm/qem_profiler/profiles /local/llqm/qem_profiler/results_$timestamp
+
+# Copy output to results directory
+
+cp /tmp/startup.log /local/llqm/qem_profiler/results_$timestamp/startup.log
 
 # Finally, upload results to remote server
 
