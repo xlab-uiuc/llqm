@@ -8,7 +8,7 @@
 #SBATCH --time=00:80:00
 #SBATCH --job-name=qem
 #SBATCH --account=bhjr-dtai-gh
-#SBATCH --constraint="projects"
+#SBATCH --constraint="projects&perf"
 ### GPU options ###
 #SBATCH --gpus-per-node=0
 #SBATCH --gpu-bind=verbose,closest
