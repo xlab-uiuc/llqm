@@ -63,6 +63,18 @@ class PerfStatCollector(BaseProfiler):
         "L1-dcache-loads",
     ]
 
+    # ARM (ARMv8+) architectural PMU events.  ARM has no generic perf cache
+    # aliases that reliably map across PMUs, so we use the architectural event
+    # names directly: a '*_refill' is a cache miss, '*_cache' is an access.
+    _ARM_EVENTS = [
+        # L1 data cache
+        "l1d_cache",
+        "l1d_cache_refill",
+        # L2 cache
+        "l2d_cache",
+        "l2d_cache_refill",
+    ]
+
     @classmethod
     def _build_events(cls) -> list[str]:
         vendor = detect_cpu_vendor()
@@ -86,6 +98,8 @@ class PerfStatCollector(BaseProfiler):
             if not skip:
                 # Otherwise, just load default events
                 events += cls._AMD_EVENTS
+        elif vendor == CPUVendor.ARM:
+            events += cls._ARM_EVENTS
         return events
 
     EVENTS: list[str] = []  # populated in __init__
@@ -129,6 +143,13 @@ class PerfStatCollector(BaseProfiler):
             self._latest["perf_l1d_load_misses"] = None
             self._latest["perf_l1d_loads"] = None
             self._latest["perf_l1d_miss_pct"] = None
+        elif self.cpu_vendor == CPUVendor.ARM:
+            self._latest["perf_l1d_accesses"] = None
+            self._latest["perf_l1d_refills"] = None
+            self._latest["perf_l1d_miss_pct"] = None
+            self._latest["perf_l2d_accesses"] = None
+            self._latest["perf_l2d_refills"] = None
+            self._latest["perf_l2d_miss_pct"] = None
 
     @staticmethod
     def _normalize_event(raw: str) -> str:
@@ -257,6 +278,29 @@ class PerfStatCollector(BaseProfiler):
                 data["perf_l1d_miss_pct"] = round(l1_misses / l1_loads * 100, 3)
             else:
                 data["perf_l1d_miss_pct"] = None
+
+        elif self.cpu_vendor == CPUVendor.ARM:
+            # L1 data cache ('refill' == miss, 'cache' == access)
+            data["perf_l1d_accesses"] = data.pop("perf_l1d_cache", None)
+            data["perf_l1d_refills"]  = data.pop("perf_l1d_cache_refill", None)
+
+            l1_refills  = data.get("perf_l1d_refills")
+            l1_accesses = data.get("perf_l1d_accesses")
+            if l1_refills is not None and l1_accesses and l1_accesses > 0:
+                data["perf_l1d_miss_pct"] = round(l1_refills / l1_accesses * 100, 3)
+            else:
+                data["perf_l1d_miss_pct"] = None
+
+            # L2 cache
+            data["perf_l2d_accesses"] = data.pop("perf_l2d_cache", None)
+            data["perf_l2d_refills"]  = data.pop("perf_l2d_cache_refill", None)
+
+            l2_refills  = data.get("perf_l2d_refills")
+            l2_accesses = data.get("perf_l2d_accesses")
+            if l2_refills is not None and l2_accesses and l2_accesses > 0:
+                data["perf_l2d_miss_pct"] = round(l2_refills / l2_accesses * 100, 3)
+            else:
+                data["perf_l2d_miss_pct"] = None
 
         with self._lock:
             self._latest = data
