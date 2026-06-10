@@ -129,9 +129,9 @@ def stop_profile(factory: BatchedFactory, folding_method: Any, scale_factor: flo
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Run PNA experiments with resource profiling.")
-    parser.add_argument("--qasm_path", type=str, default=qasm_path, help="Path to QASM files.")
-    parser.add_argument("--enable_pinning", action="store_true", help="Enable CPU core pinning for PNA workers.")
-    parser.add_argument("--backend_name", type=str, default=backend_name, help="Name of the backend to execute on.")
+    parser.add_argument("--qasm-path", type=str, default=qasm_path, help="Path to QASM files.")
+    parser.add_argument("--enable-pinning", action="store_true", help="Enable CPU core pinning for PNA workers.")
+    parser.add_argument("--backend-name", type=str, default=backend_name, help="Name of the backend to execute on.")
     return parser.parse_args()
 
 if __name__ == "__main__":
@@ -152,7 +152,7 @@ if __name__ == "__main__":
 
                 qasm_file_path = os.path.join(root, file)
 
-                print(f"Processing QASM file: {qasm_file_path}")
+                print(f"Adding QASM file: {qasm_file_path}")
                 progs.append(qasm_file_path)
 
     # Create profile directory, it will contain the different programs and methods we run
