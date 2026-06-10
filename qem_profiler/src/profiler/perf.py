@@ -51,16 +51,28 @@ class PerfStatCollector(BaseProfiler):
         "LLC-store-misses",
     ]
 
-    # AMD L1 data-cache events (useful complement on AMD where LLC-* is absent)
+    # AMD cache events (LLC-* is absent on AMD, so we use the generic L1 data
+    # aliases plus AMD's model-specific 'l2_cache_req_stat.*' L2 events).  The
+    # L2 events are named events (not generic aliases), so they are the same on
+    # both desktop Zen parts and EPYC.
     _AMD_EVENTS = [
+        # L1 data cache
         "l1-dcache-load-misses",
         "l1-dcache-loads",
+        # L2 cache (AMD-specific named events)
+        "l2_cache_req_stat.ic_dc_hit_in_l2",
+        "l2_cache_req_stat.ic_dc_miss_in_l2",
     ]
 
-    # Some machines (such as cloudlab EPYC CPUs) these events have different names
+    # Some machines (such as cloudlab EPYC CPUs) the L1 events have different
+    # (uppercase) names; the L2 events stay the same.
     _AMD_EVENTS_EPYC = [
+        # L1 data cache
         "L1-dcache-load-misses",
         "L1-dcache-loads",
+        # L2 cache (AMD-specific named events)
+        "l2_cache_req_stat.ic_dc_hit_in_l2",
+        "l2_cache_req_stat.ic_dc_miss_in_l2",
     ]
 
     # ARM (ARMv8+) architectural PMU events.  ARM has no generic perf cache
@@ -143,6 +155,9 @@ class PerfStatCollector(BaseProfiler):
             self._latest["perf_l1d_load_misses"] = None
             self._latest["perf_l1d_loads"] = None
             self._latest["perf_l1d_miss_pct"] = None
+            self._latest["perf_l2_hits"] = None
+            self._latest["perf_l2_misses"] = None
+            self._latest["perf_l2_miss_pct"] = None
         elif self.cpu_vendor == CPUVendor.ARM:
             self._latest["perf_l1d_accesses"] = None
             self._latest["perf_l1d_refills"] = None
@@ -278,6 +293,18 @@ class PerfStatCollector(BaseProfiler):
                 data["perf_l1d_miss_pct"] = round(l1_misses / l1_loads * 100, 3)
             else:
                 data["perf_l1d_miss_pct"] = None
+
+            # L2 cache.  AMD reports hits and misses separately, so total
+            # accesses are derived as hits + misses.
+            data["perf_l2_hits"]   = data.pop("perf_l2_cache_req_stat.ic_dc_hit_in_l2", None)
+            data["perf_l2_misses"] = data.pop("perf_l2_cache_req_stat.ic_dc_miss_in_l2", None)
+
+            l2_hits   = data.get("perf_l2_hits")
+            l2_misses = data.get("perf_l2_misses")
+            if l2_hits is not None and l2_misses is not None and (l2_hits + l2_misses) > 0:
+                data["perf_l2_miss_pct"] = round(l2_misses / (l2_hits + l2_misses) * 100, 3)
+            else:
+                data["perf_l2_miss_pct"] = None
 
         elif self.cpu_vendor == CPUVendor.ARM:
             # L1 data cache ('refill' == miss, 'cache' == access)
