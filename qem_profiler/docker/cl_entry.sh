@@ -26,7 +26,7 @@ sudo git pull
 
 # Next, execute the benchmark script
 
-sudo /local/llqm/qem_profiler/venv/bin/python3 scripts/pna_exp.py
+sudo /local/llqm/qem_profiler/venv/bin/python3 scripts/pna_exp.py --qasm-path /local/qasm
 
 # Rename the results directory with the current timestamp
 
