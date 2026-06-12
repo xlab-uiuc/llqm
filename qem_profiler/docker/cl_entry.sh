@@ -31,12 +31,12 @@ sudo /local/llqm/qem_profiler/venv/bin/python3 scripts/pna_exp.py --qasm-path /l
 # Rename the results directory with the current timestamp
 
 timestamp=$(date +"%Y%m%d_%H%M%S")
-sudo mv /local/llqm/qem_profiler/profiles /local/llqm/qem_profiler/results_$timestamp
+sudo mv /local/llqm/qem_profiler/pdata /local/llqm/qem_profiler/results_$timestamp
 
 # Copy output to results directory
 
 cp /tmp/startup.log /local/llqm/qem_profiler/results_$timestamp/startup.log
 
-# Finally, upload results to remote server
+# Finally, upload results to google drive using rclone
 
-sudo scp -o "StrictHostKeyChecking=no" -o "UserKnownHostsFile=/dev/null" -i /local/qem_ed25519 -P 22 -r /local/llqm/qem_profiler/results_$timestamp qem-project@trojanhorse:pna_results/
+rclone --config /local/rclone.conf copy /local/llqm/qem_profiler/results_$timestamp "gdrive:/CloudlabData/" --drive-root-folder-id 1ppUZKk9mVAe9xajezhQRMEnlQbfppxsD
