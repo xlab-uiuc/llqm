@@ -36,7 +36,6 @@ class LayoutErrorMetrics:
             Number of operations skipped (no calibration data available, e.g.
             barriers, delays, or gates without an error entry in the target).
     """
-
     circuit_weighted_avg_error: float
     expected_success_probability: float
     num_operations: int

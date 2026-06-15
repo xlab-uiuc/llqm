@@ -121,6 +121,7 @@ class IBMBackendProvider(BackendProvider):
             metadata={
                 "primitive_type": "sampler",
                 "num_qubits": exec_circuit.num_qubits,
+                "layout_metrics": layout_metrics,
             }
         )
 
@@ -180,6 +181,7 @@ class IBMBackendProvider(BackendProvider):
             metadata={
                 "primitive_type": "estimator",
                 "num_qubits": exec_circuit.num_qubits,
+                "layout_metrics": layout_metrics,
             }
         )
 
