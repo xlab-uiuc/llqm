@@ -4,7 +4,7 @@ include "qelib1.inc";
 
 // Qubits: [0, 1, 2, 3]
 qreg q[4];
-creg c[4];
+// creg c[4];
 
 z q[0];
 z q[1];
@@ -1797,8 +1797,7 @@ swap q[3],q[2];
 swap q[1],q[0];
 swap q[2],q[1];
 
-measure q[0] -> c[0];
-measure q[1] -> c[1];
-measure q[2] -> c[2];
-measure q[3] -> c[3];
-
+// measure q[0] -> c[0];
+// measure q[1] -> c[1];
+// measure q[2] -> c[2];
+// measure q[3] -> c[3];
