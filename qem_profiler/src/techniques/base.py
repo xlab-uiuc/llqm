@@ -19,7 +19,7 @@ from typing import Any
 from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
-from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, AnyQEMProvider, TechniqueConfig
+from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, AnyQEMProvider, TechniqueConfig, REMTechnique, REMConfig
 from qem_profiler.src.backends.base import BackendInfo, ExecutionResult
 from qem_profiler.src.workloads.base import GeneratedProblem
 
@@ -30,6 +30,10 @@ class MitigatedResult:
     # Mitigation Technique used
     technique_provider: AnyQEMProvider
     config: TechniqueConfig
+
+    # REM Technique used (if enabled)
+    rem_technique: REMTechnique | None = None
+    rem_config: REMConfig | None = None
 
     # Results of Execution (if needed)
     # Multiple iterations might be added as different results
@@ -74,6 +78,12 @@ class QEMTechniqueBase(ABC):
     def technique_provider(self) -> str:
         return self.config.provider
 
+    @property
+    def rem_technique(self) -> REMTechnique | None:
+        if self.config.rem_enabled:
+            assert(self.config.rem_technique is not None)
+        return self.config.rem_technique
+
     @abstractmethod
     def run(
         self,
@@ -84,7 +94,8 @@ class QEMTechniqueBase(ABC):
         This method encapsulates:
           1. Circuit preparation (noise scaling / sampling)
           2. Execution on the backend (provided by backends interface)
-          3. Post-processing of raw results
+          3. Removing measurement errors if REM is enabled
+          4. Post-processing of raw results
 
         Returns
         -------

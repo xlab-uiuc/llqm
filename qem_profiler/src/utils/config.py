@@ -67,8 +67,19 @@ class QEMProvider:
         ZNE = "qiskit_zne"
         PEC = "qiskit_pec"
         PNA = "qiskit_pna"
+        REM = "qiskit_rem"
+    
+    class Cudaq(str, Enum):
+        """Supported Cudaq techniques."""
+        REM = "cudaq_rem"
 
-AnyQEMProvider: TypeAlias = QEMProvider.Custom | QEMProvider.Mitiq | QEMProvider.Qiskit
+class REMTechnique(str, Enum):
+    """Supported REM techniques/providers."""
+    QISKIT = QEMProvider.Qiskit.REM
+    CUDAQ = QEMProvider.Cudaq.REM
+
+
+AnyQEMProvider: TypeAlias = QEMProvider.Custom | QEMProvider.Mitiq | QEMProvider.Qiskit | QEMProvider.Cudaq
 
 # -- Problem generator config --
 
@@ -152,11 +163,23 @@ class PNAConfig:
 TechniqueConfigType: TypeAlias = ZNEConfig | PECConfig | PNAConfig
 
 @dataclass
+class REMConfig:
+    """REM Parameters"""
+    # TODO Add REM-specific parameters here
+
+    # Add more as needed
+
+@dataclass
 class TechniqueConfig:
     """Describes *what* mitigation technique and parameters to use."""
     technique: QEMTechnique
     provider: AnyQEMProvider
     technique_config: TechniqueConfigType | None
+
+    # REM config parameters when enabled
+    rem_enabled: bool = False
+    rem_technique: REMTechnique | None = None
+    rem_config: REMConfig | None = None
 
     # TODO Number of independent repetitions per parameter combo (for statistics)
     # repetitions: int = 3
