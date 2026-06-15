@@ -16,6 +16,7 @@ from typing import Any
 
 from qem_profiler.src.backends.base import BackendProvider, BackendInfo, ExecutionResult
 from qem_profiler.src.utils.config import BackendType, QEMTechnique, QEMProvider, ResultType
+from qem_profiler.src.utils.helpers import compute_layout_error_metrics
 from qem_profiler.src.workloads.base import GeneratedProblem
 
 from qiskit_aer.noise import NoiseModel
@@ -74,6 +75,8 @@ class IBMBackendProvider(BackendProvider):
         """Execute the given problem on the provided backend and return standardized results."""
         
         circuit = problem.circuit
+        
+        # TODO add a qubit-picking functionality depending on the strategy mentioned in backend config
 
         pm = generate_preset_pass_manager(
             backend=backend_info.backend,
@@ -81,6 +84,19 @@ class IBMBackendProvider(BackendProvider):
         )
 
         exec_circuit = pm.run(circuit)
+
+        # Score how error-prone the chosen hardware layout is, using the
+        # backend's current calibration data.
+        layout_metrics = compute_layout_error_metrics(backend_info.backend, exec_circuit)
+        logger.info(
+            "Layout error metrics for %s: circuit-weighted avg error=%.4g, ESP=%.4g "
+            "(%d ops scored, %d skipped)",
+            backend_info.name,
+            layout_metrics.circuit_weighted_avg_error,
+            layout_metrics.expected_success_probability,
+            layout_metrics.num_operations,
+            layout_metrics.num_skipped,
+        )
 
         options = problem.extra_params.get("sampler_options")
         if options:
@@ -114,6 +130,8 @@ class IBMBackendProvider(BackendProvider):
         
         circuit = problem.circuit
 
+        # TODO add a qubit-picking functionality depending on the strategy mentioned in backend config
+
         pm = generate_preset_pass_manager(
             backend=backend_info.backend,
             optimization_level=backend_info.config.optimization_level,
@@ -121,6 +139,19 @@ class IBMBackendProvider(BackendProvider):
 
         exec_circuit = pm.run(circuit)
         exec_observable = problem.observable.apply_layout(exec_circuit.layout)
+
+        # Score how error-prone the chosen hardware layout is, using the
+        # backend's current calibration data.
+        layout_metrics = compute_layout_error_metrics(backend_info.backend, exec_circuit)
+        logger.info(
+            "Layout error metrics for %s: circuit-weighted avg error=%.4g, ESP=%.4g "
+            "(%d ops scored, %d skipped)",
+            backend_info.name,
+            layout_metrics.circuit_weighted_avg_error,
+            layout_metrics.expected_success_probability,
+            layout_metrics.num_operations,
+            layout_metrics.num_skipped,
+        )
 
         options = problem.extra_params.get("estimator_options")
         if options:
