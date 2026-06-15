@@ -77,8 +77,9 @@ class ProblemConfig:
     """Describes *what* quantum program to generate."""
     problem_type: AnyWorkloadType
     num_qubits: int = 30
-    depth: int | None = 10                # Circuit depth hint; None = use problem default
-    num_layers: int | None = 10           # For variational circuits (VQE / QAOA)
+    num_gates: int | None = None            # Number of gates in the circuit; None = use problem default
+    depth: int | None = None                # Circuit depth hint; None = use problem default
+    num_layers: int | None = None           # For variational circuits (VQE / QAOA)
 
     # Observables
     # If None, the generator picks sensible defaults for the problem type.
@@ -92,6 +93,9 @@ class ProblemConfig:
     # Mirror Circuit transformation (needed for accuracy testing)
     # Append inverse so ideal output state is |0>^n
     generate_mirror: bool = False
+
+    # For benchmark programs
+    qasm_file: str | None = None          # Path to the QASM file to be used for the benchmark
 
     # Add more as needed
 

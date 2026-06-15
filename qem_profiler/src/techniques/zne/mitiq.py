@@ -16,7 +16,7 @@ from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 from mitiq.zne.inference import BatchedFactory
 
-from qem_profiler.src.workloads.generators.base import GeneratedProblem
+from qem_profiler.src.workloads.base import GeneratedProblem
 from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.utils.config import QEMProvider, QEMTechnique, ZNEConfig

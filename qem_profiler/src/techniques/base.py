@@ -21,7 +21,7 @@ from qiskit.quantum_info import SparsePauliOp
 
 from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, AnyQEMProvider, TechniqueConfig
 from qem_profiler.src.backends.base import BackendInfo, ExecutionResult
-from qem_profiler.src.workloads.generators.base import GeneratedProblem
+from qem_profiler.src.workloads.base import GeneratedProblem
 
 
 @dataclass

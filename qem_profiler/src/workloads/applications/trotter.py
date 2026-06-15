@@ -22,8 +22,8 @@ from qiskit.quantum_info import Pauli, SparsePauliOp
 import numpy as np
 
 from qem_profiler.src.utils.config import ProblemConfig
-from qem_profiler.src.workloads.generators.helpers import make_mirror_circuit
-from qem_profiler.src.workloads.generators.base import (
+from qem_profiler.src.workloads.applications.helpers import make_mirror_circuit
+from qem_profiler.src.workloads.base import (
     GeneratedProblem,
     ProblemGenerator,
 )

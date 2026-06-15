@@ -20,7 +20,7 @@ from qiskit.quantum_info import SparsePauliOp
 
 from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult
 from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, PECConfig
-from qem_profiler.src.workloads.generators.base import GeneratedProblem
+from qem_profiler.src.workloads.base import GeneratedProblem
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 
 logger = logging.getLogger(__name__)

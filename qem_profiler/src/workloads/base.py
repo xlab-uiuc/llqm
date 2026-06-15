@@ -90,7 +90,7 @@ class ProblemGenerator(ABC):
 
         mirror = generate_mirror if generate_mirror is not None else self.config.generate_mirror
         if mirror:
-            from qem_profiler.src.workloads.generators.helpers import make_mirror_circuit
+            from qem_profiler.src.workloads.applications.helpers import make_mirror_circuit
             problem = make_mirror_circuit(problem)
 
         return problem

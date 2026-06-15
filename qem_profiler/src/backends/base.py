@@ -24,7 +24,7 @@ from qem_profiler.src.utils.config import (
     QEMTechnique,
     AnyQEMProvider,
 )
-from qem_profiler.src.workloads.generators.base import GeneratedProblem                                         
+from qem_profiler.src.workloads.base import GeneratedProblem                                         
 
 @dataclass
 class BackendInfo:

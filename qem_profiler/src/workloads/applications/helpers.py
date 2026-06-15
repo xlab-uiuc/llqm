@@ -13,7 +13,7 @@ from __future__ import annotations
 from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp, Pauli
 
-from qem_profiler.src.workloads.generators.base import GeneratedProblem
+from qem_profiler.src.workloads.base import GeneratedProblem
 
 
 def make_mirror_circuit(problem: GeneratedProblem) -> GeneratedProblem:
@@ -40,7 +40,6 @@ def make_mirror_circuit(problem: GeneratedProblem) -> GeneratedProblem:
     mirror.compose(original, inplace=True)
     mirror.barrier()
     mirror.compose(original.inverse(), inplace=True)
-    mirror.measure_active()
 
     # Observable: Averaging Z on all qubits to get a single scalar ideal value of +1 for the all-zeros state
     id_pauli = Pauli("I" * n)

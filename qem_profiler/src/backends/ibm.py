@@ -16,7 +16,7 @@ from typing import Any
 
 from qem_profiler.src.backends.base import BackendProvider, BackendInfo, ExecutionResult
 from qem_profiler.src.utils.config import BackendType, QEMTechnique, QEMProvider, ResultType
-from qem_profiler.src.workloads.generators.base import GeneratedProblem
+from qem_profiler.src.workloads.base import GeneratedProblem
 
 from qiskit_aer.noise import NoiseModel
 from qiskit_aer import AerSimulator
