@@ -30,6 +30,7 @@ from qem_profiler.src.workloads.base import GeneratedProblem
 class BackendInfo:
     """Metadata bundle returned alongside the backend object."""
     backend: Any                       # BackendV2 or BackendV1
+    source_backend: Any                # BackendV2 or BackendV1
     kind: AnyBackendType
     config: BackendConfig
     name: str

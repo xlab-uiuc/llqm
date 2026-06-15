@@ -87,16 +87,18 @@ class IBMBackendProvider(BackendProvider):
 
         # Score how error-prone the chosen hardware layout is, using the
         # backend's current calibration data.
-        layout_metrics = compute_layout_error_metrics(backend_info.backend, exec_circuit)
-        logger.info(
-            "Layout error metrics for %s: circuit-weighted avg error=%.4g, ESP=%.4g "
-            "(%d ops scored, %d skipped)",
-            backend_info.name,
-            layout_metrics.circuit_weighted_avg_error,
-            layout_metrics.expected_success_probability,
-            layout_metrics.num_operations,
-            layout_metrics.num_skipped,
-        )
+        layout_metrics = None
+        if backend_info.source_backend is not None:
+            layout_metrics = compute_layout_error_metrics(backend_info.backend, exec_circuit)
+            logger.info(
+                "Layout error metrics for %s: circuit-weighted avg error=%.4g, ESP=%.4g "
+                "(%d ops scored, %d skipped)",
+                backend_info.name,
+                layout_metrics.circuit_weighted_avg_error,
+                layout_metrics.expected_success_probability,
+                layout_metrics.num_operations,
+                layout_metrics.num_skipped,
+            )
 
         options = problem.extra_params.get("sampler_options")
         if options:
@@ -143,16 +145,18 @@ class IBMBackendProvider(BackendProvider):
 
         # Score how error-prone the chosen hardware layout is, using the
         # backend's current calibration data.
-        layout_metrics = compute_layout_error_metrics(backend_info.backend, exec_circuit)
-        logger.info(
-            "Layout error metrics for %s: circuit-weighted avg error=%.4g, ESP=%.4g "
-            "(%d ops scored, %d skipped)",
-            backend_info.name,
-            layout_metrics.circuit_weighted_avg_error,
-            layout_metrics.expected_success_probability,
-            layout_metrics.num_operations,
-            layout_metrics.num_skipped,
-        )
+        layout_metrics = None
+        if backend_info.source_backend is not None:
+            layout_metrics = compute_layout_error_metrics(backend_info.backend, exec_circuit)
+            logger.info(
+                "Layout error metrics for %s: circuit-weighted avg error=%.4g, ESP=%.4g "
+                "(%d ops scored, %d skipped)",
+                backend_info.name,
+                layout_metrics.circuit_weighted_avg_error,
+                layout_metrics.expected_success_probability,
+                layout_metrics.num_operations,
+                layout_metrics.num_skipped,
+            )
 
         options = problem.extra_params.get("estimator_options")
         if options:
@@ -214,6 +218,7 @@ class IBMBackendProvider(BackendProvider):
 
         return BackendInfo(
             backend=backend,
+            source_backend=backend,
             kind=BackendType.IBM.REAL_IBM,
             config=self.config,
             name=name,
@@ -245,6 +250,7 @@ class IBMBackendProvider(BackendProvider):
 
         return BackendInfo(
             backend=backend,
+            source_backend=None,
             kind=BackendType.IBM.FAKE_IBM,
             config=self.config,
             name=name,
@@ -307,6 +313,7 @@ class IBMBackendProvider(BackendProvider):
 
         return BackendInfo(
             backend=backend,
+            source_backend=source_backend,
             kind=BackendType.IBM.AER_FROM_NOISE,
             config=self.config,
             name=f"aer_noise_{name}",
@@ -332,6 +339,7 @@ class IBMBackendProvider(BackendProvider):
 
         return BackendInfo(
             backend=backend,
+            source_backend=None,
             kind=BackendType.IBM.IDEAL,
             config=self.config,
             name=f"aer_ideal",
