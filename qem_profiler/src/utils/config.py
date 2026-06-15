@@ -116,6 +116,10 @@ class BackendConfig:
     # Transpilation
     optimization_level: int = 0             # Qiskit transpiler optimization level (0-3)
 
+    # qubit-picking criteria
+    # TODO add algorithms for the same, currently picked by IBM by default
+    qubit_picking_strategy: str | None = None  # e.g. "not specified", "best", "worst"
+
     # TODO: Allow specifying a custom PassManager for advanced transpilation control
 
 
