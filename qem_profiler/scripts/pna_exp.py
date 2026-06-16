@@ -5,24 +5,23 @@ A demo program that preform PNA methods for analysis
 import argparse
 import json
 import os
+import time
 
 from typing import Any
 
-import qiskit.qasm3
 import qiskit
 
 from mitiq.zne.inference import BatchedFactory
 
-from qem_profiler.src.workloads.generators.trotter import TrotterGenerator
 from qem_profiler.src.utils.config import ProblemConfig, WorkloadType
 from qem_profiler.src.utils.config import BackendConfig, BackendType
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.utils.config import TechniqueConfig, QEMTechnique, QEMProvider
 from qem_profiler.src.techniques.base import NoMitigation
 from qem_profiler.src.profiler.profile import ResourceProfiler, load_defaults
-from qem_profiler.src.profiler.pinning import CorePinner
 from qem_profiler.src.utils.config import ZNEConfig
 from qem_profiler.src.techniques.zne.mitiq import ZNE_Mitiq
+from qem_profiler.src.workloads.benchmarks.qasm_bench import QASMBenchmark
 
 
 ###
@@ -144,18 +143,20 @@ if __name__ == "__main__":
 
     progs = []
 
-    for root, dirs, files in os.walk(args.qasm_path):
+    # for root, dirs, files in os.walk(args.qasm_path):
         
-        for file in files:
+    #     for file in files:
 
-            if file.endswith(".qasm"):
+    #         if file.endswith(".qasm"):
 
-                qasm_file_path = os.path.join(root, file)
+    #             qasm_file_path = os.path.join(root, file)
 
-                print(f"Adding QASM file: {qasm_file_path}")
-                progs.append(qasm_file_path)
+    #             print(f"Adding QASM file: {qasm_file_path}")
+    #             progs.append(qasm_file_path)
 
     # Create profile directory, it will contain the different programs and methods we run
+
+    progs = ["/home/owen/Documents/projects/phd/llqm/qasm/medium/vqe_n24.qasm"]
 
     if not os.path.exists("pdata"):
         os.makedirs("pdata")
@@ -194,15 +195,11 @@ if __name__ == "__main__":
 
         # Load the circuit from the QASM file
 
-        # circuit = qiskit.qasm3.loads(open(prog).read())
-
         circuit = qiskit.QuantumCircuit.from_qasm_file(prog)
 
-        # TODO: Define proper problem generator
-
-        config = ProblemConfig(problem_type=WorkloadType.Benchmark.QASMBench, num_qubits=circuit.num_qubits, depth=circuit.depth(), generate_mirror=True)
-        # problem = TrotterGenerator(config=config).generate()
-        # circuit = problem.circuit
+        config = ProblemConfig(problem_type=WorkloadType.Benchmark.QASMBench, num_qubits=circuit.num_qubits, num_gates=circuit.size(), generate_mirror=True)        # problem = TrotterGenerator(config=config).generate()
+        problem = QASMBenchmark(config=config, qasm_file=prog).generate()
+        circuit = problem.circuit
 
         ###
         # Noise Learning
@@ -233,7 +230,9 @@ if __name__ == "__main__":
         with open(f"{working_dir}/raw_evs.json", "w") as f:
             json.dump(result.raw_result.data.evs.tolist(), f, indent=4)
 
+        ##
         # No mitigation
+        ##
 
         technique_config = TechniqueConfig(
             technique=QEMTechnique.NONE,
@@ -241,31 +240,45 @@ if __name__ == "__main__":
             technique_config=None
         )
 
+        start_time = time.time()
+
         mitigated_result = NoMitigation(backend_info, technique_config).run(problem)
+
+        stop_time = time.time()
 
         with open(f"{working_dir}/unmitigated_result.json", "w") as f:
             json.dump({
                 "raw_value": mitigated_result.raw_value.tolist(),
                 "mitigated_value": mitigated_result.mitigated_value.tolist(),
+                "execution_time": stop_time - start_time,
             }, f, indent=4)
 
+        ##
         # ZNE Mitigation with Mitiq (open source)
+        ##
 
         technique_config = TechniqueConfig(
             technique=QEMTechnique.ZNE,
             provider=QEMProvider.Mitiq.ZNE,
             technique_config=ZNEConfig(
                 scale_factors=[1.0, 1.5, 2.0, 2.5, 3.0],
-                extrapolator=["exponential", "linear", "polynomial", "richardson"],
+                extrapolator=["linear"],
                 folding_method=["global", "random"]
             )
         )
 
-        mitigated_result = ZNE_Mitiq(backend_info, technique_config).run(problem, start_profile, stop_profile)
+        start_time = time.time()
+
+        mitigated_result = ZNE_Mitiq(backend_info, technique_config).run(problem, pre_function=start_profile, post_function=stop_profile)
+
+        stop_time = time.time()
+
+        print(mitigated_result)
 
         with open(f"{working_dir}/mitigated_result.json", "w") as f:
             json.dump({
-                "raw_value": mitigated_result.raw_value.tolist(),
-                "mitigated_value": mitigated_result.mitigated_value.tolist(),
+                "raw_value": mitigated_result.raw_value,
+                "mitigated_value": mitigated_result.mitigated_value,
                 "num_circuits_executed": mitigated_result.num_circuits_executed,
+                "execution_time": stop_time - start_time,
             }, f, indent=4)
