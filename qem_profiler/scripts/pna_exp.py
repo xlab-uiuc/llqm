@@ -249,6 +249,8 @@ if __name__ == "__main__":
         # No mitigation
         ##
 
+        print("\nRunning unmitigated execution...")
+
         technique_config = TechniqueConfig(
             technique=QEMTechnique.NONE,
             provider=QEMProvider.Custom.UNMITIGATED,
@@ -272,6 +274,8 @@ if __name__ == "__main__":
         # ZNE Mitigation with Mitiq (open source)
         ##
 
+        print("\nRunning ZNE mitigation with Mitiq...")
+
         technique_config = TechniqueConfig(
             technique=QEMTechnique.ZNE,
             provider=QEMProvider.Mitiq.ZNE,
@@ -287,8 +291,6 @@ if __name__ == "__main__":
         mitigated_result = ZNE_Mitiq(backend_info, technique_config).run(problem, pre_function=start_profile, post_function=stop_profile)
 
         stop_time = time.time()
-
-        print(mitigated_result)
 
         with open(f"{working_dir}/mitigated_result.json", "w") as f:
             json.dump({
