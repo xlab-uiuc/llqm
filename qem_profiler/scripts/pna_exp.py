@@ -173,8 +173,6 @@ if __name__ == "__main__":
 
     # Create profile directory, it will contain the different programs and methods we run
 
-    progs = ["/home/owen/Documents/projects/phd/llqm/qasm/medium/vqe_n24.qasm"]
-
     if not os.path.exists("pdata"):
         os.makedirs("pdata")
 
