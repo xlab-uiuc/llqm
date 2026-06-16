@@ -129,6 +129,7 @@ def stop_profile(factory: BatchedFactory, folding_method: Any, scale_factor: flo
 def parse_args():
     parser = argparse.ArgumentParser(description="Run PNA experiments with resource profiling.")
     parser.add_argument("--qasm-path", type=str, default=qasm_path, help="Path to QASM files.")
+    parser.add_argument("--path-file", type=str, help="Path to a text file containing paths to QASM files, one per line.")
     parser.add_argument("--enable-pinning", action="store_true", help="Enable CPU core pinning for PNA workers.")
     parser.add_argument("--backend-name", type=str, default=backend_name, help="Name of the backend to execute on.")
     return parser.parse_args()
@@ -143,16 +144,32 @@ if __name__ == "__main__":
 
     progs = []
 
-    # for root, dirs, files in os.walk(args.qasm_path):
+    for root, dirs, files in os.walk(args.qasm_path):
         
-    #     for file in files:
+        for file in files:
 
-    #         if file.endswith(".qasm"):
+            if file.endswith(".qasm"):
 
-    #             qasm_file_path = os.path.join(root, file)
+                qasm_file_path = os.path.join(root, file)
 
-    #             print(f"Adding QASM file: {qasm_file_path}")
-    #             progs.append(qasm_file_path)
+                print(f"Adding QASM file: {qasm_file_path}")
+                progs.append(qasm_file_path)
+
+    if args.path_file:
+
+        with open(args.path_file, "r") as f:
+            for line in f:
+                qasm_file_path = line.strip()
+
+                # Add the path to the git repository as the path is relative
+
+                qasm_file_path = os.path.join("/local/qasm/", qasm_file_path)
+
+                if os.path.isfile(qasm_file_path) and qasm_file_path.endswith(".qasm"):
+                    print(f"Adding QASM file from path file: {qasm_file_path}")
+                    progs.append(qasm_file_path)
+                else:
+                    print(f"Warning: Invalid QASM file path in path file: {qasm_file_path}")
 
     # Create profile directory, it will contain the different programs and methods we run
 
