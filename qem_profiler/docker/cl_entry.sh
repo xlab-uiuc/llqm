@@ -20,6 +20,10 @@ sudo modprobe amd_uncore
 
 echo -1 | sudo tee /proc/sys/kernel/perf_event_paranoid
 
+# Make sure our programs are up to date
+
+sudo git -C /local/qasm pull 
+
 # Pull to make sure we have the latest code
 
 sudo git pull
