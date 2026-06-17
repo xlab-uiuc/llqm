@@ -71,7 +71,7 @@ backend_name = "ibm_kingston"
 
 # Import token from JSON file
 
-token = json.loads(open("token.json").read())["token"]
+token = json.loads(open("owen_token.json").read())["token"]
 
 ###
 # Temporary global variables
@@ -79,6 +79,8 @@ token = json.loads(open("token.json").read())["token"]
 
 profiler: ResourceProfiler = ResourceProfiler()
 working_dir: str = ""
+temp_time: float = 0
+temp_times: dict[str, float] = {}
 
 
 def start_profile(factory: BatchedFactory, folding_method: Any, scale_factor: float):
@@ -86,7 +88,7 @@ def start_profile(factory: BatchedFactory, folding_method: Any, scale_factor: fl
     Starts a profiler operation in the background
     """
 
-    global profiler, working_dir
+    global profiler, working_dir, temp_time
 
     # Define the CSV file to store results
 
@@ -110,6 +112,8 @@ def start_profile(factory: BatchedFactory, folding_method: Any, scale_factor: fl
 
     profiler.start_background()
 
+    temp_time = time.time()
+
 
 def stop_profile(factory: BatchedFactory, folding_method: Any, scale_factor: float):
     """
@@ -117,7 +121,12 @@ def stop_profile(factory: BatchedFactory, folding_method: Any, scale_factor: flo
     with a name that reflects the parameters of the experiment.
     """
 
-    global profiler
+    global profiler, temp_time, temp_times
+
+    factory_name = type(factory).__name__
+    folding_method_name = folding_method.__name__ if callable(folding_method) else str(folding_method)
+
+    temp_times[f"{factory_name}_{folding_method_name}_{scale_factor}"] = time.time() - temp_time
 
     # Stop the profiler as we are done doing error mitigation
 
@@ -298,4 +307,5 @@ if __name__ == "__main__":
                 "mitigated_value": mitigated_result.mitigated_value,
                 "num_circuits_executed": mitigated_result.num_circuits_executed,
                 "execution_time": stop_time - start_time,
+                "mitigation_times": temp_times,
             }, f, indent=4)
