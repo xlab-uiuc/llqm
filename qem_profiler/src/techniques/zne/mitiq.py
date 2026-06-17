@@ -127,54 +127,81 @@ class ZNE_Mitiq(QEMTechniqueBase):
         # List of different mitigated values
         mitigated_values = []
 
-        def make_profiled_folder(folding_method, factory):
-            """Wrap a mitiq folding method so pre/post callbacks bracket each
-            individual fold call. mitiq invokes scale_noise once per scale
-            factor inside factory.run() — wrapping at this level isolates the
-            classical folding work from the quantum execution that follows."""
+        # Efficient way of doing ZNE, with minimum number of quantum executions
+        qpu_results = {}
+        for folding_method in folding_methods:
+            # Generate the 3 scaled circuits for the current folding method
+            folded_circuits = [folding_method(problem.circuit, s) for s in scale_factors]
 
-            def wrapped(qc, scale_factor):
-                if pre_function:
-                    pre_function(factory, folding_method, scale_factor)
+            # Execute the circuits on IBM hardware.
+            expectation_values = [estimator_executor(circuit) for circuit in folded_circuits]
 
-                folded = folding_method(qc, scale_factor)
+            # Store the results so they can be reused
+            qpu_results[folding_method.__name__] = expectation_values
+        
 
-                if post_function:
-                    post_function(factory, folding_method, scale_factor)
-                return folded
-
-            wrapped.__name__ = folding_method.__name__
-            return wrapped
-
-        #TODO make it more efficient
-        for factory in factories:
-            for folding_method in folding_methods:
-
+        # After circuit executions, perform extrapolation
+        for fold_name, exp_vals in qpu_results.items():
+            for factory in factories:
                 try:
-                    # Mitigated value (old way - by Ayush)
-                    #mit_val = zne.execute_with_zne(
-                    #    problem.circuit,
-                    #    executor=estimator_executor,
-                    #    factory=factory,
-                    #    scale_noise=folding_method,
-                    #)
-
-                    # Initialize the circuit and execute. Pass the wrapped folder
-                    # so profiling fires around each call to the folding method
-                    # (once per scale factor) before the executor is invoked.
-
-                    profiled_folder = make_profiled_folder(folding_method, factory)
-                    res = factory.run(problem.circuit, estimator_executor, None, profiled_folder, int(1))
-
-                    # Now, preform the error reduction to get the mitigated value
-
-                    mit_val = res.reduce()
+                    if isinstance(factory, PolyFactory):
+                        mitigated_value = factory.extrapolate(scale_factors, exp_vals, 2)
+                    else:
+                        mitigated_value = factory.extrapolate(scale_factors, exp_vals)
 
                 except Exception as e:
-                    logger.warning("Ignoring ZNE for %s, %s: %s", factory.__class__.__name__, folding_method.__name__, e)
+                    logger.error("Error occurred while extrapolating for %s with %s: %s", fold_name, factory.__class__.__name__, e)
                     continue
 
-                mitigated_values.append(mit_val)
+                mitigated_values.append(mitigated_value)
+
+        #   def make_profiled_folder(folding_method, factory):
+        #       """Wrap a mitiq folding method so pre/post callbacks bracket each
+        #       individual fold call. mitiq invokes scale_noise once per scale
+        #       factor inside factory.run() — wrapping at this level isolates the
+        #       classical folding work from the quantum execution that follows."""
+
+        #       def wrapped(qc, scale_factor):
+        #           if pre_function:
+        #               pre_function(factory, folding_method, scale_factor)
+
+        #           folded = folding_method(qc, scale_factor)
+
+        #           if post_function:
+        #               post_function(factory, folding_method, scale_factor)
+        #           return folded
+
+        #       wrapped.__name__ = folding_method.__name__
+        #       return wrapped
+
+        #   for factory in factories:
+        #       for folding_method in folding_methods:
+
+        #           try:
+        #               # Mitigated value (old way - by Ayush)
+        #               #mit_val = zne.execute_with_zne(
+        #               #    problem.circuit,
+        #               #    executor=estimator_executor,
+        #               #    factory=factory,
+        #               #    scale_noise=folding_method,
+        #               #)
+
+        #               # Initialize the circuit and execute. Pass the wrapped folder
+        #               # so profiling fires around each call to the folding method
+        #               # (once per scale factor) before the executor is invoked.
+
+        #               profiled_folder = make_profiled_folder(folding_method, factory)
+        #               res = factory.run(problem.circuit, estimator_executor, None, profiled_folder, int(1))
+
+        #               # Now, preform the error reduction to get the mitigated value
+
+        #               mit_val = res.reduce()
+
+        #           except Exception as e:
+        #               logger.warning("Ignoring ZNE for %s, %s: %s", factory.__class__.__name__, folding_method.__name__, e)
+        #               continue
+
+        #           mitigated_values.append(mit_val)
         
         best_value = mitigated_values[0]
 
