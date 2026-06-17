@@ -50,7 +50,7 @@ from mitiq.pec.representations.depolarizing import (
 # 1. Circuit + observable definitions (unchanged from the original script)
 # ---------------------------------------------------------------------------
 def trotter_circuit():
-    num_trotter_steps = 5
+    num_trotter_steps = 10
     n = 10
     rx_angle = np.pi / 2
 
@@ -233,8 +233,9 @@ def build_pec_representations(
 # ---------------------------------------------------------------------------
 # 5. Putting it together: ideal value, noisy value, PEC value
 # ---------------------------------------------------------------------------
-def run_pec_demo(circuit_factory=trotter_circuit, num_samples: int = 50,
+def run_pec_demo(circuit_factory=trotter_circuit, max_overhead: int = 50,
                  shots_per_circuit: int = 4096):
+    num_samples = max_overhead * shots_per_circuit
     circuit, observable = circuit_factory()
 
     # --- 5a. Reference values (unmitigated) ---
@@ -281,5 +282,5 @@ def run_pec_demo(circuit_factory=trotter_circuit, num_samples: int = 50,
 if __name__ == "__main__":
     # Start with the small circuit -- PEC overhead on the 10-qubit Trotter
     # mirror circuit is large, so debug with basic_circuit() first.
-    run_pec_demo(circuit_factory=basic_circuit, num_samples=50)
-    # run_pec_demo(circuit_factory=trotter_circuit, num_samples=200)
+    #run_pec_demo(circuit_factory=basic_circuit, max_overhead=50)
+    run_pec_demo(circuit_factory=trotter_circuit, max_overhead=10)
