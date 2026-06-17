@@ -6,31 +6,28 @@ noisy implementable operations, then samples from this representation to
 construct an unbiased estimator of the noise-free expectation value.
 
 Two provider backends:
-  - IBM:   Uses qiskit-ibm-runtime Estimator resilience_level=3 (PEC mode)
-  - Mitiq: Uses mitiq's pec module for local simulation
+  - IBM:   Uses qiskit-ibm-runtime Estimator using pec_mitigation
+  - Mitiq: Uses mitiq's pec module for open source option
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any
 
-from qiskit.circuit import QuantumCircuit
-from qiskit.quantum_info import SparsePauliOp
-
-from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult
-from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, PECConfig
+from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult, REMTechniqueBase
+from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, PECConfig, REMTechnique
 from qem_profiler.src.workloads.base import GeneratedProblem
-from qem_profiler.src.backends.ibm import IBMBackendProvider
 
 logger = logging.getLogger(__name__)
 
 
 class PEC_IBM(QEMTechniqueBase):
-    """PEC via IBM Runtime Estimator.
+    """PEC via IBM Runtime Estimator (pec_mitigation=True).
 
     Requires a real IBM backend (cloud session).
-    Uses resilience_level that activates PEC internally.
+
+    NOTE: This does NOT work with local simulators (FakeBackend, Aer)
+    because the IBM Runtime Estimator requires a cloud session.
     """
 
     def run(
@@ -48,21 +45,32 @@ class PEC_IBM(QEMTechniqueBase):
         from qiskit_ibm_runtime import EstimatorOptions
 
         pec_cfg = self.config.technique_config
+        rem_cfg = self.config.rem_config
 
+        # REM with IBM closed source PEC will only be IBM's closed source TREX
+        if rem_cfg.enabled:
+            assert(rem_cfg.technique == REMTechnique.QISKIT)
+
+        # Build options
         options = EstimatorOptions()
         options.default_shots = problem.config.shots   # type: ignore[misc]
 
-        try:
-            options.resilience.pec_mitigation = True                    # type: ignore[union-attr]
-            options.resilience.pec_max_overhead = pec_cfg.num_samples   # type: ignore[union-attr] 
-        except AttributeError:
-            logger.warning(
-                "Could not set PEC-specific options. Check qiskit-ibm-runtime version."
-            )
-            options.resilience_level = 3  # type: ignore[union-attr] (adjust per version)
+        # Configure PEC-specific options
+        max_overhead = pec_cfg.max_overhead
+        noise_gain = pec_cfg.noise_gain
+        max_num_samples = pec_cfg.max_num_samples
+
+        if max_overhead is None and max_num_samples is not None:
+            max_overhead = (max_num_samples * 1.0) / problem.config.shots
+
+        options.resilience.pec_mitigation = True                    # type: ignore[union-attr]
+        if max_overhead:
+            options.resilience.pec.max_overhead = max_overhead      # type: ignore[union-attr] 
+        if noise_gain:
+            options.resilience.pec.noise_gain = noise_gain          # type: ignore[union-attr] 
 
         problem.extra_params["estimator_options"] = options
-        result = IBMBackendProvider.execute_estimator(self.backend_info, problem)
+        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, problem)
 
         return MitigatedResult(
             technique_provider=self.config.provider,
@@ -71,11 +79,13 @@ class PEC_IBM(QEMTechniqueBase):
             mitigated_value=result.raw_result.data.evs,
             raw_value=None,   # IBM doesn't easily expose unmitigated in same call
             std_error=result.raw_result.data.stds,
-            num_circuits_executed=pec_cfg.num_samples,
-            total_shots=problem.config.shots * pec_cfg.num_samples,
+            num_circuits_executed=int(max_overhead*problem.config.shots),
+            total_shots=int(max_overhead*problem.config.shots),
             metadata={
                 "technique": "pec",
                 "provider": "ibm",
-                "num_samples": pec_cfg.num_samples,
+                "num_samples": int(max_overhead*problem.config.shots),
+                "max_overhead": max_overhead,
+                "rem": rem_cfg.enabled
             },
         )
