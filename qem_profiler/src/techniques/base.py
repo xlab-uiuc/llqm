@@ -78,12 +78,6 @@ class QEMTechniqueBase(ABC):
     def technique_provider(self) -> str:
         return self.config.provider
 
-    @property
-    def rem_technique(self) -> REMTechnique | None:
-        if self.config.rem_enabled:
-            assert(self.config.rem_technique is not None)
-        return self.config.rem_technique
-
     @abstractmethod
     def run(
         self,
@@ -104,6 +98,85 @@ class QEMTechniqueBase(ABC):
         ...
 
 
+class REMTechniqueBase(ABC):
+    """Interface for all REM technique implementations."""
+
+    def __init__(self, backend_info: BackendInfo, config: REMConfig) -> None:
+        """
+        Parameters
+        ----------
+        backend_info : BackendInfo
+            The backend (and its noise model) selected for this experiment.
+        config : REMConfig
+            The config parameters for initializing and running the REM.
+        """
+        self.backend_info = backend_info
+        self.config = config
+
+    @property
+    def rem_technique_name(self) -> REMTechnique:
+        if not self.config.enabled:
+            raise ValueError("REM is not enabled")
+        assert(self.config.technique is not None)
+        return self.config.technique
+    
+    @abstractmethod
+    def run(
+        self,
+        problem: GeneratedProblem
+    ) -> ExecutionResult:
+        """Execute the full REM pipeline.
+
+        This method encapsulates:
+          1. Execution on the backend (provided by backends interface)
+          2. Removing measurement errors if REM is enabled
+
+        Returns
+        -------
+        MeasurementErrorMitigatedResult
+        """
+        ...
+    
+    @staticmethod
+    def call_method(
+        backend_info: BackendInfo,
+        config: REMConfig,
+        problem: GeneratedProblem
+    ) -> ExecutionResult:
+        """Pick the relevant method to execute the problem on the backend."""
+
+        if not config.enabled:
+            return NoMeasurementMitigation(backend_info, config).run(problem)
+        else:
+            match config.technique:
+                case REMTechnique.QISKIT:
+                    raise ValueError("QISKIT REM technique is not implemented yet")
+                case REMTechnique.MITIQ:
+                    raise ValueError("MITIQ REM technique is not implemented yet")
+                case REMTechnique.CUDAQ:
+                    raise ValueError("CUDAQ REM technique is not implemented yet")
+                case _:
+                    raise ValueError(f"Unsupported REM technique: {config.technique}")
+
+
+class NoMeasurementMitigation(REMTechniqueBase):
+    """Baseline: run without any measurement error mitigation."""
+
+    def run(
+        self,
+        problem: GeneratedProblem
+    ) -> ExecutionResult:
+        
+        # Required mitigation
+        assert(self.config.enabled == False)
+        assert(self.config.technique == None)
+
+        from qem_profiler.src.backends.ibm import IBMBackendProvider
+
+        result = IBMBackendProvider.execute_estimator(self.backend_info, problem)
+        return result
+
+
 class NoMitigation(QEMTechniqueBase):
     """Baseline: run without any error mitigation."""
 
@@ -116,9 +189,7 @@ class NoMitigation(QEMTechniqueBase):
         assert(self.config.technique == QEMTechnique.NONE)
         assert(self.config.provider == QEMProvider.Custom.UNMITIGATED)
 
-        from qem_profiler.src.backends.ibm import IBMBackendProvider
-
-        result = IBMBackendProvider.execute_estimator(self.backend_info, problem)
+        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, problem)
 
         return MitigatedResult(
             technique_provider=self.config.provider,

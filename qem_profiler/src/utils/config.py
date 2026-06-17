@@ -61,6 +61,7 @@ class QEMProvider:
         """Supported Mitiq techniques."""
         ZNE = "mitiq_zne"
         PEC = "mitiq_pec"
+        REM = "mitiq_rem"
 
     class Qiskit(str, Enum):
         """Supported Qiskit techniques."""
@@ -76,6 +77,7 @@ class QEMProvider:
 class REMTechnique(str, Enum):
     """Supported REM techniques/providers."""
     QISKIT = QEMProvider.Qiskit.REM
+    MITIQ = QEMProvider.Mitiq.REM
     CUDAQ = QEMProvider.Cudaq.REM
 
 
@@ -166,6 +168,8 @@ TechniqueConfigType: TypeAlias = ZNEConfig | PECConfig | PNAConfig
 class REMConfig:
     """REM Parameters"""
     # TODO Add REM-specific parameters here
+    enabled: bool = False
+    technique: REMTechnique | None = None
 
     # Add more as needed
 
@@ -177,9 +181,7 @@ class TechniqueConfig:
     technique_config: TechniqueConfigType | None
 
     # REM config parameters when enabled
-    rem_enabled: bool = False
-    rem_technique: REMTechnique | None = None
-    rem_config: REMConfig | None = None
+    rem_config: REMConfig
 
     # TODO Number of independent repetitions per parameter combo (for statistics)
     # repetitions: int = 3
