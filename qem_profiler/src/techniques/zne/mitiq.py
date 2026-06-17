@@ -12,13 +12,13 @@ Two provider backends:
 import logging
 from typing import Any, Callable
 
+from qiskit import circuit
 from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 from mitiq.zne.inference import BatchedFactory
 
 from qem_profiler.src.workloads.base import GeneratedProblem
-from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult
-from qem_profiler.src.backends.ibm import IBMBackendProvider
+from qem_profiler.src.techniques.base import QEMTechniqueBase, REMTechniqueBase, MitigatedResult
 from qem_profiler.src.utils.config import QEMProvider, QEMTechnique, ZNEConfig
 
 logger = logging.getLogger(__name__)
@@ -101,8 +101,8 @@ class ZNE_Mitiq(QEMTechniqueBase):
         results = []
 
         # -- Build executor --
-        # Two variants, one using sampler and other one using estimator.
-        def sampler_executor(qc: QPROGRAM) -> float:
+        # TODO Two variants, one using sampler and other one using estimator.
+        def estimator_executor(qc: QPROGRAM) -> float:
             """Execute a single circuit and return expectation value to be mitigated."""
             assert isinstance(qc, QuantumCircuit), "Current executor only supports Qiskit circuits"
             updated_problem = GeneratedProblem(
@@ -114,14 +114,14 @@ class ZNE_Mitiq(QEMTechniqueBase):
                 extra_params=problem.extra_params,
             )
 
-            result = IBMBackendProvider.execute_sampler(self.backend_info, updated_problem)
+            result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, updated_problem)
             results.append(result)
             return result.expectation_value
 
         # -- Run ZNE for each configuration setting --
 
         # Raw unmitigated value
-        raw_value = sampler_executor(problem.circuit)
+        raw_value = estimator_executor(problem.circuit)
         results.pop(0)
 
         # List of different mitigated values
@@ -146,26 +146,33 @@ class ZNE_Mitiq(QEMTechniqueBase):
             wrapped.__name__ = folding_method.__name__
             return wrapped
 
+        #TODO make it more efficient
         for factory in factories:
             for folding_method in folding_methods:
-                # Mitigated value
-                # mit_val = zne.execute_with_zne(
-                #     problem.circuit,
-                #     executor=callback_executor,
-                #     factory=factory,
-                #     scale_noise=folding_method,
-                # )
 
-                # Initialize the circuit and execute. Pass the wrapped folder
-                # so profiling fires around each call to the folding method
-                # (once per scale factor) before the executor is invoked.
+                try:
+                    # Mitigated value (old way - by Ayush)
+                    #mit_val = zne.execute_with_zne(
+                    #    problem.circuit,
+                    #    executor=estimator_executor,
+                    #    factory=factory,
+                    #    scale_noise=folding_method,
+                    #)
 
-                profiled_folder = make_profiled_folder(folding_method, factory)
-                res = factory.run(problem.circuit, sampler_executor, None, profiled_folder, int(1))
+                    # Initialize the circuit and execute. Pass the wrapped folder
+                    # so profiling fires around each call to the folding method
+                    # (once per scale factor) before the executor is invoked.
 
-                # Now, preform the error reduction to get the mitigated value
+                    profiled_folder = make_profiled_folder(folding_method, factory)
+                    res = factory.run(problem.circuit, estimator_executor, None, profiled_folder, int(1))
 
-                mit_val = res.reduce()
+                    # Now, preform the error reduction to get the mitigated value
+
+                    mit_val = res.reduce()
+
+                except Exception as e:
+                    logger.warning("Ignoring ZNE for %s, %s: %s", factory.__class__.__name__, folding_method.__name__, e)
+                    continue
 
                 mitigated_values.append(mit_val)
         
