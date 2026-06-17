@@ -56,7 +56,7 @@ class ZNE_Mitiq(QEMTechniqueBase):
 
         zne_cfg = self.config.technique_config
 
-        scale_factors = zne_cfg.scale_factors if zne_cfg.scale_factors else [1.0, 1.5, 2.0, 2.5, 3.0]
+        scale_factors = zne_cfg.scale_factors if zne_cfg.scale_factors else [1.0, 3.0, 5.0]
         extrapolator_names = zne_cfg.extrapolator if zne_cfg.extrapolator else ["linear"]
         folding_method_names = zne_cfg.folding_method if zne_cfg.folding_method else ["global"]
 
