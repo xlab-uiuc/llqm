@@ -20,7 +20,6 @@ from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
 from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, AnyQEMProvider, TechniqueConfig, REMTechnique, REMConfig
-from qem_profiler.src.techniques.rem.ibm import TREX_IBM
 from qem_profiler.src.backends.base import BackendInfo, ExecutionResult
 from qem_profiler.src.workloads.base import GeneratedProblem
 
@@ -151,9 +150,10 @@ class REMTechniqueBase(ABC):
         else:
             match config.technique:
                 case REMTechnique.QISKIT:
+                    from qem_profiler.src.techniques.rem.ibm import TREX_IBM
                     return TREX_IBM(backend_info, config).run(problem)
                 case REMTechnique.MITIQ:
-                    raise ValueError("MITIQ REM technique is not implemented yet")
+                    raise ValueError("Mitiq REM technique is not implemented yet")
                 case REMTechnique.CUDAQ:
                     raise ValueError("CUDAQ REM technique is not implemented yet")
                 case _:

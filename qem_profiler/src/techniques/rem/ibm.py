@@ -15,7 +15,7 @@ import logging
 from qem_profiler.src.techniques.base import REMTechniqueBase
 from qem_profiler.src.workloads.base import GeneratedProblem
 from qem_profiler.src.backends.base import ExecutionResult
-from qem_profiler.src.backends.ibm import IBMBackendProvider
+from qem_profiler.src.utils.config import REMTechnique
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +35,8 @@ class TREX_IBM(REMTechniqueBase):
     ) -> ExecutionResult:
         
         # Required mitigation
-        assert(self.config.enabled == False)
-        assert(self.config.technique == None)
+        assert(self.config.enabled == True)
+        assert(self.config.technique == REMTechnique.QISKIT)
 
         from qem_profiler.src.backends.ibm import IBMBackendProvider
         from qiskit_ibm_runtime import EstimatorOptions
