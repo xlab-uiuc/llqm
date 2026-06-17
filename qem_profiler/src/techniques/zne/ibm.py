@@ -5,24 +5,23 @@ ZNE runs the circuit at multiple noise levels (obtained by *folding* gates)
 and extrapolates back to the zero-noise limit.
 
 Two provider backends:
-  - IBM:   Uses qiskit-ibm-runtime Estimator resilience_level + options
-  - Mitiq: Uses mitiq's zne module for local simulation
+  - IBM:   Uses qiskit-ibm-runtime Estimator zne_mitigation option (overrides resilience_level)
+  - Mitiq: Uses mitiq's zne module for open-source option
 """
 
 from __future__ import annotations
 
 import logging
 
-from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, ZNEConfig
-from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult
+from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, ZNEConfig, REMTechnique
+from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult, REMTechniqueBase
 from qem_profiler.src.workloads.base import GeneratedProblem
-from qem_profiler.src.backends.ibm import IBMBackendProvider
 
 logger = logging.getLogger(__name__)
 
 
 class ZNE_IBM(QEMTechniqueBase):
-    """ZNE via IBM Runtime Estimator (resilience_level=2).
+    """ZNE via IBM Runtime Estimator (zne_mitigation=True).
 
     This approach works on real IBM hardware and uses IBM's built-in
     noise amplification + extrapolation pipeline.
@@ -46,6 +45,11 @@ class ZNE_IBM(QEMTechniqueBase):
         from qiskit_ibm_runtime import EstimatorOptions
 
         zne_cfg = self.config.technique_config
+        rem_cfg = self.config.rem_config
+
+        # REM with IBM closed source ZNE will only be IBM's closed source TREX
+        if rem_cfg.enabled:
+            assert(rem_cfg.technique == REMTechnique.QISKIT)
 
         # Build options
         options = EstimatorOptions()
@@ -55,21 +59,35 @@ class ZNE_IBM(QEMTechniqueBase):
         scale_factors = zne_cfg.scale_factors
         extrapolator = zne_cfg.extrapolator
 
+
         # TODO: The exact options API changes between qiskit-ibm-runtime versions.
         #       As of ~0.23, resilience options are under options.resilience.
         #       Verify and update for your installed version.
         try:
-            options.resilience.zne_mitigation = True  # type: ignore[union-attr]
-            options.resilience.zne.noise_factors = scale_factors  # type: ignore[union-attr]
-            options.resilience.zne.extrapolator = tuple(extrapolator)  # type: ignore[union-attr]
-        except AttributeError:
-            logger.warning(
-                "Could not set detailed ZNE options; using resilience_level=2 defaults."
-            )
-            options.resilience_level = 2  # type: ignore[misc]
+            if scale_factors or extrapolator:
+                options.resilience.zne_mitigation = True                    # type: ignore[union-attr]
+                if scale_factors:
+                    options.resilience.zne.noise_factors = scale_factors        # type: ignore[union-attr]
+                if extrapolator:
+                    options.resilience.zne.extrapolator = tuple(extrapolator)   # type: ignore[union-attr]
+            else:
+                raise ValueError("Neither scale_factors nor extrapolator are provided for ZNE, switching to default options.")
+        except Exception as e:
+            logger.warning(f"Error occurred while configuring ZNE options: {e}")
+            if rem_cfg.enabled:
+                logger.info(
+                    "Since REM enabled, for ZNE options; using resilience_level=2 defaults."
+                )
+                options.resilience_level = 2  # type: ignore[misc]
+            else:
+                logger.info(
+                    "Since REM disabled, for ZNE options; using default options."
+                )
+                options.resilience.zne_mitigation = True                    # type: ignore[union-attr]
+
 
         problem.extra_params["estimator_options"] = options
-        result = IBMBackendProvider.execute_estimator(self.backend_info, problem)
+        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, problem)
 
         return MitigatedResult(
             technique_provider=self.config.provider,
@@ -85,5 +103,6 @@ class ZNE_IBM(QEMTechniqueBase):
                 "provider": "ibm",
                 "scale_factors": scale_factors,
                 "extrapolator": extrapolator,
+                "rem": rem_cfg.enabled
             },
         )
