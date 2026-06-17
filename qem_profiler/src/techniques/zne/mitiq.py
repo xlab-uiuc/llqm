@@ -145,7 +145,7 @@ class ZNE_Mitiq(QEMTechniqueBase):
             for factory in factories:
                 try:
                     if isinstance(factory, PolyFactory):
-                        mitigated_value = factory.extrapolate(scale_factors, exp_vals, 2)
+                        mitigated_value = factory.extrapolate(scale_factors, exp_vals, 2) # type: ignore
                     else:
                         mitigated_value = factory.extrapolate(scale_factors, exp_vals)
 

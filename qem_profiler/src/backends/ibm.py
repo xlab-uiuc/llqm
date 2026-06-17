@@ -70,6 +70,7 @@ class IBMBackendProvider(BackendProvider):
             raise ValueError(f"IBMBackendProvider does not handle type = {kind}")
         return builder()
     
+    # TODO May remove sampler not needed right now!
     @staticmethod
     def execute_sampler(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
         """Execute the given problem on the provided backend and return standardized results."""
