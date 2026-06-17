@@ -89,7 +89,7 @@ class IBMBackendProvider(BackendProvider):
         # backend's current calibration data.
         layout_metrics = None
         if backend_info.source_backend is not None:
-            layout_metrics = compute_layout_error_metrics(backend_info.backend, exec_circuit)
+            layout_metrics = compute_layout_error_metrics(backend_info.source_backend, exec_circuit)
             logger.info(
                 "Layout error metrics for %s: circuit-weighted avg error=%.4g, ESP=%.4g "
                 "(%d ops scored, %d skipped)",
@@ -147,7 +147,7 @@ class IBMBackendProvider(BackendProvider):
         # backend's current calibration data.
         layout_metrics = None
         if backend_info.source_backend is not None:
-            layout_metrics = compute_layout_error_metrics(backend_info.backend, exec_circuit)
+            layout_metrics = compute_layout_error_metrics(backend_info.source_backend, exec_circuit)
             logger.info(
                 "Layout error metrics for %s: circuit-weighted avg error=%.4g, ESP=%.4g "
                 "(%d ops scored, %d skipped)",

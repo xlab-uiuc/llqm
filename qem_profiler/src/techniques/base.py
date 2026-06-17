@@ -172,7 +172,15 @@ class NoMeasurementMitigation(REMTechniqueBase):
         assert(self.config.technique == None)
 
         from qem_profiler.src.backends.ibm import IBMBackendProvider
+        from qiskit_ibm_runtime import EstimatorOptions
 
+        options = EstimatorOptions()
+        options.default_shots = problem.config.shots  # type: ignore[misc]
+        # Set the resilience level to 0 (no error mitigation)
+        # Will be overridden by specific QEM techniques if needed like ZNE
+        options.resilience_level = 0                  # type: ignore[misc]
+
+        problem.extra_params["estimator_options"] = options
         result = IBMBackendProvider.execute_estimator(self.backend_info, problem)
         return result
 
