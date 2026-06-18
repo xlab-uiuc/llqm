@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import logging
+import copy
 from typing import Any
 
 from qem_profiler.src.backends.base import BackendProvider, BackendInfo, ExecutionResult
@@ -145,10 +146,11 @@ class IBMBackendProvider(BackendProvider):
         exec_circuit = pm.run(circuit)
         exec_observable = problem.observable.apply_layout(exec_circuit.layout)
 
-        problem.circuit = exec_circuit
-        problem.observable = exec_observable
+        transpiled_problem = copy.copy(problem)
+        transpiled_problem.circuit = exec_circuit
+        transpiled_problem.observable = exec_observable
 
-        return problem
+        return transpiled_problem
 
 
     @staticmethod
