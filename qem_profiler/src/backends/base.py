@@ -64,12 +64,18 @@ class BackendProvider(ABC):
         """Return a ready-to-use backend plus its metadata."""
         ...
     
+    #@staticmethod
+    #@abstractmethod
+    #def execute_sampler(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+    #    """Execute a given problem on the provided backend and return raw bitstrings result."""
+    #    ...
+
     @staticmethod
     @abstractmethod
-    def execute_sampler(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
-        """Execute a given problem on the provided backend and return raw bitstrings result."""
+    def transpiler(backend_info: BackendInfo, problem: GeneratedProblem) -> GeneratedProblem:
+        """Transpile the given problem on the provided backend and return the transpiled problem."""
         ...
-    
+
     @staticmethod
     @abstractmethod
     def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:

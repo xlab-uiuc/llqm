@@ -71,67 +71,68 @@ class IBMBackendProvider(BackendProvider):
         return builder()
     
     # TODO May remove sampler not needed right now!
+    # Leaving as a comment for now!
+    #@staticmethod
+    #def execute_sampler(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+    #    """Execute the given problem on the provided backend and return standardized results."""
+    #    
+    #    circuit = problem.circuit
+    #    
+    #    # TODO add a qubit-picking functionality depending on the strategy mentioned in backend config
+
+    #    pm = generate_preset_pass_manager(
+    #        backend=backend_info.backend,
+    #        optimization_level=backend_info.config.optimization_level,
+    #    )
+
+    #    exec_circuit = pm.run(circuit)
+
+    #    # Score how error-prone the chosen hardware layout is, using the
+    #    # backend's current calibration data.
+    #    layout_metrics = None
+    #    if backend_info.source_backend is not None:
+    #        layout_metrics = compute_layout_error_metrics(backend_info.source_backend, exec_circuit)
+    #        logger.info(
+    #            "Layout error metrics for %s: circuit-weighted avg error=%.4g, ESP=%.4g "
+    #            "(%d ops scored, %d skipped)",
+    #            backend_info.name,
+    #            layout_metrics.circuit_weighted_avg_error,
+    #            layout_metrics.expected_success_probability,
+    #            layout_metrics.num_operations,
+    #            layout_metrics.num_skipped,
+    #        )
+
+    #    options = problem.extra_params.get("sampler_options")
+    #    if options:
+    #        sampler = Sampler(mode=backend_info.backend, options=options)
+    #    else:
+    #        sampler = Sampler(backend_info.backend)
+
+    #    job = sampler.run([exec_circuit], shots=problem.config.shots)
+
+    #    counts = job.result()[0].data.meas.get_counts()
+
+    #    result_string = problem.ideal_bitstring
+    #    if counts.get(result_string) is None:
+    #        expectation_value = 0.
+    #    else:
+    #        expectation_value = counts.get(result_string) / problem.config.shots
+    #    
+    #    return ExecutionResult(
+    #        raw_result = job.result()[0],
+    #        result_type = ResultType.BITSTRINGS,
+    #        expectation_value = expectation_value,
+    #        metadata={
+    #            "primitive_type": "sampler",
+    #            "num_qubits": exec_circuit.num_qubits,
+    #            "layout_metrics": layout_metrics,
+    #        }
+    #    )
+
     @staticmethod
-    def execute_sampler(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
-        """Execute the given problem on the provided backend and return standardized results."""
-        
-        circuit = problem.circuit
-        
-        # TODO add a qubit-picking functionality depending on the strategy mentioned in backend config
+    def transpiler(backend_info: BackendInfo, problem: GeneratedProblem) -> GeneratedProblem:
+        """Transpile the given problem on the provided backend and return the transpiled problem."""
 
-        pm = generate_preset_pass_manager(
-            backend=backend_info.backend,
-            optimization_level=backend_info.config.optimization_level,
-        )
-
-        exec_circuit = pm.run(circuit)
-
-        # Score how error-prone the chosen hardware layout is, using the
-        # backend's current calibration data.
-        layout_metrics = None
-        if backend_info.source_backend is not None:
-            layout_metrics = compute_layout_error_metrics(backend_info.source_backend, exec_circuit)
-            logger.info(
-                "Layout error metrics for %s: circuit-weighted avg error=%.4g, ESP=%.4g "
-                "(%d ops scored, %d skipped)",
-                backend_info.name,
-                layout_metrics.circuit_weighted_avg_error,
-                layout_metrics.expected_success_probability,
-                layout_metrics.num_operations,
-                layout_metrics.num_skipped,
-            )
-
-        options = problem.extra_params.get("sampler_options")
-        if options:
-            sampler = Sampler(mode=backend_info.backend, options=options)
-        else:
-            sampler = Sampler(backend_info.backend)
-
-        job = sampler.run([exec_circuit], shots=problem.config.shots)
-
-        counts = job.result()[0].data.meas.get_counts()
-
-        result_string = problem.ideal_bitstring
-        if counts.get(result_string) is None:
-            expectation_value = 0.
-        else:
-            expectation_value = counts.get(result_string) / problem.config.shots
-        
-        return ExecutionResult(
-            raw_result = job.result()[0],
-            result_type = ResultType.BITSTRINGS,
-            expectation_value = expectation_value,
-            metadata={
-                "primitive_type": "sampler",
-                "num_qubits": exec_circuit.num_qubits,
-                "layout_metrics": layout_metrics,
-            }
-        )
-
-    @staticmethod
-    def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
-        """Execute the given problem on the provided backend and return measured observable results."""
-        
         circuit = problem.circuit
 
         # TODO add a qubit-picking functionality depending on the strategy mentioned in backend config
@@ -144,11 +145,21 @@ class IBMBackendProvider(BackendProvider):
         exec_circuit = pm.run(circuit)
         exec_observable = problem.observable.apply_layout(exec_circuit.layout)
 
+        problem.circuit = exec_circuit
+        problem.observable = exec_observable
+
+        return problem
+
+
+    @staticmethod
+    def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+        """Execute the given problem on the provided backend and return measured observable results."""
+        
         # Score how error-prone the chosen hardware layout is, using the
         # backend's current calibration data.
         layout_metrics = None
         if backend_info.source_backend is not None:
-            layout_metrics = compute_layout_error_metrics(backend_info.source_backend, exec_circuit)
+            layout_metrics = compute_layout_error_metrics(backend_info.source_backend, problem.circuit)
             logger.info(
                 "Layout error metrics for %s: circuit-weighted avg error=%.4g, ESP=%.4g "
                 "(%d ops scored, %d skipped)",
@@ -165,7 +176,7 @@ class IBMBackendProvider(BackendProvider):
         else:
             estimator = Estimator(mode=backend_info.backend)
 
-        job = estimator.run([(exec_circuit, exec_observable)])
+        job = estimator.run([(problem.circuit, problem.observable)])
 
         measurement_value = job.result()[0].data.evs
         
@@ -185,7 +196,7 @@ class IBMBackendProvider(BackendProvider):
             expectation_value = expectation_value,
             metadata={
                 "primitive_type": "estimator",
-                "num_qubits": exec_circuit.num_qubits,
+                "num_qubits": problem.circuit.num_qubits,
                 "layout_metrics": layout_metrics,
             }
         )
