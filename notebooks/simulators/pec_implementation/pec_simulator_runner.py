@@ -28,6 +28,7 @@ from mitiq.pec.representations.depolarizing import (
     represent_operation_with_local_depolarizing_noise,
 )
 
+from qiskit_ibm_runtime import QiskitRuntimeService
 
 class SimulatorPECRunner:
     """
@@ -44,6 +45,7 @@ class SimulatorPECRunner:
     def __init__(
         self,
         fake_backend_name: str = "fake_kyoto",
+        token: Optional[str] = None,
         optimization_level: int = 1,
         verbose: bool = True,
     ):
@@ -60,29 +62,20 @@ class SimulatorPECRunner:
         self.optimization_level = optimization_level
         self.verbose = verbose
         
-        # Get the fake backend
-        provider = FakeProviderForBackendV2()
-        available_backends = {be.name: be for be in provider.backends()}
-        
-        if fake_backend_name not in available_backends:
-            if self.verbose:
-                print(f"Available fake backends: {list(available_backends.keys())}")
-            raise ValueError(f"Fake backend '{fake_backend_name}' not found")
-        
-        self.fake_backend = available_backends[fake_backend_name]
-        
-        # Extract noise model
-        self.noise_model = NoiseModel.from_backend(self.fake_backend)
-        
-        # Create noisy simulator
+        service = QiskitRuntimeService(
+            token=token,
+        )
+
+        self.source_backend = service.backend(self.backend_name)
+        self.noise_model = NoiseModel.from_backend(self.source_backend)
         self.backend = AerSimulator(noise_model=self.noise_model)
         
         # Get backend properties for error rates
-        self.properties = self.fake_backend.properties()
+        self.properties = self.source_backend.properties()
         
         if self.verbose:
             print(f"Initialized PEC runner with {fake_backend_name}")
-            print(f"Backend has {self.fake_backend.num_qubits} qubits")
+            print(f"Backend has {self.backend.num_qubits} qubits")
             print(f"Using local AerSimulator with noise model")
     
     def build_representations(
