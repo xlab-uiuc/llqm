@@ -17,6 +17,7 @@ from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 from mitiq.zne.inference import BatchedFactory
 
+from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.workloads.base import GeneratedProblem
 from qem_profiler.src.techniques.base import QEMTechniqueBase, REMTechniqueBase, MitigatedResult
 from qem_profiler.src.utils.config import QEMProvider, QEMTechnique, ZNEConfig
@@ -114,7 +115,8 @@ class ZNE_Mitiq(QEMTechniqueBase):
                 extra_params=problem.extra_params,
             )
 
-            result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, updated_problem)
+            transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, updated_problem)
+            result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
             results.append(result)
             return result.expectation_value
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 
+from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult, REMTechniqueBase
 from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, PECConfig, REMTechnique
 from qem_profiler.src.workloads.base import GeneratedProblem
@@ -70,7 +71,8 @@ class PEC_IBM(QEMTechniqueBase):
             options.resilience.pec.noise_gain = noise_gain          # type: ignore[union-attr] 
 
         problem.extra_params["estimator_options"] = options
-        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, problem)
+        transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, problem)
+        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
 
         return MitigatedResult(
             technique_provider=self.config.provider,
@@ -79,12 +81,12 @@ class PEC_IBM(QEMTechniqueBase):
             mitigated_value=result.raw_result.data.evs,
             raw_value=None,   # IBM doesn't easily expose unmitigated in same call
             std_error=result.raw_result.data.stds,
-            num_circuits_executed=int(max_overhead*problem.config.shots),
-            total_shots=int(max_overhead*problem.config.shots),
+            num_circuits_executed=int(max_overhead*transpiled_problem.config.shots),
+            total_shots=int(max_overhead*transpiled_problem.config.shots),
             metadata={
                 "technique": "pec",
                 "provider": "ibm",
-                "num_samples": int(max_overhead*problem.config.shots),
+                "num_samples": int(max_overhead*transpiled_problem.config.shots),
                 "max_overhead": max_overhead,
                 "rem": rem_cfg.enabled
             },

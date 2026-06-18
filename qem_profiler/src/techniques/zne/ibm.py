@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 
+from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, ZNEConfig, REMTechnique
 from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult, REMTechniqueBase
 from qem_profiler.src.workloads.base import GeneratedProblem
@@ -87,7 +88,8 @@ class ZNE_IBM(QEMTechniqueBase):
 
 
         problem.extra_params["estimator_options"] = options
-        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, problem)
+        transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, problem)
+        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
 
         return MitigatedResult(
             technique_provider=self.config.provider,
@@ -96,8 +98,8 @@ class ZNE_IBM(QEMTechniqueBase):
             mitigated_value=result.raw_result.data.evs,
             raw_value=None,  # IBM doesn't easily expose unmitigated in same call
             std_error=result.raw_result.data.stds,
-            num_circuits_executed=len(problem.observable) * len(scale_factors),
-            total_shots=problem.config.shots * len(problem.observable) * len(scale_factors),
+            num_circuits_executed=len(transpiled_problem.observable) * len(scale_factors),
+            total_shots=transpiled_problem.config.shots * len(transpiled_problem.observable) * len(scale_factors),
             metadata={
                 "technique": "zne",
                 "provider": "ibm",
