@@ -13,15 +13,22 @@ Two provider backends:
 from __future__ import annotations
 
 import logging
-from typing import Any
+import time
+from typing import List
+import numpy as np
 
 from qiskit.circuit import QuantumCircuit
-from qiskit.quantum_info import SparsePauliOp
 
 from qem_profiler.src.workloads.base import GeneratedProblem
-from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult
+from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult, REMTechniqueBase
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.utils.config import QEMProvider, QEMTechnique, PECConfig
+
+from mitiq import pec
+from mitiq.pec.representations.depolarizing import (
+    QPROGRAM,
+    represent_operation_with_local_depolarizing_noise,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +38,8 @@ class PEC_Mitiq(QEMTechniqueBase):
 
     Requires a noise model to learn the quasi-probability representations.
     """
+
+    _SKIP_OPS = {"barrier", "measure", "reset", "delay", "snapshot"}
 
     def run(
         self,
@@ -43,99 +52,171 @@ class PEC_Mitiq(QEMTechniqueBase):
         assert(self.config.provider in self.backend_info.supported_qem_techniques[self.config.technique])
         assert isinstance(self.config.technique_config, PECConfig)
 
-        from mitiq import pec
-        from mitiq.pec.types import OperationRepresentation
-        import numpy as np
-
         pec_cfg = self.config.technique_config
 
-        num_samples = pec_cfg.num_samples
-        noise_model_source = pec_cfg.noise_model_source
+        num_samples = pec_cfg.max_num_samples
 
-        backend = self.backend_info.backend
-        noise_model = self.backend_info.noise_model
-
-        if noise_model is None:
-            raise RuntimeError(
-                "PEC requires a noise model but none is available on this backend. "
-                "Use BackendKind.FAKE_IBM or AER_FROM_NOISE, or supply a noise model."
-            )
+        # -- Get transpiled circuit --
+        transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, problem)
 
         # -- Learn quasi-probability representations --
-        representations = self._learn_representations(problem.circuit, noise_model)
+        representations = self._build_representations(transpiled_problem.circuit)
 
-        # -- Build executor --
-        mitigated_values = []
-        raw_values = []
+        results = []
 
-        for obs in observables:
-            def obs_executor(qc, _obs=obs):
-                from qiskit import transpile
-                tc = transpile(qc, backend=backend, optimization_level=1)
-                tc.measure_all()
-                job = backend.run(tc, shots=shots)
-                counts = job.result().get_counts()
-                return self._expectation_from_counts(counts, _obs)
+        total_time_qpus = []
+        time_milestones = []
 
-            raw_val = obs_executor(circuit)
-            raw_values.append(raw_val)
-
-            mit_val = pec.execute_with_pec(
-                circuit,
-                executor=obs_executor,
-                representations=representations,
-                num_samples=num_samples,
-                random_state=np.random.RandomState(self.params.get("seed", 42)),
+        def estimator_executor(qc: QPROGRAM) -> float:
+            assert isinstance(qc, QuantumCircuit), "Current executor only supports QuantumCircuit"
+            if len(results) == 1:
+                time_milestones.append(time.perf_counter() - time_milestones[0])
+                
+            updated_problem = GeneratedProblem(
+                config=transpiled_problem.config,
+                circuit=qc,
+                observable=transpiled_problem.observable,
+                ideal_bitstring=transpiled_problem.ideal_bitstring,
+                ideal_measurement_value=transpiled_problem.ideal_measurement_value,
+                extra_params=transpiled_problem.extra_params,
             )
-            mitigated_values.append(mit_val)
+
+            start_time_local = time.perf_counter()
+            result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
+            results.append(result)
+            end_time_local = time.perf_counter()
+            
+            total_time_qpus.append(end_time_local - start_time_local)
+            logger.info(f"Sample {len(results)} took {end_time_local - start_time_local} seconds")
+            
+            if len(results) == num_samples+1:
+                time_milestones.append(time.perf_counter() - time_milestones[0])
+            return float(result.expectation_value)
+
+        unmitigated_value = estimator_executor(transpiled_problem.circuit)
+        logger.info(f"Unmitigated value: {unmitigated_value}")
+        logger.info(f"Running PEC with {num_samples} samples")
+
+        time_milestones.append(time.perf_counter())
+        time_milestones.append(0)
+
+        pec_data = pec.execute_with_pec(
+            circuit=transpiled_problem.circuit,
+            executor=estimator_executor,
+            representations=representations,
+            num_samples=num_samples,
+            random_state=42,
+            full_output=True
+        )
+
+        assert isinstance(pec_data, tuple), "Expected a tuple of (mitigated_value, pec_data)"
+        mitigated_value, _ = pec_data
+        std_error = pec_data[1]["pec_error"]
 
         return MitigatedResult(
-            mitigated_values=mitigated_values,
-            raw_values=raw_values,
-            num_circuits_executed=num_samples * len(observables),
-            total_shots=shots * num_samples * len(observables),
+            technique_provider=self.config.provider,
+            config=self.config,
+            results=results,
+            mitigated_value=mitigated_value,
+            raw_value=unmitigated_value,
+            std_error=std_error,
+            num_circuits_executed=len(results),
+            total_shots=len(results) * transpiled_problem.config.shots,
             metadata={
                 "technique": "pec",
                 "provider": "mitiq",
                 "num_samples": num_samples,
-                "noise_model_source": noise_model_source,
+                "qpu_times": total_time_qpus,
+                "time_milestones": time_milestones
             },
         )
 
-    def _learn_representations(
-        self, circuit: QuantumCircuit, noise_model
-    ) -> list:
-        """Learn OperationRepresentations for gates in the circuit.
-
-        TODO: This is a simplified placeholder. A production implementation should:
-          1. Decompose the circuit into a gate set matching the noise model
-          2. For each gate type + qubit(s), learn the quasi-probability
-             representation using mitiq.pec.representations or
-             mitiq.cdr (Clifford data regression) as a learning backend
-          3. Cache representations for reuse across runs
+    def _build_representations(
+        self,
+        transpiled_circuit: QuantumCircuit,
+        fallback_1q_error: float = 1e-4,
+        fallback_2q_error: float = 1e-2,
+    ) -> List:
+        """
+        Build PEC representations from IBM calibration data.
+    
+        For each unique (gate, qubits) pair in the transpiled circuit, we:
+        1. Look up the gate error from backend.properties()
+        2. Approximate the noise as a local depolarizing channel
+        3. Build a quasi-probability representation using Mitiq
+    
+        Args:
+            transpiled_circuit: Circuit transpiled to backend's native gates
+            fallback_1q_error: Default error for 1-qubit gates without calibration
+            fallback_2q_error: Default error for 2-qubit gates without calibration
+            
+        Returns:
+            List of OperationRepresentation objects for PEC
 
         For now we use mitiq's built-in depolarizing representations as a
         stand-in, which assumes a simple depolarizing noise channel.
         """
-        from mitiq.pec.representations.depolarizing import (
-            represent_operations_in_circuit_with_local_depolarizing_noise,
-        )
+        cache = {}
+        representations = []
 
-        # Estimate an effective noise level from the noise model
-        # TODO: Extract per-gate error rates from the NoiseModel for more
-        #       accurate representations.  Currently using a blanket estimate.
-        noise_level = self.params.get("noise_level", 0.01)
+        # Map circuit qubits to integer indices
+        qubit_to_index = {q: i for i, q in enumerate(transpiled_circuit.qubits)}
+        num_qubits = transpiled_circuit.num_qubits
 
-        representations = represent_operations_in_circuit_with_local_depolarizing_noise(
-            ideal_circuit=circuit,
-            noise_level=noise_level,
-        )
+        logger.info(f"\nBuilding PEC representations for {num_qubits}-qubit circuit...")
 
-        logger.info("Learned %d PEC representations.", len(representations))
+        for instr in transpiled_circuit.data:
+            op = instr.operation
+            name = op.name
+
+            # Skip non-unitary operations
+            if name in self._SKIP_OPS:
+                continue
+            
+            # Get physical qubit indices
+            phys_qubits = tuple(qubit_to_index[q] for q in instr.qubits)
+
+            # Create cache key (gate name, qubits, parameters)
+            params_key = tuple(np.round(op.params, 10)) if op.params else ()
+            key = (name, phys_qubits, params_key)
+
+            # Skip if already processed
+            if key in cache:
+                continue
+            
+            properties = self.backend_info.source_backend.properties()
+
+            # Look up gate error from calibration data
+            try:
+                error_rate = properties.gate_error(name, list(phys_qubits))
+            except Exception:
+                error_rate = None
+
+            # Use fallback if no calibration data available
+            if error_rate is None or not (0.0 <= error_rate < 1.0):
+                error_rate = (
+                    fallback_2q_error if len(phys_qubits) >= 2 
+                    else fallback_1q_error
+                )
+                logger.warning(f"  [warn] No calibration for {name}{phys_qubits}, "
+                      f"using fallback ε={error_rate}")
+
+            # Build a single-operation circuit on the full register
+            # This ensures qubit indices match the transpiled circuit
+            single_op_circ = QuantumCircuit(num_qubits)
+            single_op_circ.append(op, instr.qubits)
+
+            # Create quasi-probability representation
+            rep = represent_operation_with_local_depolarizing_noise(
+                ideal_operation=single_op_circ,
+                noise_level=error_rate,
+            )
+
+            cache[key] = rep
+            representations.append(rep)
+
+            logger.info(f"  ✓ {name}{phys_qubits}  ε={error_rate}")
+
+        logger.info(f"\nTotal unique representations: {len(representations)}")
+
         return representations
-
-    @staticmethod
-    def _expectation_from_counts(counts, observable):
-        """Reuse the same logic as ZNE_Mitiq."""
-        from qem_profiler.techniques.zne import ZNE_Mitiq
-        return ZNE_Mitiq._expectation_from_counts(counts, observable)

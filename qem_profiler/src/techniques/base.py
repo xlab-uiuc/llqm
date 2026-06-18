@@ -40,7 +40,7 @@ class MitigatedResult:
     results: list[ExecutionResult] = field(default_factory=list)
 
     # Mitigated expectation value (single observable in a problem)
-    mitigated_value: float = -1
+    mitigated_value: float = -1.0
     # Raw (unmitigated) value for comparison
     raw_value: float | None = None
     # Standard error / uncertainty of the mitigated value
