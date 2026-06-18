@@ -199,16 +199,43 @@ For gates without calibration data, we use fallback values:
 
 Adjust these based on your backend's typical performance.
 
-### 4. Session Management
+### 4. Session Management and Cost Optimization
 
-We use IBM Runtime Sessions for efficient execution:
+**IMPORTANT**: We use a **single** IBM Runtime Session for all PEC samples to minimize costs:
+
 ```python
+# Open ONE session for all PEC executions
 with Session(service=service, backend=backend) as session:
     estimator = Estimator(mode=session)
-    # Multiple circuit executions within the session
+    
+    def executor(qc):
+        # All PEC samples reuse the same session
+        job = estimator.run([(qc, observable)])
+        return float(job.result()[0].data.evs)
+    
+    # Unmitigated baseline
+    unmitigated = executor(circuit)
+    
+    # All PEC samples (could be 50-100+ executions)
+    mitigated = pec.execute_with_pec(circuit, executor, ...)
+    
+# Session closes here automatically
 ```
 
-This reduces queue time for the multiple PEC samples.
+**Cost Impact**:
+- ✅ **Single Session**: All PEC samples (e.g., 50 circuits) run in one session → billed as one continuous usage period
+- ❌ **Multiple Sessions**: Creating a new session per sample → 50 separate sessions → much higher cost due to session overhead
+
+**Session Billing**: IBM charges based on:
+1. **Session time**: Duration the session is open
+2. **Execution time**: Actual QPU usage within the session
+
+By using one session for all PEC samples, you:
+- Eliminate repeated session initialization overhead
+- Reduce queue wait times (stay in the same queue position)
+- Minimize total billable time
+
+**Session Closure**: The session automatically closes when exiting the `with` block (line after `pec.execute_with_pec()`). This is Python's context manager pattern - no manual cleanup needed.
 
 ## Related Resources
 

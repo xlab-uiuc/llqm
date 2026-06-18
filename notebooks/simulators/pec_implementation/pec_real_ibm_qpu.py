@@ -221,38 +221,49 @@ class IBMPECRunner:
         # Build PEC representations from calibration data
         representations = self.build_representations(transpiled_circuit)
         
-        # Create executor function for Mitiq
-        def executor(qc: QuantumCircuit) -> float:
-            """Execute a circuit and return expectation value."""
-            # Use a session for efficient execution
-            with Session(service=self.service, backend=self.backend) as session:
-                estimator = Estimator(mode=session)
-                estimator.options.default_shots = shots
+        # IMPORTANT: Create a single session for ALL PEC samples to minimize costs
+        # Sessions are billed based on usage time, so keeping one session open
+        # for all samples is more efficient than creating a new session per sample
+        if self.verbose:
+            print("\nOpening IBM Runtime Session for all PEC executions...")
+        
+        with Session(service=self.service, backend=self.backend) as session:
+            estimator = Estimator(mode=session)
+            estimator.options.default_shots = shots
+            
+            # Create executor function that uses the shared session
+            def executor(qc: QuantumCircuit) -> float:
+                """Execute a circuit and return expectation value.
                 
+                This executor reuses the session created in the outer scope,
+                ensuring all PEC samples run within a single session for
+                cost efficiency.
+                """
                 job = estimator.run([(qc, transpiled_observable)])
                 result = job.result()[0]
-                
                 return float(result.data.evs)
+            
+            # Get unmitigated baseline
+            if self.verbose:
+                print("Running unmitigated baseline...")
+            unmitigated_value = executor(transpiled_circuit)
+            
+            if self.verbose:
+                print(f"Unmitigated value: {unmitigated_value:.6f}")
+            
+            # Run PEC mitigation (all samples within the same session)
+            if self.verbose:
+                print(f"\nRunning PEC with {num_samples} samples...")
+            
+            mitigated_value = pec.execute_with_pec(
+                circuit=transpiled_circuit,
+                executor=executor,
+                representations=representations,
+                num_samples=num_samples,
+                random_state=random_state,
+            )
         
-        # Get unmitigated baseline
-        if self.verbose:
-            print("\nRunning unmitigated baseline...")
-        unmitigated_value = executor(transpiled_circuit)
-        
-        if self.verbose:
-            print(f"Unmitigated value: {unmitigated_value:.6f}")
-        
-        # Run PEC mitigation
-        if self.verbose:
-            print(f"\nRunning PEC with {num_samples} samples...")
-        
-        mitigated_value = pec.execute_with_pec(
-            circuit=transpiled_circuit,
-            executor=executor,
-            representations=representations,
-            num_samples=num_samples,
-            random_state=random_state,
-        )
+        # Session automatically closes here when exiting the 'with' block
         
         if self.verbose:
             print(f"Mitigated value: {mitigated_value:.6f}")
