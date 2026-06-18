@@ -220,6 +220,7 @@ class IBMBackendProvider(BackendProvider):
         return BackendInfo(
             backend=backend,
             source_backend=backend,
+            service=service,
             kind=BackendType.IBM.REAL_IBM,
             config=self.config,
             name=name,
@@ -252,6 +253,7 @@ class IBMBackendProvider(BackendProvider):
         return BackendInfo(
             backend=backend,
             source_backend=None,
+            service=None,
             kind=BackendType.IBM.FAKE_IBM,
             config=self.config,
             name=name,
@@ -283,6 +285,7 @@ class IBMBackendProvider(BackendProvider):
             )
 
         # Get the real backend's properties to build the noise model
+        service = None
         token = self.config.apikey or os.environ.get("IBM_APIKEY")
         if not token:
             # Try using a FakeBackend as the noise source instead
@@ -315,6 +318,7 @@ class IBMBackendProvider(BackendProvider):
         return BackendInfo(
             backend=backend,
             source_backend=source_backend,
+            service=service,
             kind=BackendType.IBM.AER_FROM_NOISE,
             config=self.config,
             name=f"aer_noise_{name}",
@@ -341,6 +345,7 @@ class IBMBackendProvider(BackendProvider):
         return BackendInfo(
             backend=backend,
             source_backend=None,
+            service=None,
             kind=BackendType.IBM.IDEAL,
             config=self.config,
             name=f"aer_ideal",

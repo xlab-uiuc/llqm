@@ -13,6 +13,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, TYPE_CHECKING
 
+from qiskit_ibm_runtime import QiskitRuntimeService
+
 if TYPE_CHECKING:
     from qiskit.providers import BackendV2
     from qiskit_aer.noise import NoiseModel
@@ -29,8 +31,9 @@ from qem_profiler.src.workloads.base import GeneratedProblem
 @dataclass
 class BackendInfo:
     """Metadata bundle returned alongside the backend object."""
-    backend: Any                       # BackendV2 or BackendV1
-    source_backend: Any                # BackendV2 or BackendV1
+    backend: Any                            # BackendV2 or BackendV1
+    source_backend: Any                     # BackendV2 or BackendV1
+    service: QiskitRuntimeService | None    # QiskitRuntimeService used to access the session for backend
     kind: AnyBackendType
     config: BackendConfig
     name: str
