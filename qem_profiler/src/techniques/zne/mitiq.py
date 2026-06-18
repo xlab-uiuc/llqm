@@ -144,10 +144,15 @@ class ZNE_Mitiq(QEMTechniqueBase):
         for fold_name, exp_vals in qpu_results.items():
             for factory in factories:
                 try:
+
+                    pre_function(factory, fold_name, exp_vals) if pre_function else None
+
                     if isinstance(factory, PolyFactory):
                         mitigated_value = factory.extrapolate(scale_factors, exp_vals, 2) # type: ignore
                     else:
                         mitigated_value = factory.extrapolate(scale_factors, exp_vals)
+
+                    post_function(factory, fold_name, exp_vals) if post_function else None
 
                 except Exception as e:
                     logger.error("Error occurred while extrapolating for %s with %s: %s", fold_name, factory.__class__.__name__, e)
