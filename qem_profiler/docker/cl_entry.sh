@@ -2,7 +2,7 @@
 
 # First, load the virtual environment
 
-source ./venv/bin/activate
+source /local/llqm/qem_profiler/venv/bin/activate
 
 # Load the AMD profile components
 
