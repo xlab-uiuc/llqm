@@ -28,7 +28,6 @@ packages = [
     "qem_profiler.src.utils",
     "qem_profiler.src.workloads",
     "qem_profiler.src.workloads.benchmarks",
-    "qem_profiler.src.workloads.generators",
 ]
 
 [tool.setuptools.package-dir]
