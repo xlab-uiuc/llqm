@@ -12,7 +12,7 @@ Two provider backends:
 
 import logging
 import time
-from typing import List, Any, Callable
+from typing import List, Any, Callable, Sequence
 import numpy as np
 
 from qiskit.circuit import QuantumCircuit
@@ -22,13 +22,55 @@ from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult, 
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.utils.config import QEMProvider, QEMTechnique, PECConfig
 
-from mitiq import pec
+from mitiq import Observable, pec
+from mitiq.executor import Executor
 from mitiq.pec.representations.depolarizing import (
     QPROGRAM,
     represent_operation_with_local_depolarizing_noise,
 )
 
 logger = logging.getLogger(__name__)
+
+
+class DummyExecutor(Executor):
+
+    def __init__(
+        self,
+        executor: Callable[[QPROGRAM | Sequence[QPROGRAM]], Any],
+        max_batch_size: int = 75,
+        profile_executor: Callable[[int], None] | None = None,
+        num_samples: int = 0,
+    ) -> None:
+        
+        # Just pass the arguments to the parent
+
+        super().__init__(executor, max_batch_size)
+
+        self.profile_executor = profile_executor
+        self.num_samples = num_samples
+
+    def evaluate(
+        self,
+        circuits: QPROGRAM | list[QPROGRAM],
+        observable: Observable | None = None,
+        force_run_all: bool = True,
+        **kwargs: Any,
+    ) -> list[float]:
+        # Run the real executor for each circuit
+
+        print(f"Executing batch of {len(circuits)} circuits with DummyExecutor...")
+
+        res = super().evaluate(circuits, observable, force_run_all, **kwargs)
+
+        # Start the profiler
+
+        if self.profile_executor:
+
+            print("Starting profiler...")
+            self.profile_executor(self.num_samples)
+
+        return res
+
 
 class PEC_Mitiq(QEMTechniqueBase):
     """PEC via Mitiq (works with local backends / simulators).
@@ -97,10 +139,6 @@ class PEC_Mitiq(QEMTechniqueBase):
             if len(results) == num_samples+1:
                 time_milestones.append(time.perf_counter() - time_milestones[0])
 
-            # Now that backend execution is done, start the profiler
-
-            pre_function(num_samples) if pre_function else None
-
             return result.expectation_value
 
         unmitigated_value = estimator_executor(transpiled_problem.circuit)
@@ -110,9 +148,15 @@ class PEC_Mitiq(QEMTechniqueBase):
         time_milestones.append(time.perf_counter())
         time_milestones.append(0)
 
+        exec = DummyExecutor(
+            executor=estimator_executor,
+            profile_executor=pre_function if pre_function else None,
+            num_samples=num_samples,
+        )
+
         pec_data = pec.execute_with_pec(
             circuit=transpiled_problem.circuit,
-            executor=estimator_executor,
+            executor=exec,
             representations=representations,
             num_samples=num_samples,
             random_state=42,
