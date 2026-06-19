@@ -10,8 +10,6 @@ Two provider backends:
   - Mitiq: Uses mitiq's pec module for local simulation
 """
 
-from __future__ import annotations
-
 import logging
 import time
 from typing import List, Any, Callable
@@ -103,7 +101,7 @@ class PEC_Mitiq(QEMTechniqueBase):
 
             pre_function(num_samples) if pre_function else None
 
-            return float(result.expectation_value)
+            return result.expectation_value
 
         unmitigated_value = estimator_executor(transpiled_problem.circuit)
         logger.info(f"Unmitigated value: {unmitigated_value}")
