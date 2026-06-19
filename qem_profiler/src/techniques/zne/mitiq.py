@@ -10,6 +10,7 @@ Two provider backends:
 """
 
 import logging
+import time
 from typing import Any, Callable
 
 from qiskit import circuit
@@ -128,18 +129,25 @@ class ZNE_Mitiq(QEMTechniqueBase):
 
         # List of different mitigated values
         mitigated_values = []
+        mitigated_times = {}
 
         # Efficient way of doing ZNE, with minimum number of quantum executions
         qpu_results = {}
+        qpu_times = {}
         for folding_method in folding_methods:
             # Generate the 3 scaled circuits for the current folding method
             folded_circuits = [folding_method(problem.circuit, s) for s in scale_factors]
 
+            start_t = time.perf_counter()
+
             # Execute the circuits on IBM hardware.
             expectation_values = [estimator_executor(circuit) for circuit in folded_circuits]
 
+            stop_t = time.perf_counter()
+
             # Store the results so they can be reused
             qpu_results[folding_method.__name__] = expectation_values
+            qpu_times[folding_method.__name__] = stop_t - start_t
         
 
         # After circuit executions, perform extrapolation
@@ -149,12 +157,17 @@ class ZNE_Mitiq(QEMTechniqueBase):
 
                     pre_function(factory, fold_name, exp_vals) if pre_function else None
 
+                    start_t = time.perf_counter()
+
                     if isinstance(factory, PolyFactory):
                         mitigated_value = factory.extrapolate(scale_factors, exp_vals, 2) # type: ignore
                     else:
                         mitigated_value = factory.extrapolate(scale_factors, exp_vals)
 
+                    stop_t = time.perf_counter()
+
                     post_function(factory, fold_name, exp_vals) if post_function else None
+                    mitigated_times[f"{factory.__class__.__name__}_{fold_name}"] = (stop_t - start_t)
 
                 except Exception as e:
                     logger.error("Error occurred while extrapolating for %s with %s: %s", fold_name, factory.__class__.__name__, e)
@@ -234,5 +247,7 @@ class ZNE_Mitiq(QEMTechniqueBase):
                 "scale_factors": scale_factors,
                 "extrapolator": extrapolator_names,
                 "folding_method": folding_method_names,
+                "mitigated_times": mitigated_times,
+                "qpu_times": qpu_times,
             },
         )
