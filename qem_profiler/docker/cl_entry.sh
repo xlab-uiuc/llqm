@@ -43,4 +43,4 @@ sudo cp /tmp/startup.log /local/llqm/qem_profiler/results_$timestamp/startup.log
 
 # Finally, upload results to google drive using rclone
 
-rclone --config /local/rclone.conf copy /local/llqm/qem_profiler/results_$timestamp "gdrive:/CloudlabData/" --drive-root-folder-id 1ppUZKk9mVAe9xajezhQRMEnlQbfppxsD
+sudo rclone --config /local/rclone.conf copy /local/llqm/qem_profiler/results_$timestamp "gdrive:/CloudlabData/" --drive-root-folder-id 1ppUZKk9mVAe9xajezhQRMEnlQbfppxsD
