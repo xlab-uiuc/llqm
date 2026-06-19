@@ -208,7 +208,7 @@ if __name__ == "__main__":
     # Backend Setup
     ###
 
-    backend_type = BackendType.IBM.REAL_IBM
+    backend_type = BackendType.IBM.AER_FROM_NOISE
 
     if args.simulate:
         
