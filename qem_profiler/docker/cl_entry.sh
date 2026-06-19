@@ -39,7 +39,7 @@ sudo mv /local/llqm/qem_profiler/pdata /local/llqm/qem_profiler/results_$timesta
 
 # Copy output to results directory
 
-cp /tmp/startup.log /local/llqm/qem_profiler/results_$timestamp/startup.log
+sudo cp /tmp/startup.log /local/llqm/qem_profiler/results_$timestamp/startup.log
 
 # Finally, upload results to google drive using rclone
 
