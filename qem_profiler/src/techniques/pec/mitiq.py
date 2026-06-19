@@ -98,20 +98,18 @@ class PEC_Mitiq(QEMTechniqueBase):
         time_milestones.append(time.perf_counter())
         time_milestones.append(0)
 
-        #TODO fix error related to pec data collection
-        mitigated_value = pec.execute_with_pec(
+        pec_data = pec.execute_with_pec(
             circuit=transpiled_problem.circuit,
             executor=estimator_executor,
             representations=representations,
             num_samples=num_samples,
             random_state=42,
-            #full_output=True
+            full_output=True
         )
 
-        assert isinstance(mitigated_value, float), "Expected a float value for mitigated_value"
-        #assert isinstance(pec_data, tuple), "Expected a tuple of (mitigated_value, pec_data)"
-        #mitigated_value, _ = pec_data
-        #std_error = pec_data[1]["pec_error"]
+        assert isinstance(pec_data, tuple), "Expected a tuple of (mitigated_value, pec_data)"
+        mitigated_value, _ = pec_data
+        std_error = pec_data[1]["pec_error"]
 
         return MitigatedResult(
             technique_provider=self.config.provider,
@@ -119,7 +117,7 @@ class PEC_Mitiq(QEMTechniqueBase):
             results=results,
             mitigated_value=mitigated_value,
             raw_value=unmitigated_value,
-            std_error=None, #TODO can retrieve from the PEC data
+            std_error=std_error,
             num_circuits_executed=len(results),
             total_shots=len(results) * transpiled_problem.config.shots,
             metadata={
