@@ -10,7 +10,7 @@ export PATH=$PATH:/opt/AMDuProf_5.3-518/bin
 
 # Sleep for some time to ensure network is setup
 
-sleep 120
+sleep 180
 
 # Load the AMD uncore module for profiling
 
