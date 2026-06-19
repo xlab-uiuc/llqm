@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import List
+from typing import List, Any, Callable
 import numpy as np
 
 from qiskit.circuit import QuantumCircuit
@@ -44,6 +44,9 @@ class PEC_Mitiq(QEMTechniqueBase):
     def run(
         self,
         problem: GeneratedProblem,
+        pre_function: Callable[[int], None] | None = None,
+        post_function: Callable[[int], None] | None = None,
+
     ) -> MitigatedResult:
 
         assert(self.config.technique == QEMTechnique.PEC)
@@ -59,8 +62,12 @@ class PEC_Mitiq(QEMTechniqueBase):
         # -- Get transpiled circuit --
         transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, problem)
 
+        noise_build_t = time.perf_counter()
+
         # -- Learn quasi-probability representations --
         representations = self._build_representations(transpiled_problem.circuit)
+
+        noise_build_time = time.perf_counter() - noise_build_t
 
         results = []
 
@@ -91,6 +98,11 @@ class PEC_Mitiq(QEMTechniqueBase):
             
             if len(results) == num_samples+1:
                 time_milestones.append(time.perf_counter() - time_milestones[0])
+
+            # Now that backend execution is done, start the profiler
+
+            pre_function(num_samples) if pre_function else None
+
             return float(result.expectation_value)
 
         unmitigated_value = estimator_executor(transpiled_problem.circuit)
@@ -108,6 +120,10 @@ class PEC_Mitiq(QEMTechniqueBase):
             random_state=42,
             full_output=True
         )
+
+        # All classical operations are done, stop the profiler
+
+        post_function(num_samples) if post_function else None
 
         assert isinstance(pec_data, tuple), "Expected a tuple of (mitigated_value, pec_data)"
         mitigated_value, _ = pec_data
@@ -127,7 +143,8 @@ class PEC_Mitiq(QEMTechniqueBase):
                 "provider": "mitiq",
                 "num_samples": num_samples,
                 "qpu_times": total_time_qpus,
-                "time_milestones": time_milestones
+                "time_milestones": time_milestones,
+                "noise_build_time": noise_build_time,
             },
         )
 
