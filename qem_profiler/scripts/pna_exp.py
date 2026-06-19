@@ -16,11 +16,11 @@ from mitiq.zne.inference import BatchedFactory
 from qem_profiler.src.utils.config import ProblemConfig, WorkloadType
 from qem_profiler.src.utils.config import BackendConfig, BackendType
 from qem_profiler.src.backends.ibm import IBMBackendProvider
-from qem_profiler.src.utils.config import TechniqueConfig, QEMTechnique, QEMProvider
+from qem_profiler.src.utils.config import TechniqueConfig, QEMTechnique, QEMProvider, PECConfig, ZNEConfig
 from qem_profiler.src.techniques.base import NoMitigation
 from qem_profiler.src.profiler.profile import ResourceProfiler, load_defaults
-from qem_profiler.src.utils.config import ZNEConfig
 from qem_profiler.src.techniques.zne.mitiq import ZNE_Mitiq
+from qem_profiler.src.techniques.pec.mitiq import PEC_Mitiq
 from qem_profiler.src.workloads.benchmarks.qasm_bench import QASMBenchmark
 
 
@@ -79,23 +79,21 @@ token = json.loads(open("owen_token.json").read())["token"]
 
 profiler: ResourceProfiler = ResourceProfiler()
 working_dir: str = ""
-temp_time: float = 0
-temp_times: dict[str, float] = {}
 
 
-def start_profile(factory: BatchedFactory, folding_method: Any, scale_factor: float):
+def start_profile_zne(factory: BatchedFactory, folding_method: Any, scale_factor: float):
     """
     Starts a profiler operation in the background
     """
 
-    global profiler, working_dir, temp_time
+    global profiler, working_dir
 
     # Define the CSV file to store results
 
     factory_name = type(factory).__name__
     folding_method_name = folding_method.__name__ if callable(folding_method) else str(folding_method)
 
-    final_csv_name = f"pna_exp_{num_qubits}q_{factory_name}_{folding_method_name}_sf{scale_factor}.csv"
+    final_csv_name = f"pna_exp_zne_{num_qubits}q_{factory_name}_{folding_method_name}_sf{scale_factor}.csv"
 
     # Create the profiler directory if it doesn't exist
 
@@ -112,21 +110,14 @@ def start_profile(factory: BatchedFactory, folding_method: Any, scale_factor: fl
 
     profiler.start_background()
 
-    temp_time = time.time()
 
-
-def stop_profile(factory: BatchedFactory, folding_method: Any, scale_factor: float):
+def stop_profile(*args, **kwargs):
     """
     Stops the profiler operation and moves the CSV file to the final location
     with a name that reflects the parameters of the experiment.
     """
 
-    global profiler, temp_time, temp_times
-
-    factory_name = type(factory).__name__
-    folding_method_name = folding_method.__name__ if callable(folding_method) else str(folding_method)
-
-    temp_times[f"{factory_name}_{folding_method_name}_{scale_factor}"] = time.time() - temp_time
+    global profiler
 
     # Stop the profiler as we are done doing error mitigation
 
@@ -135,11 +126,39 @@ def stop_profile(factory: BatchedFactory, folding_method: Any, scale_factor: flo
     profiler.stop()
 
 
+def start_profile_pec(max_samples: int):
+    """
+    Starts a profiler operation in the background
+    """
+
+    global profiler, working_dir, temp_time
+
+    # Define the CSV file to store results
+
+    final_csv_name = f"pna_exp_pec_{max_samples}.csv"
+
+    # Create the profiler directory if it doesn't exist
+
+    profiler = ResourceProfiler(
+        interval_s=profiler_interval_s,
+        output=final_csv_name,
+        output_dir=working_dir,
+        pid=os.getpid(),
+        include_children=True,
+    )
+    load_defaults(profiler, use_perf=profiler_use_perf, use_gpu=profiler_use_gpu)
+
+    print("Starting profiler in background...")
+
+    profiler.start_background()
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Run PNA experiments with resource profiling.")
     parser.add_argument("--qasm-path", type=str, default=qasm_path, help="Path to QASM files.")
     parser.add_argument("--path-file", type=str, help="Path to a text file containing paths to QASM files, one per line.")
     parser.add_argument("--enable-pinning", action="store_true", help="Enable CPU core pinning for PNA workers.")
+    parser.add_argument("--simulate", action="store_true", help="Simulate circuits instead of running on QPUs.")
     parser.add_argument("--backend-name", type=str, default=backend_name, help="Name of the backend to execute on.")
     return parser.parse_args()
 
@@ -172,7 +191,7 @@ if __name__ == "__main__":
 
                 # Add the path to the git repository as the path is relative
 
-                qasm_file_path = os.path.join("/local/qasm/", qasm_file_path)
+                qasm_file_path = os.path.join(os.path.dirname(args.path_file), qasm_file_path)
 
                 if os.path.isfile(qasm_file_path) and qasm_file_path.endswith(".qasm"):
                     print(f"Adding QASM file from path file: {qasm_file_path}")
@@ -189,10 +208,17 @@ if __name__ == "__main__":
     # Backend Setup
     ###
 
+    backend_type = BackendType.IBM.REAL_IBM
+
+    if args.simulate:
+        
+        print("Simulation mode enabled. Circuits will be executed on a local simulator instead of real QPUs.")
+        backend_type = BackendType.IBM.AER_FROM_NOISE
+
     backend_config = BackendConfig(
         backend_name=args.backend_name,
         apikey=token,
-        backend_type=BackendType.IBM.AER_FROM_NOISE,
+        backend_type=backend_type,
     )
 
     backend_info = IBMBackendProvider(backend_config).get_backend()
@@ -224,35 +250,6 @@ if __name__ == "__main__":
         config = ProblemConfig(problem_type=WorkloadType.Benchmark.QASMBench, num_qubits=circuit.num_qubits, num_gates=circuit.size(), generate_mirror=True)        # problem = TrotterGenerator(config=config).generate()
         problem = QASMBenchmark(config=config, qasm_file=prog).generate()
         circuit = problem.circuit
-
-        ###
-        # Noise Learning
-        ###
-
-        # Execution involving the workload and backend provided.
-        # Without involving the entire mitigation module currently!
-
-        result = IBMBackendProvider.execute_sampler(backend_info, problem)
-
-        with open(f"{working_dir}/raw_counts.json", "w") as f:
-            json.dump(result.raw_result.data.meas.get_counts(), f, indent=4)
-
-        with open(f"{working_dir}/exp_metadata.json", "w") as f:
-            json.dump({
-                "num_qubits": num_qubits,
-                "depth": depth,
-                "backend": backend_info.name,
-                "expectation_value": result.expectation_value,
-                "circuit": open(prog).read(),
-            }, f, indent=4)
-
-        # Execution involving the workload and backend provided
-        # Without involving the entire mitigation module currently!
-
-        result = IBMBackendProvider.execute_estimator(backend_info, problem)
-
-        with open(f"{working_dir}/raw_evs.json", "w") as f:
-            json.dump(result.raw_result.data.evs.tolist(), f, indent=4)
 
         ##
         # No mitigation
@@ -297,15 +294,46 @@ if __name__ == "__main__":
 
         start_time = time.time()
 
-        mitigated_result = ZNE_Mitiq(backend_info, technique_config).run(problem, pre_function=start_profile, post_function=stop_profile)
+        mitigated_result = ZNE_Mitiq(backend_info, technique_config).run(problem, pre_function=start_profile_zne, post_function=stop_profile)
 
         stop_time = time.time()
 
-        with open(f"{working_dir}/mitigated_result.json", "w") as f:
+        with open(f"{working_dir}/zne_mitigated_result.json", "w") as f:
             json.dump({
                 "raw_value": mitigated_result.raw_value,
                 "mitigated_value": mitigated_result.mitigated_value,
                 "num_circuits_executed": mitigated_result.num_circuits_executed,
                 "execution_time": stop_time - start_time,
-                "mitigation_times": temp_times,
+                "mitigation_times": mitigated_result.metadata.get("mitigated_times", {}),
+                "qpu_times": mitigated_result.metadata.get("qpu_times", {}),
+            }, f, indent=4)
+
+        ##
+        # PEC Mitigation with Mitiq (open source)
+        ##
+
+        print("\nRunning PEC mitigation with Mitiq...")
+
+        technique_config = TechniqueConfig(
+            technique=QEMTechnique.PEC,
+            provider=QEMProvider.Mitiq.PEC,
+            technique_config=PECConfig(
+                max_num_samples=100
+            )
+        )
+
+        start_time = time.time()
+
+        mitigated_result = PEC_Mitiq(backend_info, technique_config).run(problem, pre_function=start_profile_pec, post_function=stop_profile)
+
+        stop_time = time.time()
+
+        with open(f"{working_dir}/pec_mitigated_result.json", "w") as f:
+            json.dump({
+                "raw_value": mitigated_result.raw_value,
+                "mitigated_value": mitigated_result.mitigated_value,
+                "num_circuits_executed": mitigated_result.num_circuits_executed,
+                "execution_time": stop_time - start_time,
+                "time_milestones": mitigated_result.metadata.get("time_milestones", {}),
+                "noise_build_time": mitigated_result.metadata.get("noise_build_time", {}),
             }, f, indent=4)
