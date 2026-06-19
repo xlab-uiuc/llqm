@@ -151,14 +151,13 @@ class ZNEConfig:
 @dataclass
 class PECConfig:
     """PEC Parameters"""
+    # Mitiq specific parameters
+    max_num_samples: int         # "maximum number of Monte-Carlo samples"
+
     # IBM specific parameters
     # https://quantum.cloud.ibm.com/docs/en/api/qiskit-ibm-runtime/options-pec-options
-    max_overhead:       float | None    # "maximum overhead for PEC"
-    noise_gain:         float | None    # "noise gain for PEC"
-
-    # Mitiq specific parameters
-    # Direct relation between max_overhead and num_samples
-    max_num_samples:    int         # "maximum number of Monte-Carlo samples"
+    max_overhead: float | None = None   # "maximum overhead for PEC"
+    noise_gain:   float | None = None   # "noise gain for PEC"
 
     # Add more as needed
     # noise_model_source: list[str]   # "learned" | "from_backend"
