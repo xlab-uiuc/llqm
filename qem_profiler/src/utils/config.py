@@ -156,6 +156,7 @@ class PECConfig:
 
     # IBM specific parameters
     # https://quantum.cloud.ibm.com/docs/en/api/qiskit-ibm-runtime/options-pec-options
+    # max_overhead seems to be same as max_num_samples for IBM
     max_overhead: float | None = None   # "maximum overhead for PEC"
     noise_gain:   float | None = None   # "noise gain for PEC"
 
