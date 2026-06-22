@@ -119,7 +119,7 @@ class ZNE_Mitiq(QEMTechniqueBase):
             transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, updated_problem)
             result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
             results.append(result)
-            return result.expectation_value
+            return result.measurement_value
 
         # -- Run ZNE for each configuration setting --
 

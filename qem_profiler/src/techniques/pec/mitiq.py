@@ -139,7 +139,7 @@ class PEC_Mitiq(QEMTechniqueBase):
             if len(results) == num_samples+1:
                 time_milestones.append(time.perf_counter() - time_milestones[0])
 
-            return result.expectation_value
+            return result.measurement_value
 
         unmitigated_value = estimator_executor(transpiled_problem.circuit)
         logger.info(f"Unmitigated value: {unmitigated_value}")

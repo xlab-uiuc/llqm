@@ -183,19 +183,22 @@ class IBMBackendProvider(BackendProvider):
         measurement_value = job.result()[0].data.evs
         
         if problem.ideal_measurement_value is None:
-            expectation_value = 0.0
+            logger.warning("No ideal measurement value provided for fidelity calculation, fidelity value set to 0.0")
+            fidelity = 0.0
         else:
-            diff = abs(measurement_value - problem.ideal_measurement_value) / problem.ideal_measurement_value
-            expectation_value = 1.0 - diff
+            diff = abs(problem.ideal_measurement_value - measurement_value) / problem.ideal_measurement_value
+            fidelity = 1.0 - diff
 
             # The value is highly inaccurate
-            if expectation_value < 0:
-                expectation_value = 0.0
+            if fidelity < 0:
+                logger.warning("Fidelity value is highly inaccurate, setting to 0.0, value: %f", fidelity)
+                fidelity = 0.0
         
         return ExecutionResult(
             raw_result = job.result()[0],
             result_type = ResultType.OBSERVABLE,
-            expectation_value = expectation_value,
+            measurement_value=measurement_value,
+            fidelity=fidelity,
             metadata={
                 "primitive_type": "estimator",
                 "num_qubits": problem.circuit.num_qubits,

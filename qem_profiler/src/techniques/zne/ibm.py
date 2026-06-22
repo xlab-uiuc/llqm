@@ -95,7 +95,7 @@ class ZNE_IBM(QEMTechniqueBase):
             technique_provider=self.config.provider,
             config=self.config,
             results=[result],
-            mitigated_value=result.raw_result.data.evs,
+            mitigated_value=result.measurement_value,
             raw_value=None,  # IBM doesn't easily expose unmitigated in same call
             std_error=result.raw_result.data.stds,
             num_circuits_executed=len(transpiled_problem.observable) * len(scale_factors),
