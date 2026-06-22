@@ -202,13 +202,13 @@ def main():
     parser.add_argument(
         '--output',
         type=str,
-        default='.',
+        default='/home/ayushb/data/cron_jobs/error_stats_pending_jobs/',
         help='Output directory for CSV file (default: current directory)'
     )
     parser.add_argument(
         '--apikey',
         type=str,
-        default='../../apikey.json',
+        default='/home/ayushb/Github/xlab/llqm/apikey.json',
         help='Path to apikey.json file (default: ../../apikey.json)'
     )
     parser.add_argument(
