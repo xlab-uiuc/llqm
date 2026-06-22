@@ -48,12 +48,19 @@ class BackendInfo:
 @dataclass
 class ExecutionResult:
     """Standardized execution result returned by every backend provider."""
+    job_id: str                                             # The RuntimeJobV2 id for fetching data in future
     raw_result: Any                                         # The original result object returned by the backend's execute method
     result_type: ResultType                                 # The type of result
     measurement_value: float                                # The resultant measurement value
 
     # Fidelity (based on ideal_measurement_value)
     fidelity: float                                         # The resultant fidelity or expectation value
+
+    # Backend data when returning from the job
+    backend_data: dict[str, Any] = field(default_factory=dict)  # Backend info (e.g., backend name, calibration data, etc.)
+
+    # Quantum Usage data
+    quantum_usage_data: dict[str, Any] = field(default_factory=dict)  # Quantum usage data (e.g., time, shots, etc.)
 
     metadata: dict[str, Any] = field(default_factory=dict)  # Any additional info about the execution
 

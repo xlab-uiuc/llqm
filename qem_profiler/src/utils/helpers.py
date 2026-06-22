@@ -41,6 +41,14 @@ class LayoutErrorMetrics:
     num_operations: int
     num_skipped: int
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "circuit_weighted_avg_error": self.circuit_weighted_avg_error,
+            "expected_success_probability": self.expected_success_probability,
+            "num_operations": self.num_operations,
+            "num_skipped": self.num_skipped,
+        }
+
 
 # Operations that carry no physical error and should never count toward the
 # metrics (they are bookkeeping / scheduling instructions, not real gates).

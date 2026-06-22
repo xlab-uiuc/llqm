@@ -157,6 +157,18 @@ class IBMBackendProvider(BackendProvider):
     def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
         """Execute the given problem on the provided backend and return measured observable results."""
         
+        options = problem.extra_params.get("estimator_options")
+        if options:
+            estimator = Estimator(mode=backend_info.backend, options=options)
+        else:
+            estimator = Estimator(mode=backend_info.backend)
+
+        job = estimator.run([(problem.circuit, problem.observable)])
+
+        ## Get the measurement value from the job result
+        measurement_value = job.result()[0].data.evs
+        
+        ## Collecting Backend calibration data on the time of run
         # Score how error-prone the chosen hardware layout is, using the
         # backend's current calibration data.
         layout_metrics = None
@@ -172,16 +184,24 @@ class IBMBackendProvider(BackendProvider):
                 layout_metrics.num_skipped,
             )
 
-        options = problem.extra_params.get("estimator_options")
-        if options:
-            estimator = Estimator(mode=backend_info.backend, options=options)
-        else:
-            estimator = Estimator(mode=backend_info.backend)
+        backend_data = {
+            "name": backend_info.name,
+            "backend_properties": backend_info.source_backend.properties().to_dict(),
+            "layout_metrics": layout_metrics.to_dict() if layout_metrics else None,
+        }
 
-        job = estimator.run([(problem.circuit, problem.observable)])
+        # Collecting the usage statistics:
+        metrics = job.metrics()
+        metadata = job.result()[0].metadata
+        quantum_usage_data = {
+            "estimation": job.usage_estimation,
+            "actual": metrics["usage"],
+            "num_shots": metadata["shots"],
+            "metrics": metrics,
+            "metadata": metadata
+        }
 
-        measurement_value = job.result()[0].data.evs
-        
+        ## Calculate the fidelity of the measurement value compared to the ideal value
         if problem.ideal_measurement_value is None:
             logger.warning("No ideal measurement value provided for fidelity calculation, fidelity value set to 0.0")
             fidelity = 0.0
@@ -195,10 +215,13 @@ class IBMBackendProvider(BackendProvider):
                 fidelity = 0.0
         
         return ExecutionResult(
-            raw_result = job.result()[0],
-            result_type = ResultType.OBSERVABLE,
+            job_id=job.job_id(),
+            raw_result=job.result()[0],
+            result_type=ResultType.OBSERVABLE,
             measurement_value=measurement_value,
             fidelity=fidelity,
+            backend_data=backend_data,
+            quantum_usage_data=quantum_usage_data,
             metadata={
                 "primitive_type": "estimator",
                 "num_qubits": problem.circuit.num_qubits,
