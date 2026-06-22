@@ -21,6 +21,7 @@ from qiskit.quantum_info import SparsePauliOp
 
 from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, AnyQEMProvider, TechniqueConfig, REMTechnique, REMConfig
 from qem_profiler.src.backends.base import BackendInfo, ExecutionResult
+from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.workloads.base import GeneratedProblem
 
 
@@ -198,6 +199,7 @@ class NoMitigation(QEMTechniqueBase):
         assert(self.config.technique == QEMTechnique.NONE)
         assert(self.config.provider == QEMProvider.Custom.UNMITIGATED)
 
+        transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, problem)
         result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, problem)
 
         return MitigatedResult(

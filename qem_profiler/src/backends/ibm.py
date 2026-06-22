@@ -15,6 +15,8 @@ import logging
 import copy
 from typing import Any
 
+from qiskit_ibm_runtime.fake_provider.local_service import LocalRuntimeJob
+
 from qem_profiler.src.backends.base import BackendProvider, BackendInfo, ExecutionResult
 from qem_profiler.src.utils.config import BackendType, QEMTechnique, QEMProvider, ResultType
 from qem_profiler.src.utils.helpers import compute_layout_error_metrics
@@ -194,7 +196,7 @@ class IBMBackendProvider(BackendProvider):
         metrics = job.metrics()
         metadata = job.result()[0].metadata
         quantum_usage_data = {
-            "estimation": job.usage_estimation,
+            "estimation": None if isinstance(job, LocalRuntimeJob) else job.usage_estimation,
             "actual": metrics["usage"],
             "num_shots": metadata["shots"],
             "metrics": metrics,

@@ -129,7 +129,9 @@ class PEC_Mitiq(QEMTechniqueBase):
             )
 
             start_time_local = time.perf_counter()
-            result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
+            result = REMTechniqueBase.call_method(self.backend_info,
+                                                            self.config.rem_config,
+                                                            updated_problem)
             results.append(result)
             end_time_local = time.perf_counter()
             
