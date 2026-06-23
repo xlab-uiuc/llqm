@@ -1,5 +1,5 @@
 """
-A demo program that preform PNA methods for analysis 
+Script for running the first set of motivational experiments 
 """
 
 import argparse
@@ -21,7 +21,6 @@ from qem_profiler.src.techniques.base import NoMitigation
 from qem_profiler.src.profiler.profile import ResourceProfiler, load_defaults
 from qem_profiler.src.techniques.zne.mitiq import ZNE_Mitiq
 from qem_profiler.src.techniques.pec.mitiq import PEC_Mitiq
-from qem_profiler.src.techniques.sqd.ibm import SQD_IBM
 from qem_profiler.src.workloads.benchmarks.qasm_bench import QASMBenchmark
 
 
@@ -274,6 +273,12 @@ if __name__ == "__main__":
         problem = QASMBenchmark(config=config, qasm_file=prog).generate()
         circuit = problem.circuit
 
+
+        ################################################################################################################
+        ################################################################################################################
+        ################################################################################################################
+
+
         ##
         # No mitigation
         ##
@@ -298,6 +303,22 @@ if __name__ == "__main__":
                 "mitigated_value": mitigated_result.mitigated_value.tolist(),
                 "execution_time": stop_time - start_time,
             }, f, indent=4)
+
+
+        ################################################################################################################
+        ################################################################################################################
+        ################################################################################################################
+
+
+        #TODO
+        ##
+        # Measurement Mitigation (TREX with IBM)
+        ##
+
+
+        ################################################################################################################
+        ################################################################################################################
+        ################################################################################################################
 
         ##
         # ZNE Mitigation with Mitiq (open source)
@@ -340,6 +361,11 @@ if __name__ == "__main__":
                 "time_milestones": mitigated_result.metadata.get("time_milestones", {}),
             }, f, indent=4)
 
+
+        ################################################################################################################
+        ################################################################################################################
+        ################################################################################################################
+
         ##
         # PEC Mitigation with Mitiq (open source)
         ##
@@ -380,40 +406,47 @@ if __name__ == "__main__":
                 "noise_build_time": mitigated_result.metadata.get("noise_build_time", {}),
             }, f, indent=4)
 
-        ##
-        # SQD Mitigation with IBM (open source)
-        ##
 
-        print("\nRunning SQD mitigation with IBM...")
+        ################################################################################################################
+        ################################################################################################################
+        ################################################################################################################
 
-        technique_config = TechniqueConfig(
-            technique=QEMTechnique.SQD,
-            provider=QEMProvider.Qiskit.SQD,
-            technique_config=PECConfig(
-                max_num_samples=100
-            )
-        )
 
-        start_profile_sqd()
+        # TODO Update ZNE later
+        ###
+        ## SQD Mitigation with IBM (open source)
+        ###
 
-        start_time = time.time()
+        #print("\nRunning SQD mitigation with IBM...")
 
-        mitigated_result = SQD_IBM(backend_info, technique_config).run(problem, pre_function=start_profile_sqd, post_function=stop_profile)
+        #technique_config = TechniqueConfig(
+        #    technique=QEMTechnique.SQD,
+        #    provider=QEMProvider.Qiskit.SQD,
+        #    technique_config=PECConfig(
+        #        max_num_samples=100
+        #    )
+        #)
 
-        stop_time = time.time()
+        #start_profile_sqd()
 
-        stop_profile()
+        #start_time = time.time()
 
-        # Add the start and stop time to the milestones
+        #mitigated_result = SQD_IBM(backend_info, technique_config).run(problem, pre_function=start_profile_sqd, post_function=stop_profile)
 
-        if hasattr(mitigated_result.metadata, 'time_milestones'):
-            mitigated_result.metadata['time_milestones'].insert(0, start_time)
-            mitigated_result.metadata['time_milestones'].append(stop_time)
+        #stop_time = time.time()
 
-        with open(f"{working_dir}/sqd_mitigated_result.json", "w") as f:
-            json.dump({
-                "result": mitigated_result.results[0].metadata,
-                "num_circuits_executed": mitigated_result.num_circuits_executed,
-                "execution_time": stop_time - start_time,
-                "time_milestones": mitigated_result.metadata.get("time_milestones", []),
-            }, f, indent=4)
+        #stop_profile()
+
+        ## Add the start and stop time to the milestones
+
+        #if hasattr(mitigated_result.metadata, 'time_milestones'):
+        #    mitigated_result.metadata['time_milestones'].insert(0, start_time)
+        #    mitigated_result.metadata['time_milestones'].append(stop_time)
+
+        #with open(f"{working_dir}/sqd_mitigated_result.json", "w") as f:
+        #    json.dump({
+        #        "result": mitigated_result.results[0].metadata,
+        #        "num_circuits_executed": mitigated_result.num_circuits_executed,
+        #        "execution_time": stop_time - start_time,
+        #        "time_milestones": mitigated_result.metadata.get("time_milestones", []),
+        #    }, f, indent=4)
