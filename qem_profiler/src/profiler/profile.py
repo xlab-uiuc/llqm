@@ -201,12 +201,12 @@ class ResourceProfiler:
 
 def load_defaults(
     rprof: ResourceProfiler,
-    use_perf: bool = True,
-    use_gpu: bool = True,
-    use_pcm: bool = True,
-    use_uprof: bool = True,
-    use_scf: bool = True,
-    use_nsight: bool = True,
+    use_perf: bool = False,
+    use_gpu: bool = False,
+    use_pcm: bool = False,
+    use_uprof: bool = False,
+    use_scf: bool = False,
+    use_nsight: bool = False,
 ):
     """
     Configures the given resource profiler with the default values.

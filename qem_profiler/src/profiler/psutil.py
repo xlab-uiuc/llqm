@@ -20,6 +20,7 @@ class PSUtilCollector(BaseProfiler):
 
     def __init__(self, pid: int | None, include_children: bool) -> None:
 
+        assert(pid is not None), "The PID value for PSUTIL can't be none"
         # PID of the process to collect stats of        
         self.pid: int = pid
 

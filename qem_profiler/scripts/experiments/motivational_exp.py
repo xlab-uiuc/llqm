@@ -11,8 +11,6 @@ from typing import Any
 
 import qiskit
 
-from mitiq.zne.inference import BatchedFactory
-
 from qem_profiler.src.utils.config import ProblemConfig, WorkloadType
 from qem_profiler.src.utils.config import BackendConfig, BackendType
 from qem_profiler.src.backends.ibm import IBMBackendProvider
@@ -28,27 +26,21 @@ from qem_profiler.src.workloads.benchmarks.qasm_bench import QASMBenchmark
 # Circuit Generation Parameters
 ###
 
-# Number of QBITs to use in the circuit
-num_qubits = 10
-
-# Depth of the circuit to generate
-depth = 5
-
 # Path to QASM programs to load
-qasm_path = "qasm_programs/"
+qasm_path = "/home/ayushb/Github/qasm_programs/motivational_experiments/"
 
 ###
 # CPU Pinning Parameters
 ###
 
-# Pin the main process and PNA workers to specific cores to reduce
-# context-switching overhead and improve cache locality.
-enable_pinning = False
-# Core reserved for the coordinating/main process (set to None to leave it floating).
-pinning_parent_core = 0
-# Cores assigned to PNA worker subprocesses round-robin. Should have at least
-# num_processes entries; extras are ignored.
-pinning_worker_cores = [1, 2, 3, 4, 5, 6, 7, 8]
+## Pin the main process and PNA workers to specific cores to reduce
+## context-switching overhead and improve cache locality.
+#enable_pinning = False
+## Core reserved for the coordinating/main process (set to None to leave it floating).
+#pinning_parent_core = 0
+## Cores assigned to PNA worker subprocesses round-robin. Should have at least
+## num_processes entries; extras are ignored.
+#pinning_worker_cores = [1, 2, 3, 4, 5, 6, 7, 8]
 
 ###
 # Resource Profiling Parameters
@@ -60,7 +52,7 @@ profiler_interval_s = 1.0
 profiler_output_dir = "pdata"
 # Enable/disable specific collectors
 profiler_use_perf = True
-profiler_use_gpu = True
+profiler_use_pcm = True
 
 ###
 # Backend Configuration
@@ -69,10 +61,12 @@ profiler_use_gpu = True
 # Name of the backend to execute on
 backend_name = "ibm_kingston"
 
+# TODO (check): Check if this is the correct way to import the token
 # Import token from JSON file
 
 token = json.loads(open("owen_token.json").read())["token"]
 
+# TODO update the working_dir to the output directory
 ###
 # Temporary global variables
 ###
@@ -103,7 +97,7 @@ def start_profile_zne():
 
     global profiler, working_dir
 
-    final_csv_name = f"pna_exp_zne.csv"
+    final_csv_name = f"motivational_exp_zne.csv"
 
     # Create the profiler directory if it doesn't exist
 
@@ -130,7 +124,7 @@ def start_profile_pec():
 
     # Define the CSV file to store results
 
-    final_csv_name = f"pna_exp_pec.csv"
+    final_csv_name = f"motivational_exp_pec.csv"
 
     # Create the profiler directory if it doesn't exist
 
@@ -168,7 +162,7 @@ def start_profile_sqd():
         pid=os.getpid(),
         include_children=True,
     )
-    load_defaults(profiler, use_perf=profiler_use_perf, use_gpu=profiler_use_gpu)
+    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
 
     print("Starting profiler in background...")
 
@@ -186,46 +180,46 @@ def parse_args():
 
 if __name__ == "__main__":
 
+    # TODO set logging level to INFO if verbose otherwise leave it as is
+
     # Parse command-line arguments
 
     args = parse_args()
 
     # Iterate over all qasm files recursively in the qasm_path directory
-
     progs = []
-
-    for root, dirs, files in os.walk(args.qasm_path):
-        
-        for file in files:
-
-            if file.endswith(".qasm"):
-
-                qasm_file_path = os.path.join(root, file)
-
-                print(f"Adding QASM file: {qasm_file_path}")
-                progs.append(qasm_file_path)
+    if args.qasm_path:
+        for root, dirs, files in os.walk(args.qasm_path):
+            for file in files:
+                if file.endswith(".qasm"):
+                    qasm_file_path = os.path.join(root, file)
+                    print(f"Adding QASM file: {qasm_file_path}")
+                    progs.append(qasm_file_path)
 
     if args.path_file:
-
         with open(args.path_file, "r") as f:
             for line in f:
                 qasm_file_path = line.strip()
-
                 # Add the path to the git repository as the path is relative
-
                 qasm_file_path = os.path.join(os.path.dirname(args.path_file), qasm_file_path)
-
                 if os.path.isfile(qasm_file_path) and qasm_file_path.endswith(".qasm"):
                     print(f"Adding QASM file from path file: {qasm_file_path}")
                     progs.append(qasm_file_path)
                 else:
                     print(f"Warning: Invalid QASM file path in path file: {qasm_file_path}")
 
+    # TODO fix output dir and put it there
     # Create profile directory, it will contain the different programs and methods we run
-
     if not os.path.exists("pdata"):
         os.makedirs("pdata")
 
+
+    ################################################################################################################
+    ################################################################################################################
+    ################################################################################################################
+
+
+    #TODO fix the backend setup
     ###
     # Backend Setup
     ###
@@ -245,6 +239,11 @@ if __name__ == "__main__":
 
     backend_info = IBMBackendProvider(backend_config).get_backend()
     print(f"Backend Name: {backend_info.name}")
+
+
+    ################################################################################################################
+    ################################################################################################################
+    ################################################################################################################
 
     # Iterate over each program we found
 
@@ -412,7 +411,7 @@ if __name__ == "__main__":
         ################################################################################################################
 
 
-        # TODO Update ZNE later
+        # TODO Update SQD later
         ###
         ## SQD Mitigation with IBM (open source)
         ###
