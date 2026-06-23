@@ -18,7 +18,7 @@ class PSUtilCollector(BaseProfiler):
     Collects stats on the given process via the psutil module.
     """
 
-    def __init__(self, pid: int, include_children: bool) -> None:
+    def __init__(self, pid: int | None, include_children: bool) -> None:
 
         # PID of the process to collect stats of        
         self.pid: int = pid
