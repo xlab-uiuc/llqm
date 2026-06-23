@@ -75,14 +75,16 @@ class SQD_IBM(QEMTechniqueBase):
         )
         isa_circuit = pm.run(measured_circuit)
 
+        time_milestones = []
+
         sampler = Sampler(mode=self.backend_info.backend)
 
-        run_time = time.perf_counter()
+        time_milestones.append(time.perf_counter())
 
         job = sampler.run([isa_circuit], shots=problem.config.shots)
         run_result = job.result()[0]
 
-        run_stop = time.perf_counter()
+        time_milestones.append(time.perf_counter())
 
         # `.data.meas` is the Qiskit BitArray from measure_all(); solve_qubit
         # needs a 2D bool matrix (one bitstring per row), so convert it.
@@ -91,7 +93,7 @@ class SQD_IBM(QEMTechniqueBase):
 
         pre_function() if pre_function else None
 
-        proc_time = time.perf_counter()
+        time_milestones.append(time.perf_counter())
 
         # solve_qubit projects the Hamiltonian into the sampled subspace and
         # diagonalizes via the sparse solver eigsh; k=1 targets the ground
@@ -107,7 +109,7 @@ class SQD_IBM(QEMTechniqueBase):
             ham_proj = project_operator_to_subspace(unique_bitstrings, problem.observable)
             values, vectors = np.linalg.eigh(ham_proj.toarray())
 
-        proc_stop = time.perf_counter()
+        time_milestones.append(time.perf_counter())
 
         post_function() if post_function else None
 
@@ -134,7 +136,6 @@ class SQD_IBM(QEMTechniqueBase):
                 "technique": "sqd",
                 "provider": "ibm",
                 "num_samples": int(problem.config.shots),
-                "run_time_s": run_stop - run_time,
-                "proc_time_s": proc_stop - proc_time,
+                "time_milestones": time_milestones,
             },
         )
