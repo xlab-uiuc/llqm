@@ -195,7 +195,7 @@ def fidelity_calculation(ideal_measurement_value: float | None, measurement_valu
 
         # The value is highly inaccurate
         if result < 0.0:
-            logger.warning("Fidelity value is highly inaccurate, setting to 0.0, value: %f", fidelity)
+            logger.warning("Fidelity value is highly inaccurate, setting to 0.0, value: %f", result)
             result = 0.0
     
     return result
