@@ -181,3 +181,19 @@ def _lookup_error(target: Any, name: str, circuit: Any, instruction: Any) -> flo
     if error is None:
         return None
     return float(error)
+
+def fidelity_calculation(ideal_measurement_value: float | None, measurement_value: float) -> float:
+    result = 0.0
+    if ideal_measurement_value is None:
+        logger.warning("No ideal measurement value provided for fidelity calculation, fidelity value set to 0.0")
+    else:
+        diff = abs(ideal_measurement_value - measurement_value) / ideal_measurement_value
+        result = 1.0 - diff
+
+        # The value is highly inaccurate
+        if result < 0.0:
+            logger.warning("Fidelity value is highly inaccurate, setting to 0.0, value: %f", fidelity)
+            result = 0.0
+    
+    return result
+ 

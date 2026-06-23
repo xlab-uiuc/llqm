@@ -19,11 +19,30 @@ from typing import Any
 from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
-from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, AnyQEMProvider, TechniqueConfig, REMTechnique, REMConfig
+from qem_profiler.src.utils.config import (
+    ResultType,
+    QEMTechnique,
+    QEMProvider,
+    AnyQEMProvider,
+    TechniqueConfig,
+    REMTechnique,
+    REMConfig
+)
 from qem_profiler.src.backends.base import BackendInfo, ExecutionResult
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.workloads.base import GeneratedProblem
 
+
+@dataclass
+class ConsolidatedExecutionResult:
+    """Consolidated result from multiple executions of the same circuit for mitigation."""
+    job_ids: list[str]                  # List of job IDs for the executions
+    raw_results: list[Any]              # Raw results from each execution
+    result_type: ResultType             # The type of result
+    measurement_values: list[float]     # List of measurement values from each execution
+    backend_data: list[dict[str, Any]]  # List of backend info for different executions
+    quantum_usage_data: dict[str, Any]  # Consolidated quantum_usage_data
+    metadata: dict[str, Any]            # Consolidated additional data which might be useful
 
 @dataclass
 class MitigatedResult:
@@ -46,6 +65,9 @@ class MitigatedResult:
     raw_value: float | None = None
     # Standard error / uncertainty of the mitigated value
     std_error: float | None = None
+
+    # Fidelity
+    mitigated_fidelity: float = 0.0
 
     # Number of circuits actually executed
     num_circuits_executed: int = 0
@@ -209,6 +231,7 @@ class NoMitigation(QEMTechniqueBase):
             mitigated_value=result.raw_result.data.evs,
             raw_value=result.raw_result.data.evs,
             std_error=result.raw_result.data.stds,
+            mitigated_fidelity=result.fidelity,
             num_circuits_executed=len(transpiled_problem.observable),
             total_shots=transpiled_problem.config.shots * len(transpiled_problem.observable),
             metadata={"technique": "none"},

@@ -19,7 +19,7 @@ from qiskit_ibm_runtime.fake_provider.local_service import LocalRuntimeJob
 
 from qem_profiler.src.backends.base import BackendProvider, BackendInfo, ExecutionResult
 from qem_profiler.src.utils.config import BackendType, QEMTechnique, QEMProvider, ResultType
-from qem_profiler.src.utils.helpers import compute_layout_error_metrics
+from qem_profiler.src.utils.helpers import compute_layout_error_metrics, fidelity_calculation
 from qem_profiler.src.workloads.base import GeneratedProblem
 
 from qiskit_aer.noise import NoiseModel
@@ -204,17 +204,10 @@ class IBMBackendProvider(BackendProvider):
         }
 
         ## Calculate the fidelity of the measurement value compared to the ideal value
-        if problem.ideal_measurement_value is None:
-            logger.warning("No ideal measurement value provided for fidelity calculation, fidelity value set to 0.0")
-            fidelity = 0.0
-        else:
-            diff = abs(problem.ideal_measurement_value - measurement_value) / problem.ideal_measurement_value
-            fidelity = 1.0 - diff
-
-            # The value is highly inaccurate
-            if fidelity < 0:
-                logger.warning("Fidelity value is highly inaccurate, setting to 0.0, value: %f", fidelity)
-                fidelity = 0.0
+        fidelity = fidelity_calculation(
+            problem.ideal_measurement_value,
+            measurement_value
+        )
         
         return ExecutionResult(
             job_id=job.job_id(),

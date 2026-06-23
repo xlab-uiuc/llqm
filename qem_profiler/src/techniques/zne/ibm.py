@@ -98,6 +98,7 @@ class ZNE_IBM(QEMTechniqueBase):
             mitigated_value=result.measurement_value,
             raw_value=None,  # IBM doesn't easily expose unmitigated in same call
             std_error=result.raw_result.data.stds,
+            mitigated_fidelity=result.fidelity,
             num_circuits_executed=len(transpiled_problem.observable) * len(scale_factors),
             total_shots=transpiled_problem.config.shots * len(transpiled_problem.observable) * len(scale_factors),
             metadata={
