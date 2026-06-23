@@ -43,12 +43,14 @@ class ResultType(str, Enum):
     """Supported Result Types."""
     OBSERVABLE = "observable_result"    # Calculating the value of the observable rather than raw bitstrings!
     BITSTRINGS = "raw_bitstring_data"   # Output the raw bitstring measurements for each run!
+    EIGEN      = "eigenvalues"                   # For SQD: output the eigenvalues of the mitigated subspace Hamiltonian
 
 class QEMTechnique(str, Enum):
     """Supported quantum error mitigation techniques."""
     ZNE  = "zne"        # Zero Noise Extrapolation
     PEC  = "pec"        # Probabilistic Error Cancellation
     PNA  = "pna"        # Propagated Noise Absorption
+    SQD =  "sqd"        # Sample-based Quantum Diagonalization
     NONE = "none"       # No error mitigation (baseline)
 
 class QEMProvider:
@@ -69,6 +71,7 @@ class QEMProvider:
         PEC = "qiskit_pec"
         PNA = "qiskit_pna"
         REM = "qiskit_rem"
+        SQD = "qiskit_sqd"
     
     class Cudaq(str, Enum):
         """Supported Cudaq techniques."""
