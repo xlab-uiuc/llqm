@@ -41,6 +41,9 @@ class ResourceProfiler:
 
         self.cpu_vendor = detect_cpu_vendor()
 
+        # Event to signal when the profiler is ready to start collecting data
+        self.ready_event = threading.Event()
+
         # List of all the profilers we utilize
         self.profs: list[BaseProfiler] = []
 
@@ -54,6 +57,15 @@ class ResourceProfiler:
             # Needs to output a nice timestamp in human readable format
 
             self.output_dir = pathlib.Path("pdata/" + str(datetime.now().isoformat(timespec="milliseconds")).replace(":", "-"))
+
+    def wait_ready(self, timeout: float | None = None) -> bool:
+        """
+        Wait for the profiler to be ready to start collecting data.
+
+        Args:
+            timeout (float | None): Maximum time to wait in seconds. If None, wait indefinitely.
+        """
+        return self.ready_event.wait(timeout=timeout)
 
     # ── collector setup ──────────────────────────────────────────────────────
 
@@ -90,6 +102,10 @@ class ResourceProfiler:
         writer: csv.DictWriter | None = None
         fieldnames: list[str] | None  = None
         start_time = time.monotonic()
+
+        # Fire the ready event
+
+        self.ready_event.set()
 
         try:
 
@@ -162,9 +178,11 @@ class ResourceProfiler:
         self._stop_event.clear()
         self._bg_thread = threading.Thread(target=self.run, daemon=True)
         self._bg_thread.start()
+        self.wait_ready()  # Wait for the profiler to be ready before returning
 
     def stop(self):
         """Signal the profiler to stop and wait for the background thread."""
+        self.ready_event.clear()
         self._stop_event.set()
         if self._bg_thread is not None:
             self._bg_thread.join(timeout=10)
@@ -239,5 +257,5 @@ def load_defaults(
         rprof.load(scf)
         print(f"  [+] Grace SCF: memory bandwidth every {rprof.interval_s}s")
 
-    proc = PSUtilCollector(rprof.pid if rprof.pid is not None else 0, rprof.include_children)
+    proc = PSUtilCollector(rprof.pid, rprof.include_children)
     rprof.load(proc)
