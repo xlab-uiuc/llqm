@@ -32,7 +32,6 @@ from qem_profiler.src.backends.base import BackendInfo, ExecutionResult
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.workloads.base import GeneratedProblem
 
-
 @dataclass
 class ConsolidatedExecutionResult:
     """Consolidated result from multiple executions of the same circuit for mitigation."""
