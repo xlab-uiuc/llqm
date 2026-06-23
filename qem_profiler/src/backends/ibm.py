@@ -244,7 +244,8 @@ class IBMBackendProvider(BackendProvider):
             basis_gates=[],
             supported_qem_techniques={QEMTechnique.ZNE: [QEMProvider.Mitiq.ZNE, QEMProvider.Qiskit.ZNE],
                                       QEMTechnique.PEC: [QEMProvider.Mitiq.PEC, QEMProvider.Qiskit.PEC],
-                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA]},
+                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA],
+                                      QEMTechnique.SQD: [QEMProvider.Qiskit.SQD],},
             metadata={},
         )
     
@@ -342,7 +343,8 @@ class IBMBackendProvider(BackendProvider):
             basis_gates=basis_gates,
             supported_qem_techniques={QEMTechnique.ZNE: [QEMProvider.Mitiq.ZNE],
                                       QEMTechnique.PEC: [QEMProvider.Mitiq.PEC],
-                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA]},
+                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA],
+                                      QEMTechnique.SQD: [QEMProvider.Qiskit.SQD]},
             metadata={"noise_source": name},
         )
     
