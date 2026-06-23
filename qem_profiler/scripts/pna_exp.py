@@ -21,6 +21,7 @@ from qem_profiler.src.techniques.base import NoMitigation
 from qem_profiler.src.profiler.profile import ResourceProfiler, load_defaults
 from qem_profiler.src.techniques.zne.mitiq import ZNE_Mitiq
 from qem_profiler.src.techniques.pec.mitiq import PEC_Mitiq
+from qem_profiler.src.techniques.sqd.ibm import SQD_IBM
 from qem_profiler.src.workloads.benchmarks.qasm_bench import QASMBenchmark
 
 
@@ -81,6 +82,21 @@ profiler: ResourceProfiler = ResourceProfiler()
 working_dir: str = ""
 
 
+def stop_profile(*args, **kwargs):
+    """
+    Stops the profiler operation and moves the CSV file to the final location
+    with a name that reflects the parameters of the experiment.
+    """
+
+    global profiler
+
+    # Stop the profiler as we are done doing error mitigation
+
+    print("Stopping profiler...")
+
+    profiler.stop()
+
+
 def start_profile_zne(factory: BatchedFactory, folding_method: Any, scale_factor: float):
     """
     Starts a profiler operation in the background
@@ -111,21 +127,6 @@ def start_profile_zne(factory: BatchedFactory, folding_method: Any, scale_factor
     profiler.start_background()
 
 
-def stop_profile(*args, **kwargs):
-    """
-    Stops the profiler operation and moves the CSV file to the final location
-    with a name that reflects the parameters of the experiment.
-    """
-
-    global profiler
-
-    # Stop the profiler as we are done doing error mitigation
-
-    print("Stopping profiler...")
-
-    profiler.stop()
-
-
 def start_profile_pec(max_samples: int):
     """
     Starts a profiler operation in the background
@@ -136,6 +137,33 @@ def start_profile_pec(max_samples: int):
     # Define the CSV file to store results
 
     final_csv_name = f"pna_exp_pec_{max_samples}.csv"
+
+    # Create the profiler directory if it doesn't exist
+
+    profiler = ResourceProfiler(
+        interval_s=profiler_interval_s,
+        output=final_csv_name,
+        output_dir=working_dir,
+        pid=os.getpid(),
+        include_children=True,
+    )
+    load_defaults(profiler, use_perf=profiler_use_perf, use_gpu=profiler_use_gpu)
+
+    print("Starting profiler in background...")
+
+    profiler.start_background()
+
+
+def start_profile_sqd():
+    """
+    Starts a profiler operation in the background
+    """
+
+    global profiler, working_dir, temp_time
+
+    # Define the CSV file to store results
+
+    final_csv_name = "pna_exp_sqd_.csv"
 
     # Create the profiler directory if it doesn't exist
 
@@ -336,4 +364,33 @@ if __name__ == "__main__":
                 "execution_time": stop_time - start_time,
                 "time_milestones": mitigated_result.metadata.get("time_milestones", {}),
                 "noise_build_time": mitigated_result.metadata.get("noise_build_time", {}),
+            }, f, indent=4)
+
+        ##
+        # SQD Mitigation with IBM (open source)
+        ##
+
+        print("\nRunning SQD mitigation with IBM...")
+
+        technique_config = TechniqueConfig(
+            technique=QEMTechnique.SQD,
+            provider=QEMProvider.Qiskit.SQD,
+            technique_config=PECConfig(
+                max_num_samples=100
+            )
+        )
+
+        start_time = time.time()
+
+        mitigated_result = SQD_IBM(backend_info, technique_config).run(problem, pre_function=start_profile_sqd, post_function=stop_profile)
+
+        stop_time = time.time()
+
+        with open(f"{working_dir}/sqd_mitigated_result.json", "w") as f:
+            json.dump({
+                "result": mitigated_result.results[0].metadata,
+                "num_circuits_executed": mitigated_result.num_circuits_executed,
+                "execution_time": stop_time - start_time,
+                "run_time_s": mitigated_result.metadata.get("run_time_s", None),
+                "proc_time_s": mitigated_result.metadata.get("proc_time_s", None),
             }, f, indent=4)
