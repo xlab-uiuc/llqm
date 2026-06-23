@@ -1,7 +1,10 @@
+#!/home/ayushb/.pyenv/versions/qem-profiler-0.1/bin/python
+
 """
 Script for running the first set of motivational experiments 
 """
 
+import logging
 import argparse
 import json
 import os
@@ -21,13 +24,14 @@ from qem_profiler.src.techniques.zne.mitiq import ZNE_Mitiq
 from qem_profiler.src.techniques.pec.mitiq import PEC_Mitiq
 from qem_profiler.src.workloads.benchmarks.qasm_bench import QASMBenchmark
 
+logger = logging.getLogger(__name__)
 
 ###
 # Circuit Generation Parameters
 ###
 
 # Path to QASM programs to load
-qasm_path = "/home/ayushb/Github/qasm_programs/motivational_experiments/"
+qasm_programs_list = "/home/ayushb/Github/xlab/llqm/qem_profiler/experiments/programs.txt"
 
 ###
 # CPU Pinning Parameters
@@ -59,12 +63,14 @@ profiler_use_pcm = True
 ###
 
 # Name of the backend to execute on
-backend_name = "ibm_kingston"
+backends = ["ibm_kingston", "ibm_fez", "ibm_marrakesh"]
 
-# TODO (check): Check if this is the correct way to import the token
-# Import token from JSON file
+apikey_file = "/home/ayushb/Github/xlab/llqm/apikey.json"
+with open(apikey_file, "r") as f:
+    data = json.load(f)
 
-token = json.loads(open("owen_token.json").read())["token"]
+token = data["apikey"]
+logger.info("API Key fetched successfully.")
 
 # TODO update the working_dir to the output directory
 ###
@@ -108,7 +114,7 @@ def start_profile_zne():
         pid=os.getpid(),
         include_children=True,
     )
-    load_defaults(profiler, use_perf=profiler_use_perf, use_gpu=profiler_use_gpu)
+    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
 
     print("Starting profiler in background...")
 
@@ -135,7 +141,7 @@ def start_profile_pec():
         pid=os.getpid(),
         include_children=True,
     )
-    load_defaults(profiler, use_perf=profiler_use_perf, use_gpu=profiler_use_gpu)
+    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
 
     print("Starting profiler in background...")
 
