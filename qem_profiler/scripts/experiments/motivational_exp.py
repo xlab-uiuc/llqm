@@ -53,7 +53,8 @@ qasm_programs_list = "/home/ayushb/Github/xlab/llqm/qem_profiler/experiments/pro
 # Sampling interval in seconds
 profiler_interval_s = 1.0
 # Directory to store profiling CSV files
-profiler_output_dir = "pdata"
+from datetime import datetime
+profiler_output_dir = f"/home/ayushb/data/motivational_experiments/{datetime.now().strftime('%Y%m%d_%H%M%S')}"
 # Enable/disable specific collectors
 profiler_use_perf = True
 profiler_use_pcm = True
@@ -72,7 +73,6 @@ with open(apikey_file, "r") as f:
 token = data["apikey"]
 logger.info("API Key fetched successfully.")
 
-# TODO update the working_dir to the output directory
 ###
 # Temporary global variables
 ###
@@ -91,7 +91,7 @@ def stop_profile(*args, **kwargs):
 
     # Stop the profiler as we are done doing error mitigation
 
-    print("Stopping profiler...")
+    logger.warning("Stopping profiler...")
 
     profiler.stop()
 
@@ -116,7 +116,7 @@ def start_profile_zne():
     )
     load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
 
-    print("Starting profiler in background...")
+    logger.warning("Starting profiler in background...")
 
     profiler.start_background()
 
@@ -143,54 +143,58 @@ def start_profile_pec():
     )
     load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
 
-    print("Starting profiler in background...")
+    logger.info("Starting profiler in background...")
 
     profiler.start_background()
 
-
-def start_profile_sqd():
-    """
-    Starts a profiler operation in the background
-    """
-
-    global profiler, working_dir, temp_time
-
-    # Define the CSV file to store results
-
-    final_csv_name = "pna_exp_sqd.csv"
-
-    # Create the profiler directory if it doesn't exist
-
-    profiler = ResourceProfiler(
-        interval_s=profiler_interval_s,
-        output=final_csv_name,
-        output_dir=working_dir,
-        pid=os.getpid(),
-        include_children=True,
-    )
-    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
-
-    print("Starting profiler in background...")
-
-    profiler.start_background()
+# For later when sqd is enabled
+#def start_profile_sqd():
+#    """
+#    Starts a profiler operation in the background
+#    """
+#
+#    global profiler, working_dir, temp_time
+#
+#    # Define the CSV file to store results
+#
+#    final_csv_name = "pna_exp_sqd.csv"
+#
+#    # Create the profiler directory if it doesn't exist
+#
+#    profiler = ResourceProfiler(
+#        interval_s=profiler_interval_s,
+#        output=final_csv_name,
+#        output_dir=working_dir,
+#        pid=os.getpid(),
+#        include_children=True,
+#    )
+#    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
+#
+#    logger.info("Starting profiler in background...")
+#
+#    profiler.start_background()
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Run PNA experiments with resource profiling.")
-    parser.add_argument("--qasm-path", type=str, default=qasm_path, help="Path to QASM files.")
-    parser.add_argument("--path-file", type=str, help="Path to a text file containing paths to QASM files, one per line.")
-    parser.add_argument("--enable-pinning", action="store_true", help="Enable CPU core pinning for PNA workers.")
+    parser = argparse.ArgumentParser(description="Run motivational experiments with resource profiling.")
+    parser.add_argument("--qasm-path", type=str, help="Path to QASM files directory.")
+    parser.add_argument("--path-file", type=str, default=qasm_programs_list, help="Path to a text file containing paths to QASM files, one per line.")
+    parser.add_argument("--enable-pinning", action="store_true", help="Enable CPU core pinning for workers.")
     parser.add_argument("--simulate", action="store_true", help="Simulate circuits instead of running on QPUs.")
-    parser.add_argument("--backend-name", type=str, default=backend_name, help="Name of the backend to execute on.")
+    parser.add_argument("--backend-name", type=str, default=backends[0], help="Name of the backend to execute on.")
+    parser.add_argument("--verbose", action="store_true", help="Enable verbose logging.")
     return parser.parse_args()
 
 if __name__ == "__main__":
 
-    # TODO set logging level to INFO if verbose otherwise leave it as is
-
     # Parse command-line arguments
-
     args = parse_args()
+
+    # Set logging level based on verbose flag
+    if args.verbose:
+        logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+    else:
+        logging.basicConfig(level=logging.WARNING, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
     # Iterate over all qasm files recursively in the qasm_path directory
     progs = []
@@ -199,8 +203,10 @@ if __name__ == "__main__":
             for file in files:
                 if file.endswith(".qasm"):
                     qasm_file_path = os.path.join(root, file)
-                    print(f"Adding QASM file: {qasm_file_path}")
+                    logger.info(f"Adding QASM file: {qasm_file_path}")
                     progs.append(qasm_file_path)
+    elif not args.path_file:
+        args.path_file = qasm_programs_list
 
     if args.path_file:
         with open(args.path_file, "r") as f:
@@ -209,33 +215,36 @@ if __name__ == "__main__":
                 # Add the path to the git repository as the path is relative
                 qasm_file_path = os.path.join(os.path.dirname(args.path_file), qasm_file_path)
                 if os.path.isfile(qasm_file_path) and qasm_file_path.endswith(".qasm"):
-                    print(f"Adding QASM file from path file: {qasm_file_path}")
+                    logger.info(f"Adding QASM file from path file: {qasm_file_path}")
                     progs.append(qasm_file_path)
                 else:
-                    print(f"Warning: Invalid QASM file path in path file: {qasm_file_path}")
+                    logger.warning(f"Warning: Invalid QASM file path in path file: {qasm_file_path}")
+    
+    logger.info(f"Found {len(progs)} QASM files to process.")
+    logger.info(f"programs: {progs}")
 
-    # TODO fix output dir and put it there
     # Create profile directory, it will contain the different programs and methods we run
-    if not os.path.exists("pdata"):
-        os.makedirs("pdata")
-
+    output_base_dir = profiler_output_dir
+    if not os.path.exists(output_base_dir):
+        os.makedirs(output_base_dir, exist_ok=True)
+    
+    logger.info(f"Output directory: {output_base_dir}")
 
     ################################################################################################################
     ################################################################################################################
     ################################################################################################################
 
 
-    #TODO fix the backend setup
     ###
     # Backend Setup
     ###
 
-    backend_type = BackendType.IBM.AER_FROM_NOISE
-
     if args.simulate:
-        
         print("Simulation mode enabled. Circuits will be executed on a local simulator instead of real QPUs.")
         backend_type = BackendType.IBM.AER_FROM_NOISE
+    else:
+        print("Real QPU mode enabled. Circuits will be executed on real quantum hardware.")
+        backend_type = BackendType.IBM.REAL
 
     backend_config = BackendConfig(
         backend_name=args.backend_name,
@@ -258,8 +267,7 @@ if __name__ == "__main__":
         print(f"\n\n=== Running experiment for program: {prog} ===")
 
         # Define the new output directory for resource profiling
-
-        working_dir = f"pdata/{os.path.basename(prog).replace('.qasm', '')}"
+        working_dir = os.path.join(output_base_dir, os.path.basename(prog).replace('.qasm', ''))
 
         # Make sure the working directory exists
 
