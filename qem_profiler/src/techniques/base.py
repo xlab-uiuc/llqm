@@ -200,7 +200,7 @@ class NoMitigation(QEMTechniqueBase):
         assert(self.config.provider == QEMProvider.Custom.UNMITIGATED)
 
         transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, problem)
-        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, problem)
+        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
 
         return MitigatedResult(
             technique_provider=self.config.provider,
@@ -209,7 +209,7 @@ class NoMitigation(QEMTechniqueBase):
             mitigated_value=result.raw_result.data.evs,
             raw_value=result.raw_result.data.evs,
             std_error=result.raw_result.data.stds,
-            num_circuits_executed=len(problem.observable),
-            total_shots=problem.config.shots * len(problem.observable),
+            num_circuits_executed=len(transpiled_problem.observable),
+            total_shots=transpiled_problem.config.shots * len(transpiled_problem.observable),
             metadata={"technique": "none"},
         )
