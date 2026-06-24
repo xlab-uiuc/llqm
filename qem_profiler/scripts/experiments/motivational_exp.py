@@ -464,6 +464,9 @@ if __name__ == "__main__":
 
             mitigated_result = ZNE_Mitiq(backend_info, technique_config).run(problem)
 
+            # sleep for sometime to let profiler get results
+            time.sleep(5)
+
             stop_time = time.perf_counter() - baseline_time
 
             stop_profile()
@@ -565,6 +568,9 @@ if __name__ == "__main__":
             baseline_time = time.perf_counter()
 
             mitigated_result = PEC_Mitiq(backend_info, technique_config).run(problem)
+
+            # sleep for sometime to let profiler get results
+            time.sleep(5)
 
             stop_time = time.perf_counter() - baseline_time
 
