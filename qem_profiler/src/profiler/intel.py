@@ -40,7 +40,7 @@ class IntelPcmCollector(BaseProfiler):
             print("      Install: https://github.com/intel/pcm")
             return False
         cmd = [
-            "pcm",
+            "/usr/sbin/pcm",
             str(self._interval_s),
             f"-csv={self._csv_path}",
         ]
