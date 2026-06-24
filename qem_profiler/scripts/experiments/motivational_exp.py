@@ -27,6 +27,7 @@ from qem_profiler.src.techniques.base import NoMitigation
 from qem_profiler.src.profiler.profile import ResourceProfiler, load_defaults
 from qem_profiler.src.techniques.zne.mitiq import ZNE_Mitiq
 from qem_profiler.src.techniques.pec.mitiq import PEC_Mitiq
+from qem_profiler.src.utils.helpers import consolidate_execution_results
 from qem_profiler.src.workloads.benchmarks.qasm_bench import QASMBenchmark
 
 logger = logging.getLogger(__name__)
@@ -276,6 +277,7 @@ if __name__ == "__main__":
         ################################################################################################################
         ################################################################################################################
 
+
         # Iterate over each program we found
 
         for prog in progs:
@@ -347,6 +349,7 @@ if __name__ == "__main__":
             ################################################################################################################
             ################################################################################################################
 
+
             ##
             # Measurement Mitigation (TREX with IBM)
             # (Currently only IBM - single run)
@@ -390,6 +393,7 @@ if __name__ == "__main__":
             ################################################################################################################
             ################################################################################################################
 
+
             ##
             # ZNE Mitigation with IBM (closed source)
             # Skipped if running over simulator
@@ -406,8 +410,8 @@ if __name__ == "__main__":
                         folding_method=["global", "random"]   # Not used by IBM ZNE
                     ),
                     rem_config=REMConfig(
-                        enabled=True,
-                        technique=REMTechnique.QISKIT
+                        enabled=False,
+                        technique=None
                     )
                 )
 
@@ -418,7 +422,7 @@ if __name__ == "__main__":
                 stop_time = time.perf_counter() - baseline_time
 
                 result = mitigated_result.results[0]
-                with open(f"{working_dir}/zne_ibm_with_rem_result.json", "w") as f:
+                with open(f"{working_dir}/zne_ibm_result.json", "w") as f:
                     data = {
                         "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
                         "mitigated_value": float(mitigated_result.mitigated_value),
@@ -434,24 +438,23 @@ if __name__ == "__main__":
 
             ################################################################################################################
 
-
             ##
             # ZNE Mitigation with Mitiq (open source)
             ##
 
-            print("\nRunning ZNE mitigation with Mitiq...")
+            logging.warning("Running ZNE mitigation with Mitiq...")
 
             technique_config = TechniqueConfig(
                 technique=QEMTechnique.ZNE,
                 provider=QEMProvider.Mitiq.ZNE,
                 technique_config=ZNEConfig(
-                    scale_factors=[1.0, 1.5, 2.0, 2.5, 3.0],
+                    scale_factors=[1.0, 3.0, 5.0, 7.0],
                     extrapolator=["linear", "polynomial", "exponential", "richardson"],
                     folding_method=["global", "random"]
                 ),
                 rem_config=REMConfig(
-                    enabled=True,
-                    technique=REMTechnique.QISKIT
+                    enabled=False,
+                    technique=None
                 )
             )
 
@@ -468,30 +471,34 @@ if __name__ == "__main__":
             # Add the start time to the milestones
 
             execution_time_milestones = {"start": 0.0}
-            if hasattr(mitigated_result.metadata, 'time_milestones'):
+            if 'time_milestones' in mitigated_result.metadata:
                 for key, value in mitigated_result.metadata['time_milestones'].items():
                     execution_time_milestones[key] = value - baseline_time
             execution_time_milestones["end"] = stop_time
             execution_time_milestones["total"] = stop_time
 
-            with open(f"{working_dir}/zne_mitigated_result.json", "w") as f:
+            # Consolidated execution results:
+            execution_results = consolidate_execution_results(mitigated_result)
+            mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+            with open(f"{working_dir}/zne_mitiq_result.json", "w") as f:
                 data = {
                     "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
-                    "mitigated_value": float(mitigated_result.mitigated_value) if mitigated_result.mitigated_value is not None else None,
-                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity) if mitigated_result.mitigated_fidelity is not None else None,
-                    "job_id": result.job_id,
-                    "quantum_usage_data": result.quantum_usage_data,
-                    "backend_data": result.backend_data,
+                    "mitigated_value": float(mitigated_result.mitigated_value),
+                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                    "job_id": execution_results.job_ids,
+                    "quantum_usage_data": execution_results.quantum_usage_data,
+                    "backend_data": execution_results.backend_data,
                     "metadata": mitigated_result.metadata,
                     "execution_time_milestones": execution_time_milestones,
                 }
-                f.write(jsonpickle.encode(data, unpicklable=False, indent=4))  # type: ignore
                 f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
 
 
             ################################################################################################################
             ################################################################################################################
             ################################################################################################################
+
 
             ##
             # PEC Mitigation with IBM (closed source)
@@ -507,8 +514,8 @@ if __name__ == "__main__":
                         max_num_samples=100
                     ),
                     rem_config=REMConfig(
-                        enabled=True,
-                        technique=REMTechnique.QISKIT
+                        enabled=False,
+                        technique=None
                     )
                 )
 
@@ -519,7 +526,7 @@ if __name__ == "__main__":
                 stop_time = time.perf_counter() - baseline_time
 
                 result = mitigated_result.results[0]
-                with open(f"{working_dir}/pec_ibm_with_rem_result.json", "w") as f:
+                with open(f"{working_dir}/pec_ibm_result.json", "w") as f:
                     data = {
                         "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
                         "mitigated_value": float(mitigated_result.mitigated_value),
@@ -535,45 +542,57 @@ if __name__ == "__main__":
 
             ################################################################################################################
 
-
             ##
             # PEC Mitigation with Mitiq (open source)
             ##
 
-            print("\nRunning PEC mitigation with Mitiq...")
+            logging.warning("Running PEC mitigation with Mitiq...")
 
             technique_config = TechniqueConfig(
                 technique=QEMTechnique.PEC,
                 provider=QEMProvider.Mitiq.PEC,
                 technique_config=PECConfig(
                     max_num_samples=100
+                ),
+                rem_config=REMConfig(
+                    enabled=False,
+                    technique=None
                 )
             )
 
             start_profile_pec()
 
-            start_time = time.perf_counter()
+            baseline_time = time.perf_counter()
 
             mitigated_result = PEC_Mitiq(backend_info, technique_config).run(problem)
 
-            stop_time = time.perf_counter()
+            stop_time = time.perf_counter() - baseline_time
 
             stop_profile()
 
             # Add the start time to the milestones
 
-            if hasattr(mitigated_result.metadata, 'time_milestones'):
-                mitigated_result.metadata['time_milestones'].insert(0, start_time)
-                mitigated_result.metadata['time_milestones'].append(stop_time)
+            execution_time_milestones = {"start": 0.0}
+            if 'time_milestones' in mitigated_result.metadata:
+                for key, value in mitigated_result.metadata['time_milestones'].items():
+                    execution_time_milestones[key] = value - baseline_time
+            execution_time_milestones["end"] = stop_time
+            execution_time_milestones["total"] = stop_time
 
-            with open(f"{working_dir}/pec_mitigated_result.json", "w") as f:
+            # Consolidated execution results:
+            execution_results = consolidate_execution_results(mitigated_result)
+            mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+            with open(f"{working_dir}/pec_mitiq_result.json", "w") as f:
                 data = {
                     "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
-                    "mitigated_value": float(mitigated_result.mitigated_value) if mitigated_result.mitigated_value is not None else None,
-                    "num_circuits_executed": mitigated_result.num_circuits_executed,
-                    "execution_time": stop_time - start_time,
-                    "time_milestones": mitigated_result.metadata.get("time_milestones", {}),
-                    "noise_build_time": mitigated_result.metadata.get("noise_build_time", {}),
+                    "mitigated_value": float(mitigated_result.mitigated_value),
+                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                    "job_id": execution_results.job_ids,
+                    "quantum_usage_data": execution_results.quantum_usage_data,
+                    "backend_data": execution_results.backend_data,
+                    "metadata": mitigated_result.metadata,
+                    "execution_time_milestones": execution_time_milestones,
                 }
                 f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
 
