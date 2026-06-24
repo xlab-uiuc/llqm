@@ -16,6 +16,7 @@ from typing import Any
 import qiskit
 
 from qem_profiler.src.techniques.zne.ibm import ZNE_IBM
+from qem_profiler.src.techniques.pec.ibm import PEC_IBM
 from qem_profiler.src.utils.config import BackendConfig, BackendType
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.utils.config import (
@@ -310,7 +311,6 @@ if __name__ == "__main__":
             ##
             # No mitigation (only IBM - single run)
             ##
-
             logging.warning("Running unmitigated execution...")
             technique_config = TechniqueConfig(
                 technique=QEMTechnique.NONE,
@@ -392,6 +392,7 @@ if __name__ == "__main__":
 
             ##
             # ZNE Mitigation with IBM (closed source)
+            # Skipped if running over simulator
             ##
             if args.real:
                 logging.warning("Running Zero Noise Extrapolation (ZNE) + REM mitigated execution with IBM (closed source)...")
@@ -492,8 +493,48 @@ if __name__ == "__main__":
             ################################################################################################################
             ################################################################################################################
 
-            #TODO Add PEC Mitigation with IBM (closed source) run
+            ##
+            # PEC Mitigation with IBM (closed source)
             # Skipped if running over simulator
+            ##
+            if args.real:
+                logging.warning("Running Probabilistic Error Cancellation (PEC) + REM mitigated execution with IBM (closed source)...")
+
+                technique_config = TechniqueConfig(
+                    technique=QEMTechnique.PEC,
+                    provider=QEMProvider.Qiskit.PEC,
+                    technique_config=PECConfig(
+                        max_num_samples=100
+                    ),
+                    rem_config=REMConfig(
+                        enabled=True,
+                        technique=REMTechnique.QISKIT
+                    )
+                )
+
+                baseline_time = time.perf_counter()
+
+                mitigated_result = PEC_IBM(backend_info, technique_config).run(problem)
+
+                stop_time = time.perf_counter() - baseline_time
+
+                result = mitigated_result.results[0]
+                with open(f"{working_dir}/pec_ibm_with_rem_result.json", "w") as f:
+                    data = {
+                        "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                        "mitigated_value": float(mitigated_result.mitigated_value),
+                        "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                        "job_id": result.job_id,
+                        "quantum_usage_data": result.quantum_usage_data,
+                        "backend_data": result.backend_data,
+                        "metadata": mitigated_result.metadata,
+                        "execution_time_milestones": {"start": 0, "end": stop_time, "total": stop_time},
+                    }
+                    f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+                
+
+            ################################################################################################################
+
 
             ##
             # PEC Mitigation with Mitiq (open source)

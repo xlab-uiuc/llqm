@@ -71,9 +71,8 @@ class PEC_IBM(QEMTechniqueBase):
         if noise_gain:
             options.resilience.pec.noise_gain = noise_gain          # type: ignore[union-attr] 
 
-        problem.extra_params["estimator_options"] = options
         transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, problem)
-        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
+        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem, options)
 
         return MitigatedResult(
             technique_provider=self.config.provider,
