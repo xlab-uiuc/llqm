@@ -4,9 +4,9 @@ IBM Quantum Platform QPU Statistics Collector
 
 This script collects statistics for all IBM QPUs including:
 - Pending jobs (queue size)
-- 2Q error (median, mean, std dev)
-- Readout error (median, mean, std dev)
-- ID error (median, mean, std dev)
+- 2Q error (median, mean, std dev, percentiles: 25th, 75th, 90th, 95th, 99th)
+- Readout error (median, mean, std dev, percentiles: 25th, 75th, 90th, 95th, 99th)
+- ID error (median, mean, std dev, percentiles: 25th, 75th, 90th, 95th, 99th)
 
 Can be run as a cron job to collect stats periodically.
 
@@ -50,15 +50,29 @@ ALL_QPU_NAMES = [
 
 
 def calculate_statistics(values: List[float]) -> Dict[str, Optional[float]]:
-    """Calculate median, mean, and standard deviation for a list of values."""
+    """Calculate median, mean, standard deviation, and percentiles for a list of values."""
     if not values:
-        return {'median': None, 'mean': None, 'std': None}
+        return {
+            'median': None,
+            'mean': None,
+            'std': None,
+            'p25': None,
+            'p75': None,
+            'p90': None,
+            'p95': None,
+            'p99': None
+        }
     
     values_array = np.array(values)
     return {
         'median': float(np.median(values_array)),
         'mean': float(np.mean(values_array)),
-        'std': float(np.std(values_array))
+        'std': float(np.std(values_array)),
+        'p25': float(np.percentile(values_array, 25)),
+        'p75': float(np.percentile(values_array, 75)),
+        'p90': float(np.percentile(values_array, 90)),
+        'p95': float(np.percentile(values_array, 95)),
+        'p99': float(np.percentile(values_array, 99))
     }
 
 
@@ -179,14 +193,29 @@ def collect_qpu_stats(backend_name: str, accessible_backends: List) -> Optional[
     stats['2q_error_median'] = two_q_stats['median']
     stats['2q_error_mean'] = two_q_stats['mean']
     stats['2q_error_std'] = two_q_stats['std']
+    stats['2q_error_p25'] = two_q_stats['p25']
+    stats['2q_error_p75'] = two_q_stats['p75']
+    stats['2q_error_p90'] = two_q_stats['p90']
+    stats['2q_error_p95'] = two_q_stats['p95']
+    stats['2q_error_p99'] = two_q_stats['p99']
     
     stats['readout_error_median'] = readout_stats['median']
     stats['readout_error_mean'] = readout_stats['mean']
     stats['readout_error_std'] = readout_stats['std']
+    stats['readout_error_p25'] = readout_stats['p25']
+    stats['readout_error_p75'] = readout_stats['p75']
+    stats['readout_error_p90'] = readout_stats['p90']
+    stats['readout_error_p95'] = readout_stats['p95']
+    stats['readout_error_p99'] = readout_stats['p99']
     
     stats['id_error_median'] = id_stats['median']
     stats['id_error_mean'] = id_stats['mean']
     stats['id_error_std'] = id_stats['std']
+    stats['id_error_p25'] = id_stats['p25']
+    stats['id_error_p75'] = id_stats['p75']
+    stats['id_error_p90'] = id_stats['p90']
+    stats['id_error_p95'] = id_stats['p95']
+    stats['id_error_p99'] = id_stats['p99']
     
     # Add last update time and collection timestamp
     stats['last_update'] = properties.get('last_update_date', 'unknown')
@@ -278,8 +307,11 @@ def main():
     column_order = [
         'collected_at', 'name', 'region', 'pending_jobs',
         '2q_error_median', '2q_error_mean', '2q_error_std',
+        '2q_error_p25', '2q_error_p75', '2q_error_p90', '2q_error_p95', '2q_error_p99',
         'readout_error_median', 'readout_error_mean', 'readout_error_std',
+        'readout_error_p25', 'readout_error_p75', 'readout_error_p90', 'readout_error_p95', 'readout_error_p99',
         'id_error_median', 'id_error_mean', 'id_error_std',
+        'id_error_p25', 'id_error_p75', 'id_error_p90', 'id_error_p95', 'id_error_p99',
         'last_update'
     ]
     
