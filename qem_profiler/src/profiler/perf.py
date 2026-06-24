@@ -195,7 +195,7 @@ class PerfStatCollector(BaseProfiler):
                 text=True,
             )
         except FileNotFoundError:
-            print("  [!] perf not found — CPU hardware counters disabled.")
+            logging.error("  [!] perf not found — CPU hardware counters disabled.")
             return False
 
         # Give perf a moment to fail on permissions
@@ -205,12 +205,12 @@ class PerfStatCollector(BaseProfiler):
             if self._proc.stderr:
                 stderr_out = self._proc.stderr.read()
             if "Access" in stderr_out or "permission" in stderr_out.lower():
-                print(
+                logging.error(
                     "  [!] perf requires elevated privileges (perf_event_paranoid > 1).\n"
                     "      Run with sudo, or: echo 1 | sudo tee /proc/sys/kernel/perf_event_paranoid"
                 )
             else:
-                print(f"  [!] perf exited early:\n{stderr_out[:300]}")
+                logging.error(f"  [!] perf exited early:\n{stderr_out[:300]}")
             return False
 
         self._thread = threading.Thread(target=self._reader, daemon=True)
