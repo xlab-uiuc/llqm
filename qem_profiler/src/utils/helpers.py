@@ -228,7 +228,11 @@ def consolidate_execution_results(mitigated_result: MitigatedResult) -> Consolid
         if results[i].backend_data not in backend_data:
             backend_data.append(results[i].backend_data)
         
-        if quantum_usage_data["estimation"]:
+        if (quantum_usage_data["estimation"] and 
+            "quantum_seconds" in quantum_usage_data["estimation"] and
+            isinstance(quantum_usage_data["estimation"]["quantum_seconds"], float) and
+            "quantum_seconds" in results[i].quantum_usage_data["estimation"] and
+            isinstance(results[i].quantum_usage_data["estimation"]["quantum_seconds"], float)):
             quantum_usage_data["estimation"]["quantum_seconds"] += results[i].quantum_usage_data["estimation"]["quantum_seconds"]
         quantum_usage_data["actual"]["quantum_seconds"] += results[i].quantum_usage_data["actual"]["quantum_seconds"]
         quantum_usage_data["actual"]["seconds"] += results[i].quantum_usage_data["actual"]["seconds"]

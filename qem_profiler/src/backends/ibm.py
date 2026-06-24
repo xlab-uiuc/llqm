@@ -200,6 +200,7 @@ class IBMBackendProvider(BackendProvider):
         # Collecting the usage statistics:
         metrics = job.metrics()
         metadata = job.result()[0].metadata
+        logging.info(f"job_usage_estimation: {job.usage_estimation}")
         quantum_usage_data = {
             "estimation": None if isinstance(job, LocalRuntimeJob) else job.usage_estimation,
             "actual": metrics["usage"],
