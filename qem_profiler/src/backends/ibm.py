@@ -25,7 +25,7 @@ from qem_profiler.src.workloads.base import GeneratedProblem
 from qiskit_aer.noise import NoiseModel
 from qiskit_aer import AerSimulator
 from qiskit.transpiler import generate_preset_pass_manager
-from qiskit_ibm_runtime import SamplerV2 as Sampler
+from qiskit_ibm_runtime import EstimatorOptions, SamplerV2 as Sampler
 from qiskit_ibm_runtime import EstimatorV2 as Estimator
 
 logger = logging.getLogger(__name__)
@@ -148,18 +148,23 @@ class IBMBackendProvider(BackendProvider):
         exec_circuit = pm.run(circuit)
         exec_observable = problem.observable.apply_layout(exec_circuit.layout)
 
-        transpiled_problem = copy.copy(problem)
-        transpiled_problem.circuit = exec_circuit
-        transpiled_problem.observable = exec_observable
+        transpiled_problem = GeneratedProblem(
+            config=problem.config,
+            circuit=exec_circuit,
+            observable=exec_observable,
+            ideal_bitstring=problem.ideal_bitstring,
+            ideal_measurement_value=problem.ideal_measurement_value,
+            extra_params=problem.extra_params,
+        )
 
         return transpiled_problem
 
 
     @staticmethod
-    def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+    def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem, options: EstimatorOptions) -> ExecutionResult:
         """Execute the given problem on the provided backend and return measured observable results."""
         
-        options = problem.extra_params.get("estimator_options")
+        logging.info("Estimator options: ", options)
         if options:
             estimator = Estimator(mode=backend_info.backend, options=options)
         else:

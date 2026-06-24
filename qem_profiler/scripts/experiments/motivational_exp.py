@@ -15,6 +15,7 @@ from typing import Any
 
 import qiskit
 
+from qem_profiler.src.techniques.zne.ibm import ZNE_IBM
 from qem_profiler.src.utils.config import BackendConfig, BackendType
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.utils.config import (
@@ -310,8 +311,7 @@ if __name__ == "__main__":
             # No mitigation (only IBM - single run)
             ##
 
-            print("\nRunning unmitigated execution...")
-
+            logging.warning("Running unmitigated execution...")
             technique_config = TechniqueConfig(
                 technique=QEMTechnique.NONE,
                 provider=QEMProvider.Custom.UNMITIGATED,
@@ -353,7 +353,7 @@ if __name__ == "__main__":
             # #TODO - add open source implementation runs
             ##
 
-            print("\nRunning readout error mitigated execution...")
+            logging.warning("Running readout error mitigated execution...")
 
             technique_config = TechniqueConfig(
                 technique=QEMTechnique.NONE,
@@ -390,8 +390,49 @@ if __name__ == "__main__":
             ################################################################################################################
             ################################################################################################################
 
-            #TODO Add ZNE Mitigation with IBM (closed source) run
-            # Skipped if running over simulator
+            ##
+            # ZNE Mitigation with IBM (closed source)
+            ##
+            if args.real:
+                logging.warning("Running Zero Noise Extrapolation (ZNE) + REM mitigated execution with IBM (closed source)...")
+
+                technique_config = TechniqueConfig(
+                    technique=QEMTechnique.ZNE,
+                    provider=QEMProvider.Qiskit.ZNE,
+                    technique_config=ZNEConfig(
+                        scale_factors=[1.0, 3.0, 5.0, 7.0],
+                        extrapolator=["linear", "polynomial_degree_2", "exponential", "double_exponential"],
+                        folding_method=["global", "random"]   # Not used by IBM ZNE
+                    ),
+                    rem_config=REMConfig(
+                        enabled=True,
+                        technique=REMTechnique.QISKIT
+                    )
+                )
+
+                baseline_time = time.perf_counter()
+
+                mitigated_result = ZNE_IBM(backend_info, technique_config).run(problem)
+
+                stop_time = time.perf_counter() - baseline_time
+
+                result = mitigated_result.results[0]
+                with open(f"{working_dir}/zne_ibm_with_rem_result.json", "w") as f:
+                    data = {
+                        "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                        "mitigated_value": float(mitigated_result.mitigated_value),
+                        "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                        "job_id": result.job_id,
+                        "quantum_usage_data": result.quantum_usage_data,
+                        "backend_data": result.backend_data,
+                        "metadata": mitigated_result.metadata,
+                        "execution_time_milestones": {"start": 0, "end": stop_time, "total": stop_time},
+                    }
+                    f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+            ################################################################################################################
+
 
             ##
             # ZNE Mitigation with Mitiq (open source)

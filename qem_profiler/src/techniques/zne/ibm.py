@@ -87,16 +87,15 @@ class ZNE_IBM(QEMTechniqueBase):
                 options.resilience.zne_mitigation = True                    # type: ignore[union-attr]
 
 
-        problem.extra_params["estimator_options"] = options
         transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, problem)
-        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
+        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem, options)
 
         return MitigatedResult(
             technique_provider=self.config.provider,
             config=self.config,
             results=[result],
             mitigated_value=result.measurement_value,
-            raw_value=None,  # IBM doesn't easily expose unmitigated in same call
+            raw_value=result.raw_result.data.evs_noise_factors[0],  # IBM doesn't easily expose unmitigated in same call, inferring for extrapolated value
             std_error=result.raw_result.data.stds,
             mitigated_fidelity=result.fidelity,
             num_circuits_executed=len(transpiled_problem.observable) * len(scale_factors),
@@ -106,6 +105,7 @@ class ZNE_IBM(QEMTechniqueBase):
                 "provider": "ibm",
                 "scale_factors": scale_factors,
                 "extrapolator": extrapolator,
-                "rem": rem_cfg.enabled
+                "rem": rem_cfg.enabled,
+                "results_metadata": result.metadata
             },
         )

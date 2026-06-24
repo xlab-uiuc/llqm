@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import logging
 
+from qiskit_ibm_runtime import EstimatorOptions
+
 from qem_profiler.src.techniques.base import REMTechniqueBase
 from qem_profiler.src.workloads.base import GeneratedProblem
 from qem_profiler.src.backends.base import ExecutionResult
@@ -31,7 +33,8 @@ class TREX_IBM(REMTechniqueBase):
 
     def run(
         self,
-        problem: GeneratedProblem
+        problem: GeneratedProblem,
+        options: EstimatorOptions
     ) -> ExecutionResult:
         
         # Required mitigation
@@ -41,15 +44,12 @@ class TREX_IBM(REMTechniqueBase):
         from qem_profiler.src.backends.ibm import IBMBackendProvider
         from qiskit_ibm_runtime import EstimatorOptions
 
-        options = problem.extra_params.get("estimator_options", None)
-        if not (options and options.resilience_level == 2):
-            options = EstimatorOptions()
+        if not options.resilience_level == 2:             # type: ignore[misc]
             options.default_shots = problem.config.shots  # type: ignore[misc]
             # Set the resilience level to 1 (TREX error mitigation)
             # Might be overridden by specific QEM techniques if needed like ZNE
             options.resilience_level = 1                  # type: ignore[misc]
 
-        problem.extra_params["estimator_options"] = options
-        result = IBMBackendProvider.execute_estimator(self.backend_info, problem)
+        result = IBMBackendProvider.execute_estimator(self.backend_info, problem, options)
         result.metadata["measurement_mitigation"] = REMTechnique.QISKIT
         return result

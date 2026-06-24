@@ -13,7 +13,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, TYPE_CHECKING
 
-from qiskit_ibm_runtime import QiskitRuntimeService
+from qiskit_ibm_runtime import EstimatorOptions, QiskitRuntimeService
 
 if TYPE_CHECKING:
     from qiskit.providers import BackendV2
@@ -89,6 +89,6 @@ class BackendProvider(ABC):
 
     @staticmethod
     @abstractmethod
-    def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+    def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem, options: EstimatorOptions) -> ExecutionResult:
         """Execute a given problem on the provided backend and return observable values."""
         ...
