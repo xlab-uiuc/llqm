@@ -285,7 +285,7 @@ if __name__ == "__main__":
             logger.info(f"\n\n=== Running experiment for program: {prog} ===")
 
             # Define the new output directory for resource profiling
-            working_dir = os.path.join(output_base_dir, os.path.basename(prog).replace('.qasm', ''))
+            working_dir = os.path.join(output_base_dir, os.path.basename(backend_name), os.path.basename(prog).replace('.qasm', ''))
 
             # Make sure the working directory exists
 
