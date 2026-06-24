@@ -233,5 +233,5 @@ class NoMitigation(QEMTechniqueBase):
             mitigated_fidelity=result.fidelity,
             num_circuits_executed=len(transpiled_problem.observable),
             total_shots=transpiled_problem.config.shots * len(transpiled_problem.observable),
-            metadata={"technique": "none"},
+            metadata={"technique": "none", "results_metadata": result.metadata},
         )

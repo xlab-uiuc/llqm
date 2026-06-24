@@ -1,12 +1,13 @@
 #!/home/ayushb/.pyenv/versions/qem-profiler-0.1/bin/python
 
 """
-Script for running the first set of motivational experiments 
+Script for running the first set of motivational experiments
 """
 
 import logging
 import argparse
 import json
+import jsonpickle
 import os
 import time
 
@@ -14,10 +15,12 @@ from typing import Any
 
 import qiskit
 
-from qem_profiler.src.utils.config import ProblemConfig, WorkloadType
 from qem_profiler.src.utils.config import BackendConfig, BackendType
 from qem_profiler.src.backends.ibm import IBMBackendProvider
-from qem_profiler.src.utils.config import TechniqueConfig, QEMTechnique, QEMProvider, PECConfig, ZNEConfig
+from qem_profiler.src.utils.config import (
+    TechniqueConfig, QEMTechnique, QEMProvider, PECConfig, ZNEConfig,
+    ProblemConfig, REMConfig, WorkloadType, REMTechnique
+)
 from qem_profiler.src.techniques.base import NoMitigation
 from qem_profiler.src.profiler.profile import ResourceProfiler, load_defaults
 from qem_profiler.src.techniques.zne.mitiq import ZNE_Mitiq
@@ -180,8 +183,8 @@ def parse_args():
     parser.add_argument("--qasm-path", type=str, help="Path to QASM files directory.")
     parser.add_argument("--path-file", type=str, default=qasm_programs_list, help="Path to a text file containing paths to QASM files, one per line.")
     parser.add_argument("--enable-pinning", action="store_true", help="Enable CPU core pinning for workers.")
-    parser.add_argument("--simulate", action="store_true", help="Simulate circuits instead of running on QPUs.")
-    parser.add_argument("--backend-name", type=str, default=backends[0], help="Name of the backend to execute on.")
+    parser.add_argument("--real", action="store_true", default=False, help="Running on real QPUs instead of simulation.")
+    parser.add_argument("--backend-name", type=str, default="", help="Name of the backend to execute on.")
     parser.add_argument("--verbose", action="store_true", help="Enable verbose logging.")
     return parser.parse_args()
 
@@ -190,11 +193,27 @@ if __name__ == "__main__":
     # Parse command-line arguments
     args = parse_args()
 
-    # Set logging level based on verbose flag
-    if args.verbose:
-        logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-    else:
-        logging.basicConfig(level=logging.WARNING, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+    # Create profile directory first, it will contain the different programs and methods we run
+    output_base_dir = profiler_output_dir
+    if not os.path.exists(output_base_dir):
+        os.makedirs(output_base_dir, exist_ok=True)
+
+    # Set logging level based on verbose flag and configure file logging
+    log_file = os.path.join(output_base_dir, "motivational_experiments.log")
+    log_level = logging.INFO if args.verbose else logging.WARNING
+    
+    # Configure logging to write to both file and console
+    logging.basicConfig(
+        level=log_level,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+        handlers=[
+            logging.FileHandler(log_file),
+            logging.StreamHandler()
+        ]
+    )
+    
+    logger.info(f"Logging to file: {log_file}")
+    logger.info(f"Output directory: {output_base_dir}")
 
     # Iterate over all qasm files recursively in the qasm_path directory
     progs = []
@@ -205,8 +224,6 @@ if __name__ == "__main__":
                     qasm_file_path = os.path.join(root, file)
                     logger.info(f"Adding QASM file: {qasm_file_path}")
                     progs.append(qasm_file_path)
-    elif not args.path_file:
-        args.path_file = qasm_programs_list
 
     if args.path_file:
         with open(args.path_file, "r") as f:
@@ -223,13 +240,6 @@ if __name__ == "__main__":
     logger.info(f"Found {len(progs)} QASM files to process.")
     logger.info(f"programs: {progs}")
 
-    # Create profile directory, it will contain the different programs and methods we run
-    output_base_dir = profiler_output_dir
-    if not os.path.exists(output_base_dir):
-        os.makedirs(output_base_dir, exist_ok=True)
-    
-    logger.info(f"Output directory: {output_base_dir}")
-
     ################################################################################################################
     ################################################################################################################
     ################################################################################################################
@@ -239,190 +249,259 @@ if __name__ == "__main__":
     # Backend Setup
     ###
 
-    if args.simulate:
-        print("Simulation mode enabled. Circuits will be executed on a local simulator instead of real QPUs.")
-        backend_type = BackendType.IBM.AER_FROM_NOISE
-    else:
-        print("Real QPU mode enabled. Circuits will be executed on real quantum hardware.")
-        backend_type = BackendType.IBM.REAL
+    if args.backend_name:
+        backends = [args.backend_name]
 
-    backend_config = BackendConfig(
-        backend_name=args.backend_name,
-        apikey=token,
-        backend_type=backend_type,
-    )
+    for backend_name in backends:
+        if not args.real:
+            logger.warning("Simulation mode enabled. Circuits will be executed on a local simulator instead of real QPUs.")
+            backend_type = BackendType.IBM.AER_FROM_NOISE
+        else:
+            logger.warning("Real QPU mode enabled. Circuits will be executed on real quantum hardware.")
+            backend_type = BackendType.IBM.REAL_IBM
 
-    backend_info = IBMBackendProvider(backend_config).get_backend()
-    print(f"Backend Name: {backend_info.name}")
-
-
-    ################################################################################################################
-    ################################################################################################################
-    ################################################################################################################
-
-    # Iterate over each program we found
-
-    for prog in progs:
-
-        print(f"\n\n=== Running experiment for program: {prog} ===")
-
-        # Define the new output directory for resource profiling
-        working_dir = os.path.join(output_base_dir, os.path.basename(prog).replace('.qasm', ''))
-
-        # Make sure the working directory exists
-
-        if not os.path.exists(working_dir):
-            os.makedirs(working_dir, exist_ok=True)
-
-        ###
-        # Circuit Generation
-        ###
-
-        # Load the circuit from the QASM file
-
-        circuit = qiskit.QuantumCircuit.from_qasm_file(prog)
-
-        config = ProblemConfig(problem_type=WorkloadType.Benchmark.QASMBench, num_qubits=circuit.num_qubits, num_gates=circuit.size(), generate_mirror=True)        # problem = TrotterGenerator(config=config).generate()
-        problem = QASMBenchmark(config=config, qasm_file=prog).generate()
-        circuit = problem.circuit
-
-
-        ################################################################################################################
-        ################################################################################################################
-        ################################################################################################################
-
-
-        ##
-        # No mitigation
-        ##
-
-        print("\nRunning unmitigated execution...")
-
-        technique_config = TechniqueConfig(
-            technique=QEMTechnique.NONE,
-            provider=QEMProvider.Custom.UNMITIGATED,
-            technique_config=None
+        backend_config = BackendConfig(
+            backend_name=backend_name,
+            apikey=token,
+            backend_type=backend_type,
         )
 
-        start_time = time.time()
-
-        mitigated_result = NoMitigation(backend_info, technique_config).run(problem)
-
-        stop_time = time.time()
-
-        with open(f"{working_dir}/unmitigated_result.json", "w") as f:
-            json.dump({
-                "raw_value": mitigated_result.raw_value.tolist(),
-                "mitigated_value": mitigated_result.mitigated_value.tolist(),
-                "execution_time": stop_time - start_time,
-            }, f, indent=4)
+        backend_info = IBMBackendProvider(backend_config).get_backend()
+        logger.info(f"Backend Name: {backend_info.name}")
 
 
         ################################################################################################################
         ################################################################################################################
         ################################################################################################################
 
+        # Iterate over each program we found
 
-        #TODO
-        ##
-        # Measurement Mitigation (TREX with IBM)
-        ##
+        for prog in progs:
+
+            logger.info(f"\n\n=== Running experiment for program: {prog} ===")
+
+            # Define the new output directory for resource profiling
+            working_dir = os.path.join(output_base_dir, os.path.basename(prog).replace('.qasm', ''))
+
+            # Make sure the working directory exists
+
+            if not os.path.exists(working_dir):
+                os.makedirs(working_dir, exist_ok=True)
+
+            ###
+            # Circuit Generation
+            ###
+
+            # Load the circuit from the QASM file
+
+            circuit = qiskit.QuantumCircuit.from_qasm_file(prog)
+
+            config = ProblemConfig(problem_type=WorkloadType.Benchmark.QASMBench, num_qubits=circuit.num_qubits, num_gates=circuit.size(), generate_mirror=True)        # problem = TrotterGenerator(config=config).generate()
+            problem = QASMBenchmark(config=config, qasm_file=prog).generate()
+            circuit = problem.circuit
 
 
-        ################################################################################################################
-        ################################################################################################################
-        ################################################################################################################
+            ################################################################################################################
+            ################################################################################################################
+            ################################################################################################################
 
-        ##
-        # ZNE Mitigation with Mitiq (open source)
-        ##
 
-        print("\nRunning ZNE mitigation with Mitiq...")
+            ##
+            # No mitigation (only IBM - single run)
+            ##
 
-        technique_config = TechniqueConfig(
-            technique=QEMTechnique.ZNE,
-            provider=QEMProvider.Mitiq.ZNE,
-            technique_config=ZNEConfig(
-                scale_factors=[1.0, 1.5, 2.0, 2.5, 3.0],
-                extrapolator=["linear"],
-                folding_method=["global", "random"]
+            print("\nRunning unmitigated execution...")
+
+            technique_config = TechniqueConfig(
+                technique=QEMTechnique.NONE,
+                provider=QEMProvider.Custom.UNMITIGATED,
+                technique_config=None,
+                rem_config=REMConfig(
+                    enabled=False,
+                    technique=None
+                )
             )
-        )
 
-        start_profile_zne()
-        
-        start_time = time.time()
+            baseline_time = time.perf_counter()
 
-        mitigated_result = ZNE_Mitiq(backend_info, technique_config).run(problem)
+            mitigated_result = NoMitigation(backend_info, technique_config).run(problem)
 
-        stop_time = time.time()
+            stop_time = time.perf_counter() - baseline_time
 
-        stop_profile()
-
-        # Add the start time to the milestones
-
-        if hasattr(mitigated_result.metadata, 'time_milestones'):
-            mitigated_result.metadata['time_milestones'].insert(0, start_time)
-            mitigated_result.metadata['time_milestones'].append(stop_time)
-
-        with open(f"{working_dir}/zne_mitigated_result.json", "w") as f:
-            json.dump({
-                "raw_value": mitigated_result.raw_value,
-                "mitigated_value": mitigated_result.mitigated_value,
-                "num_circuits_executed": mitigated_result.num_circuits_executed,
-                "execution_time": stop_time - start_time,
-                "time_milestones": mitigated_result.metadata.get("time_milestones", {}),
-            }, f, indent=4)
+            result = mitigated_result.results[0]
+            with open(f"{working_dir}/unmitigated_result.json", "w") as f:
+                data = {
+                    "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                    "mitigated_value": float(mitigated_result.mitigated_value),
+                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                    "job_id": result.job_id,
+                    "quantum_usage_data": result.quantum_usage_data,
+                    "backend_data": result.backend_data,
+                    "metadata": mitigated_result.metadata,
+                    "execution_time_milestones": {"start": 0, "end": stop_time, "total": stop_time},
+                }
+                f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
 
 
-        ################################################################################################################
-        ################################################################################################################
-        ################################################################################################################
+            ################################################################################################################
+            ################################################################################################################
+            ################################################################################################################
 
-        ##
-        # PEC Mitigation with Mitiq (open source)
-        ##
 
-        print("\nRunning PEC mitigation with Mitiq...")
+            ##
+            # Measurement Mitigation (TREX with IBM)
+            # (Currently only IBM - single run)
+            # #TODO - add open source implementation runs
+            ##
 
-        technique_config = TechniqueConfig(
-            technique=QEMTechnique.PEC,
-            provider=QEMProvider.Mitiq.PEC,
-            technique_config=PECConfig(
-                max_num_samples=100
+            print("\nRunning readout error mitigated execution...")
+
+            technique_config = TechniqueConfig(
+                technique=QEMTechnique.NONE,
+                provider=QEMProvider.Custom.UNMITIGATED,
+                technique_config=None,
+                rem_config=REMConfig(
+                    enabled=True,
+                    technique=REMTechnique.QISKIT
+                )
             )
-        )
 
-        start_profile_pec()
+            baseline_time = time.perf_counter()
 
-        start_time = time.perf_counter()
+            mitigated_result = NoMitigation(backend_info, technique_config).run(problem)
 
-        mitigated_result = PEC_Mitiq(backend_info, technique_config).run(problem)
+            stop_time = time.perf_counter() - baseline_time
 
-        stop_time = time.perf_counter()
-
-        stop_profile()
-
-        # Add the start time to the milestones
-
-        if hasattr(mitigated_result.metadata, 'time_milestones'):
-            mitigated_result.metadata['time_milestones'].insert(0, start_time)
-            mitigated_result.metadata['time_milestones'].append(stop_time)
-
-        with open(f"{working_dir}/pec_mitigated_result.json", "w") as f:
-            json.dump({
-                "raw_value": mitigated_result.raw_value,
-                "mitigated_value": mitigated_result.mitigated_value,
-                "num_circuits_executed": mitigated_result.num_circuits_executed,
-                "execution_time": stop_time - start_time,
-                "time_milestones": mitigated_result.metadata.get("time_milestones", {}),
-                "noise_build_time": mitigated_result.metadata.get("noise_build_time", {}),
-            }, f, indent=4)
+            result = mitigated_result.results[0]
+            with open(f"{working_dir}/readout_error_mitigated_result.json", "w") as f:
+                data = {
+                    "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                    "mitigated_value": float(mitigated_result.mitigated_value) if mitigated_result.mitigated_value is not None else None,
+                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity) if mitigated_result.mitigated_fidelity is not None else None,
+                    "job_id": result.job_id,
+                    "quantum_usage_data": result.quantum_usage_data,
+                    "backend_data": result.backend_data,
+                    "metadata": mitigated_result.metadata,
+                    "execution_time_milestones": {"start": 0, "end": stop_time, "total": stop_time},
+                }
+                f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
 
 
-        ################################################################################################################
-        ################################################################################################################
-        ################################################################################################################
+
+
+            ################################################################################################################
+            ################################################################################################################
+            ################################################################################################################
+
+            #TODO Add ZNE Mitigation with IBM (closed source) run
+            # Skipped if running over simulator
+
+            ##
+            # ZNE Mitigation with Mitiq (open source)
+            ##
+
+            print("\nRunning ZNE mitigation with Mitiq...")
+
+            technique_config = TechniqueConfig(
+                technique=QEMTechnique.ZNE,
+                provider=QEMProvider.Mitiq.ZNE,
+                technique_config=ZNEConfig(
+                    scale_factors=[1.0, 1.5, 2.0, 2.5, 3.0],
+                    extrapolator=["linear", "polynomial", "exponential", "richardson"],
+                    folding_method=["global", "random"]
+                ),
+                rem_config=REMConfig(
+                    enabled=True,
+                    technique=REMTechnique.QISKIT
+                )
+            )
+
+            start_profile_zne()
+
+            baseline_time = time.perf_counter()
+
+            mitigated_result = ZNE_Mitiq(backend_info, technique_config).run(problem)
+
+            stop_time = time.perf_counter() - baseline_time
+
+            stop_profile()
+
+            # Add the start time to the milestones
+
+            execution_time_milestones = {"start": 0.0}
+            if hasattr(mitigated_result.metadata, 'time_milestones'):
+                for key, value in mitigated_result.metadata['time_milestones'].items():
+                    execution_time_milestones[key] = value - baseline_time
+            execution_time_milestones["end"] = stop_time
+            execution_time_milestones["total"] = stop_time
+
+            with open(f"{working_dir}/zne_mitigated_result.json", "w") as f:
+                data = {
+                    "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                    "mitigated_value": float(mitigated_result.mitigated_value) if mitigated_result.mitigated_value is not None else None,
+                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity) if mitigated_result.mitigated_fidelity is not None else None,
+                    "job_id": result.job_id,
+                    "quantum_usage_data": result.quantum_usage_data,
+                    "backend_data": result.backend_data,
+                    "metadata": mitigated_result.metadata,
+                    "execution_time_milestones": execution_time_milestones,
+                }
+                f.write(jsonpickle.encode(data, unpicklable=False, indent=4))  # type: ignore
+                f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+            ################################################################################################################
+            ################################################################################################################
+            ################################################################################################################
+
+            #TODO Add PEC Mitigation with IBM (closed source) run
+            # Skipped if running over simulator
+
+            ##
+            # PEC Mitigation with Mitiq (open source)
+            ##
+
+            print("\nRunning PEC mitigation with Mitiq...")
+
+            technique_config = TechniqueConfig(
+                technique=QEMTechnique.PEC,
+                provider=QEMProvider.Mitiq.PEC,
+                technique_config=PECConfig(
+                    max_num_samples=100
+                )
+            )
+
+            start_profile_pec()
+
+            start_time = time.perf_counter()
+
+            mitigated_result = PEC_Mitiq(backend_info, technique_config).run(problem)
+
+            stop_time = time.perf_counter()
+
+            stop_profile()
+
+            # Add the start time to the milestones
+
+            if hasattr(mitigated_result.metadata, 'time_milestones'):
+                mitigated_result.metadata['time_milestones'].insert(0, start_time)
+                mitigated_result.metadata['time_milestones'].append(stop_time)
+
+            with open(f"{working_dir}/pec_mitigated_result.json", "w") as f:
+                data = {
+                    "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                    "mitigated_value": float(mitigated_result.mitigated_value) if mitigated_result.mitigated_value is not None else None,
+                    "num_circuits_executed": mitigated_result.num_circuits_executed,
+                    "execution_time": stop_time - start_time,
+                    "time_milestones": mitigated_result.metadata.get("time_milestones", {}),
+                    "noise_build_time": mitigated_result.metadata.get("noise_build_time", {}),
+                }
+                f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+            ################################################################################################################
+            ################################################################################################################
+            ################################################################################################################
 
 
         # TODO Update SQD later
