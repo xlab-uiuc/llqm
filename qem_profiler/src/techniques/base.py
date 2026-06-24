@@ -204,6 +204,7 @@ class NoMeasurementMitigation(REMTechniqueBase):
 
         problem.extra_params["estimator_options"] = options
         result = IBMBackendProvider.execute_estimator(self.backend_info, problem)
+        result.metadata["measurement_mitigation"] = None
         return result
 
 

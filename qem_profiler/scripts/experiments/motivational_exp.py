@@ -347,7 +347,6 @@ if __name__ == "__main__":
             ################################################################################################################
             ################################################################################################################
 
-
             ##
             # Measurement Mitigation (TREX with IBM)
             # (Currently only IBM - single run)
@@ -376,8 +375,8 @@ if __name__ == "__main__":
             with open(f"{working_dir}/readout_error_mitigated_result.json", "w") as f:
                 data = {
                     "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
-                    "mitigated_value": float(mitigated_result.mitigated_value) if mitigated_result.mitigated_value is not None else None,
-                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity) if mitigated_result.mitigated_fidelity is not None else None,
+                    "mitigated_value": float(mitigated_result.mitigated_value),
+                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
                     "job_id": result.job_id,
                     "quantum_usage_data": result.quantum_usage_data,
                     "backend_data": result.backend_data,
@@ -385,8 +384,6 @@ if __name__ == "__main__":
                     "execution_time_milestones": {"start": 0, "end": stop_time, "total": stop_time},
                 }
                 f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
-
-
 
 
             ################################################################################################################
