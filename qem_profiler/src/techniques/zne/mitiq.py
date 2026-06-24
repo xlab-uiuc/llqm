@@ -18,6 +18,8 @@ from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 from mitiq.zne.inference import BatchedFactory
 
+from qiskit_ibm_runtime import EstimatorOptions
+
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.utils.helpers import fidelity_calculation
 from qem_profiler.src.workloads.base import GeneratedProblem
@@ -37,8 +39,6 @@ class ZNE_Mitiq(QEMTechniqueBase):
     def run(
         self,
         problem: GeneratedProblem,
-        pre_function: Callable[[BatchedFactory, Any, float], None] | None = None,
-        post_function: Callable[[BatchedFactory, Any, float], None] | None = None,
     ) -> MitigatedResult:
 
         assert(self.config.technique == QEMTechnique.ZNE)
@@ -57,7 +57,7 @@ class ZNE_Mitiq(QEMTechniqueBase):
             RichardsonFactory,
         )
 
-        time_milestones = []
+        time_milestones = {}
 
         zne_cfg = self.config.technique_config
 
@@ -120,7 +120,8 @@ class ZNE_Mitiq(QEMTechniqueBase):
             )
 
             transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, updated_problem)
-            result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
+            options = EstimatorOptions()
+            result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem, options)
             results.append(result)
             return result.measurement_value
 
@@ -139,42 +140,38 @@ class ZNE_Mitiq(QEMTechniqueBase):
         qpu_times = {}
         for folding_method in folding_methods:
             # Generate the 3 scaled circuits for the current folding method
+            time_milestones["start_folding"] = time.perf_counter()
             folded_circuits = [folding_method(problem.circuit, s) for s in scale_factors]
-
-            time_milestones.append(time.perf_counter())
+            time_milestones["end_folding"] = time.perf_counter()
 
             # Execute the circuits on IBM hardware.
+            time_milestones["start_executions"] = time.perf_counter()
             expectation_values = [estimator_executor(circuit) for circuit in folded_circuits]
-
-            time_milestones.append(time.perf_counter())
+            time_milestones["end_executions"] = time.perf_counter()
 
             # Store the results so they can be reused
             qpu_results[folding_method.__name__] = expectation_values
         
+
+        time_milestones["start_extrapolation"] = time.perf_counter()
 
         # After circuit executions, perform extrapolation
         for fold_name, exp_vals in qpu_results.items():
             for factory in factories:
                 try:
 
-                    pre_function(factory, fold_name, exp_vals) if pre_function else None
-
-                    time_milestones.append(time.perf_counter())
-
                     if isinstance(factory, PolyFactory):
                         mitigated_value = factory.extrapolate(scale_factors, exp_vals, 2) # type: ignore
                     else:
                         mitigated_value = factory.extrapolate(scale_factors, exp_vals)
-
-                    time_milestones.append(time.perf_counter())
-
-                    post_function(factory, fold_name, exp_vals) if post_function else None
 
                 except Exception as e:
                     logger.error("Error occurred while extrapolating for %s with %s: %s", fold_name, factory.__class__.__name__, e)
                     continue
 
                 mitigated_values.append(mitigated_value)
+
+        time_milestones["end_extrapolation"] = time.perf_counter()
 
         #   def make_profiled_folder(folding_method, factory):
         #       """Wrap a mitiq folding method so pre/post callbacks bracket each
