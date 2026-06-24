@@ -2,6 +2,7 @@
 Components for profiling Intel hardware    
 """
 
+import logging
 import subprocess
 import threading
 import time
@@ -11,6 +12,7 @@ from pathlib import Path
 from .utils import cmd_exists
 from.base import BaseProfiler
 
+logger = logging.getLogger(__name__)
 
 class IntelPcmCollector(BaseProfiler):
     """
@@ -35,12 +37,15 @@ class IntelPcmCollector(BaseProfiler):
         self._thread: threading.Thread | None = None
 
     def start(self) -> bool:
-        if not cmd_exists("pcm"):
-            print("  [!] pcm (Intel PCM) not found — Intel uncore metrics disabled.")
-            print("      Install: https://github.com/intel/pcm")
+        # Check if pcm command exists without running it
+        pcm_path = "/usr/sbin/pcm"
+        if not cmd_exists(pcm_path):
+            logger.warning("  [!] pcm (Intel PCM) not found — Intel uncore metrics disabled.")
+            logger.warning("      Install: https://github.com/intel/pcm")
             return False
+        
         cmd = [
-            "/usr/sbin/pcm",
+            pcm_path,
             str(self._interval_s),
             f"-csv={self._csv_path}",
         ]
@@ -50,12 +55,13 @@ class IntelPcmCollector(BaseProfiler):
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-        except FileNotFoundError:
+        except (FileNotFoundError, PermissionError) as e:
+            logger.warning(f"  [!] Failed to start pcm: {e}")
             return False
 
         time.sleep(1.5)
         if self._proc.poll() is not None:
-            print("  [!] pcm exited unexpectedly (may need sudo).")
+            logger.warning("  [!] pcm exited unexpectedly (may need sudo).")
             return False
 
         self._thread = threading.Thread(target=self._reader, daemon=True)

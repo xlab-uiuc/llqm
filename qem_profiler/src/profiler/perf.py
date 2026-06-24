@@ -2,6 +2,7 @@
 Profiler that utilizes metrics from the linux perf program. 
 """
 
+import logging
 import subprocess
 import re
 import threading
@@ -10,7 +11,7 @@ import time
 from .utils import CPUVendor, detect_cpu_vendor
 from .base import BaseProfiler
 
-
+logger = logging.getLogger(__name__)
 class PerfStatCollector(BaseProfiler):
     """
     Runs 'perf stat -I <ms> -a' in the background and exposes the latest
@@ -200,7 +201,9 @@ class PerfStatCollector(BaseProfiler):
         # Give perf a moment to fail on permissions
         time.sleep(0.5)
         if self._proc.poll() is not None:
-            stderr_out = self._proc.stderr.read()
+            stderr_out = ""
+            if self._proc.stderr:
+                stderr_out = self._proc.stderr.read()
             if "Access" in stderr_out or "permission" in stderr_out.lower():
                 print(
                     "  [!] perf requires elevated privileges (perf_event_paranoid > 1).\n"
@@ -333,41 +336,51 @@ class PerfStatCollector(BaseProfiler):
             self._latest = data
 
     def _reader(self):
-        for line in self._proc.stderr:
-            m = self._LINE_RE.match(line)
-            if not m:
-                continue
-            ts, raw_val, raw_event = m.group(1), m.group(2), m.group(3)
-            event = self._normalize_event(raw_event)
-            if event.removeprefix(self.PREFIX) not in self.EVENTS:
-                continue
+        if not self._proc or not self._proc.stderr:
+            logging.error("No stderr stream from perf")
+            return
+        
+        try:
+            for line in self._proc.stderr:
+                m = self._LINE_RE.match(line)
+                if not m:
+                    continue
+                ts, raw_val, raw_event = m.group(1), m.group(2), m.group(3)
+                event = self._normalize_event(raw_event)
+                if event.removeprefix(self.PREFIX) not in self.EVENTS:
+                    continue
 
-            # New timestamp → flush the previous interval
-            if self._pending_ts is not None and ts != self._pending_ts:
-                self._flush()
-                self._pending = {}
+                # New timestamp → flush the previous interval
+                if self._pending_ts is not None and ts != self._pending_ts:
+                    self._flush()
+                    self._pending = {}
 
-            self._pending_ts = ts
-            try:
-                val = int(raw_val.replace(",", ""))
-            except ValueError:
-                val = None
+                self._pending_ts = ts
+                try:
+                    val = int(raw_val.replace(",", ""))
+                except ValueError:
+                    val = None
 
-            # Accumulate across CPU clusters (hybrid CPUs emit one line per cluster)
-            if event in self._pending and self._pending[event] is not None:
-                if val is not None:
-                    self._pending[event] += val
-            else:
-                self._pending[event] = val
+                # Accumulate across CPU clusters (hybrid CPUs emit one line per cluster)
+                if event in self._pending and self._pending[event] is not None:
+                    if val is not None:
+                        self._pending[event] += val
+                else:
+                    self._pending[event] = val
+        except (ValueError, AttributeError) as e:
+            logging.error(f"No stderr stream from perf, error: {e}")
+            # Handle cases where stderr is closed or process terminated
 
     def get(self) -> dict:
         with self._lock:
             return dict(self._latest)
 
-    def stop(self):
+    def stop(self) -> bool:
         if self._proc:
             self._proc.terminate()
             try:
                 self._proc.wait(timeout=3)
+                return True
             except subprocess.TimeoutExpired:
                 self._proc.kill()
+        return False

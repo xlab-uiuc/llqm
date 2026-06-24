@@ -164,7 +164,7 @@ class IBMBackendProvider(BackendProvider):
     def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem, options: EstimatorOptions) -> ExecutionResult:
         """Execute the given problem on the provided backend and return measured observable results."""
         
-        logging.info("Estimator options: ", options)
+        logging.info(f"Estimator options: {options}")
         if options:
             estimator = Estimator(mode=backend_info.backend, options=options)
         else:
