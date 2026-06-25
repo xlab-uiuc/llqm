@@ -280,3 +280,101 @@ def consolidate_execution_results(mitigated_result: MitigatedResult) -> Consolid
         quantum_usage_data=quantum_usage_data,
         metadata=metadata
     )
+
+
+def patch_estimation_in_result_file(
+    result_path: str,
+    service: Any,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Back-fill ``quantum_usage_data.estimation`` in a saved result JSON.
+
+    IBM writes ``estimated_running_time_seconds`` asynchronously after a job
+    completes.  For short/fast jobs it is often absent when the profiler saves
+    results.  This utility re-fetches the value from each ``job_id`` stored in
+    the result file and patches the ``estimation`` field in-place.
+
+    Parameters
+    ----------
+    result_path:
+        Path to a ``*_result.json`` file produced by the profiler.
+    service:
+        An authenticated ``QiskitRuntimeService`` instance.
+    dry_run:
+        If True, return the patched dict without writing it to disk.
+
+    Returns
+    -------
+    The (possibly updated) result dict.  ``estimation.quantum_seconds`` will be
+    the sum over all job IDs when more than one job contributed to the result.
+    The key ``estimation.patched_job_ids`` lists which job IDs contributed.
+
+    Usage example
+    -------------
+    ::
+
+        from qiskit_ibm_runtime import QiskitRuntimeService
+        from qem_profiler.src.utils.helpers import patch_estimation_in_result_file
+
+        service = QiskitRuntimeService(token="...")
+        patch_estimation_in_result_file("path/to/zne_mitiq_result.json", service)
+    """
+    import json as _json
+
+    with open(result_path) as fh:
+        result = _json.load(fh)
+
+    job_ids = result.get("job_id")
+    if job_ids is None:
+        logger.warning("patch_estimation: no 'job_id' key in %s — nothing to patch.", result_path)
+        return result
+
+    if not isinstance(job_ids, list):
+        job_ids = [job_ids]
+
+    total_qs: float = 0.0
+    patched_ids: list[str] = []
+    failed_ids: list[str] = []
+
+    for jid in job_ids:
+        try:
+            job = service.job(jid)
+            est = job.usage_estimation  # calls job_get() — field settled by now
+            qs = est.get("quantum_seconds")
+            if qs is not None:
+                total_qs += float(qs)
+                patched_ids.append(jid)
+            else:
+                logger.warning(
+                    "patch_estimation: job %s still has no estimated_running_time_seconds.", jid
+                )
+                failed_ids.append(jid)
+        except Exception as exc:
+            logger.warning("patch_estimation: could not fetch job %s: %s", jid, exc)
+            failed_ids.append(jid)
+
+    if not patched_ids:
+        logger.warning(
+            "patch_estimation: no estimation data obtained from any job_id in %s.", result_path
+        )
+        return result
+
+    result.setdefault("quantum_usage_data", {})["estimation"] = {
+        "quantum_seconds": total_qs,
+        "patched_job_ids": patched_ids,
+        **({"failed_job_ids": failed_ids} if failed_ids else {}),
+    }
+    logger.info(
+        "patch_estimation: %s → estimation.quantum_seconds=%.3fs from %d job(s)%s",
+        result_path,
+        total_qs,
+        len(patched_ids),
+        f" ({len(failed_ids)} failed)" if failed_ids else "",
+    )
+
+    if not dry_run:
+        with open(result_path, "w") as fh:
+            _json.dump(result, fh, indent=2)
+
+    return result

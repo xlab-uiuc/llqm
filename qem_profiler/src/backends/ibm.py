@@ -132,8 +132,6 @@ def _poll_for_complete_usage(job: Any, poll_interval: float = _USAGE_POLL_INTERV
     return metrics
 
 
-
-
 class IBMBackendProvider(BackendProvider):
     """Provision any of the four IBM-related backend kinds."""
 
@@ -282,20 +280,14 @@ class IBMBackendProvider(BackendProvider):
         # We poll briefly (up to _USAGE_POLL_MAX_S for status="complete" before
         # giving up and falling back to bss.seconds / wall-clock time.
         metrics = _poll_for_complete_usage(job)
-        # usage_estimation calls job_get() which reads estimated_running_time_seconds.
-        # IBM populates this field for all open-plan jobs, but it is set by the
-        # scheduler *before* the job runs, so it may be absent for jobs that were
-        # dispatched quickly (queue time < a few seconds).  The SDK caches the first
-        # non-empty dict it receives, so we force a fresh read by resetting the
-        # internal cache when the result is None, giving IBM a second chance.
-        if not isinstance(job, LocalRuntimeJob):
-            estimation = job.usage_estimation
-            if estimation.get("quantum_seconds") is None:
-                # Reset the SDK cache so the next access re-fetches from the API.
-                job._usage_estimation = {}
-                estimation = job.usage_estimation
-        else:
-            estimation = None
+        # usage_estimation reads estimated_running_time_seconds from job_get().
+        # IBM writes this field asynchronously *after* the job reaches DONE, so it
+        # is frequently absent for fast/short jobs fetched immediately after result().
+        # We store None here and rely on patch_estimation_in_result_file() (in
+        # qem_profiler.src.utils.helpers) to back-fill the value from each job_id
+        # once IBM has settled the field (usually minutes later).  The job_id is
+        # always saved in the result JSON so the patch is lossless and idempotent.
+        estimation = None if isinstance(job, LocalRuntimeJob) else job.usage_estimation
         metadata = primitive_result.metadata
         quantum_usage_data = {
             "estimation": estimation,
