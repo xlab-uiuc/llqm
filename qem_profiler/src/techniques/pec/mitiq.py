@@ -126,10 +126,11 @@ class PEC_Mitiq(QEMTechniqueBase):
                 extra_params=transpiled_problem.extra_params,
             )
 
+            new_transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, updated_problem)
             options = EstimatorOptions()
             result = REMTechniqueBase.call_method(self.backend_info,
                                                             self.config.rem_config,
-                                                            updated_problem,
+                                                            new_transpiled_problem,
                                                             options)
             results.append(result)
             
