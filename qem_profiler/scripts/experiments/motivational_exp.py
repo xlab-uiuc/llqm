@@ -189,6 +189,13 @@ def parse_args():
     parser.add_argument("--real", action="store_true", default=False, help="Running on real QPUs instead of simulation.")
     parser.add_argument("--backend-name", type=str, default="", help="Name of the backend to execute on.")
     parser.add_argument("--verbose", action="store_true", help="Enable verbose logging.")
+    parser.add_argument("--mitiq-runs", action="store_true", default=False, help="Enable the mitiq (open source) error mitigation runs without the profiler")
+    parser.add_argument("--ibm-runs", action="store_true", default=False, help="Enable the ibm (closed source) error mitigation runs")
+    parser.add_argument("--zne-runs", action="store_true", default=False, help="Enable the zne error mitigation runs")
+    parser.add_argument("--pec-runs", action="store_true", default=False, help="Enable the pec error mitigation runs")
+    parser.add_argument("--profiler-runs", action="store_true", default=False, help="Enable the mitiq runs with the profiler")
+    parser.add_argument("--unmitigated", action="store_true", default=False, help="Enable the unmitigated runs")
+    parser.add_argument("--measurement-mitigated", action="store_true", default=False, help="Enable the measurement mitigated runs")
     return parser.parse_args()
 
 if __name__ == "__main__":
@@ -313,102 +320,12 @@ if __name__ == "__main__":
             ##
             # No mitigation (only IBM - single run)
             ##
-            logging.warning("Running unmitigated execution...")
-            technique_config = TechniqueConfig(
-                technique=QEMTechnique.NONE,
-                provider=QEMProvider.Custom.UNMITIGATED,
-                technique_config=None,
-                rem_config=REMConfig(
-                    enabled=False,
-                    technique=None
-                )
-            )
-
-            baseline_time = time.perf_counter()
-
-            mitigated_result = NoMitigation(backend_info, technique_config).run(problem)
-
-            stop_time = time.perf_counter() - baseline_time
-
-            result = mitigated_result.results[0]
-            with open(f"{working_dir}/unmitigated_result.json", "w") as f:
-                data = {
-                    "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
-                    "mitigated_value": float(mitigated_result.mitigated_value),
-                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
-                    "job_id": result.job_id,
-                    "quantum_usage_data": result.quantum_usage_data,
-                    "backend_data": result.backend_data,
-                    "metadata": mitigated_result.metadata,
-                    "execution_time_milestones": {"start": 0, "end": stop_time, "total": stop_time},
-                }
-                f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
-
-
-            ################################################################################################################
-            ################################################################################################################
-            ################################################################################################################
-
-
-            ##
-            # Measurement Mitigation (TREX with IBM)
-            # (Currently only IBM - single run)
-            # #TODO - add open source implementation runs
-            ##
-
-            logging.warning("Running readout error mitigated execution...")
-
-            technique_config = TechniqueConfig(
-                technique=QEMTechnique.NONE,
-                provider=QEMProvider.Custom.UNMITIGATED,
-                technique_config=None,
-                rem_config=REMConfig(
-                    enabled=True,
-                    technique=REMTechnique.QISKIT
-                )
-            )
-
-            baseline_time = time.perf_counter()
-
-            mitigated_result = NoMitigation(backend_info, technique_config).run(problem)
-
-            stop_time = time.perf_counter() - baseline_time
-
-            result = mitigated_result.results[0]
-            with open(f"{working_dir}/readout_error_mitigated_result.json", "w") as f:
-                data = {
-                    "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
-                    "mitigated_value": float(mitigated_result.mitigated_value),
-                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
-                    "job_id": result.job_id,
-                    "quantum_usage_data": result.quantum_usage_data,
-                    "backend_data": result.backend_data,
-                    "metadata": mitigated_result.metadata,
-                    "execution_time_milestones": {"start": 0, "end": stop_time, "total": stop_time},
-                }
-                f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
-
-
-            ################################################################################################################
-            ################################################################################################################
-            ################################################################################################################
-
-
-            ##
-            # ZNE Mitigation with IBM (closed source)
-            # Skipped if running over simulator
-            ##
-            if args.real:
-                logging.warning("Running Zero Noise Extrapolation (ZNE) + REM mitigated execution with IBM (closed source)...")
-
+            if args.unmitigated:
+                logging.warning("Running unmitigated execution...")
                 technique_config = TechniqueConfig(
-                    technique=QEMTechnique.ZNE,
-                    provider=QEMProvider.Qiskit.ZNE,
-                    technique_config=ZNEConfig(
-                        scale_factors=[1.0, 3.0, 5.0, 7.0],
-                        extrapolator=["linear", "polynomial_degree_2", "exponential", "double_exponential"],
-                        folding_method=["global", "random"]   # Not used by IBM ZNE
-                    ),
+                    technique=QEMTechnique.NONE,
+                    provider=QEMProvider.Custom.UNMITIGATED,
+                    technique_config=None,
                     rem_config=REMConfig(
                         enabled=False,
                         technique=None
@@ -417,12 +334,12 @@ if __name__ == "__main__":
 
                 baseline_time = time.perf_counter()
 
-                mitigated_result = ZNE_IBM(backend_info, technique_config).run(problem)
+                mitigated_result = NoMitigation(backend_info, technique_config).run(problem)
 
                 stop_time = time.perf_counter() - baseline_time
 
                 result = mitigated_result.results[0]
-                with open(f"{working_dir}/zne_ibm_result.json", "w") as f:
+                with open(f"{working_dir}/unmitigated_result.json", "w") as f:
                     data = {
                         "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
                         "mitigated_value": float(mitigated_result.mitigated_value),
@@ -437,65 +354,48 @@ if __name__ == "__main__":
 
 
             ################################################################################################################
+            ################################################################################################################
+            ################################################################################################################
 
-            ##
-            # ZNE Mitigation with Mitiq (open source)
-            ##
 
-            logging.warning("Running ZNE mitigation with Mitiq...")
+            if args.measurement_mitigated:
+                ##
+                # Measurement Mitigation (TREX with IBM)
+                # (Currently only IBM - single run)
+                # #TODO - add open source implementation runs
+                ##
 
-            technique_config = TechniqueConfig(
-                technique=QEMTechnique.ZNE,
-                provider=QEMProvider.Mitiq.ZNE,
-                technique_config=ZNEConfig(
-                    scale_factors=[1.0, 3.0, 5.0, 7.0],
-                    extrapolator=["linear", "polynomial", "exponential", "richardson"],
-                    folding_method=["global", "random"]
-                ),
-                rem_config=REMConfig(
-                    enabled=False,
-                    technique=None
+                logging.warning("Running readout error mitigated execution...")
+
+                technique_config = TechniqueConfig(
+                    technique=QEMTechnique.NONE,
+                    provider=QEMProvider.Custom.UNMITIGATED,
+                    technique_config=None,
+                    rem_config=REMConfig(
+                        enabled=True,
+                        technique=REMTechnique.QISKIT
+                    )
                 )
-            )
 
-            start_profile_zne()
+                baseline_time = time.perf_counter()
 
-            baseline_time = time.perf_counter()
+                mitigated_result = NoMitigation(backend_info, technique_config).run(problem)
 
-            mitigated_result = ZNE_Mitiq(backend_info, technique_config).run(problem)
+                stop_time = time.perf_counter() - baseline_time
 
-            # sleep for sometime to let profiler get results
-            time.sleep(5)
-
-            stop_time = time.perf_counter() - baseline_time
-
-            stop_profile()
-
-            # Add the start time to the milestones
-
-            execution_time_milestones = {"start": 0.0}
-            if 'time_milestones' in mitigated_result.metadata:
-                for key, value in mitigated_result.metadata['time_milestones'].items():
-                    execution_time_milestones[key] = value - baseline_time
-            execution_time_milestones["end"] = stop_time
-            execution_time_milestones["total"] = stop_time
-
-            # Consolidated execution results:
-            execution_results = consolidate_execution_results(mitigated_result)
-            mitigated_result.metadata["results_metadata"] = execution_results.metadata
-
-            with open(f"{working_dir}/zne_mitiq_result.json", "w") as f:
-                data = {
-                    "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
-                    "mitigated_value": float(mitigated_result.mitigated_value),
-                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
-                    "job_id": execution_results.job_ids,
-                    "quantum_usage_data": execution_results.quantum_usage_data,
-                    "backend_data": execution_results.backend_data,
-                    "metadata": mitigated_result.metadata,
-                    "execution_time_milestones": execution_time_milestones,
-                }
-                f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+                result = mitigated_result.results[0]
+                with open(f"{working_dir}/readout_error_mitigated_result.json", "w") as f:
+                    data = {
+                        "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                        "mitigated_value": float(mitigated_result.mitigated_value),
+                        "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                        "job_id": result.job_id,
+                        "quantum_usage_data": result.quantum_usage_data,
+                        "backend_data": result.backend_data,
+                        "metadata": mitigated_result.metadata,
+                        "execution_time_milestones": {"start": 0, "end": stop_time, "total": stop_time},
+                    }
+                    f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
 
 
             ################################################################################################################
@@ -503,16 +403,227 @@ if __name__ == "__main__":
             ################################################################################################################
 
 
-            ##
-            # PEC Mitigation with IBM (closed source)
-            # Skipped if running over simulator
-            ##
-            if args.real:
-                logging.warning("Running Probabilistic Error Cancellation (PEC) + REM mitigated execution with IBM (closed source)...")
+            if args.zne_runs and args.ibm_runs:
+                ##
+                # ZNE Mitigation with IBM (closed source)
+                # Skipped if running over simulator
+                ##
+                if args.real:
+                    logging.warning("Running Zero Noise Extrapolation (ZNE) execution with IBM (closed source)...")
+
+                    technique_config = TechniqueConfig(
+                        technique=QEMTechnique.ZNE,
+                        provider=QEMProvider.Qiskit.ZNE,
+                        technique_config=ZNEConfig(
+                            scale_factors=[1.0, 3.0, 5.0, 7.0],
+                            extrapolator=["linear", "polynomial_degree_2", "exponential", "double_exponential"],
+                            folding_method=["global", "random"]   # Not used by IBM ZNE
+                        ),
+                        rem_config=REMConfig(
+                            enabled=False,
+                            technique=None
+                        )
+                    )
+
+                    baseline_time = time.perf_counter()
+
+                    mitigated_result = ZNE_IBM(backend_info, technique_config).run(problem)
+
+                    stop_time = time.perf_counter() - baseline_time
+
+                    result = mitigated_result.results[0]
+                    with open(f"{working_dir}/zne_ibm_result.json", "w") as f:
+                        data = {
+                            "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                            "mitigated_value": float(mitigated_result.mitigated_value),
+                            "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                            "job_id": result.job_id,
+                            "quantum_usage_data": result.quantum_usage_data,
+                            "backend_data": result.backend_data,
+                            "metadata": mitigated_result.metadata,
+                            "execution_time_milestones": {"start": 0, "end": stop_time, "total": stop_time},
+                        }
+                        f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+            ################################################################################################################
+
+            if args.zne_runs and args.mitiq_runs:
+                ##
+                # ZNE Mitigation with Mitiq (open source) with profiler
+                ##
+
+                logging.warning("Running ZNE mitigation with Mitiq...")
+
+                technique_config = TechniqueConfig(
+                    technique=QEMTechnique.ZNE,
+                    provider=QEMProvider.Mitiq.ZNE,
+                    technique_config=ZNEConfig(
+                        scale_factors=[1.0, 3.0, 5.0, 7.0],
+                        extrapolator=["linear", "polynomial", "exponential", "richardson"],
+                        folding_method=["global", "random"]
+                    ),
+                    rem_config=REMConfig(
+                        enabled=False,
+                        technique=None
+                    )
+                )
+
+                baseline_time = time.perf_counter()
+
+                mitigated_result = ZNE_Mitiq(backend_info, technique_config).run(problem)
+
+                stop_time = time.perf_counter() - baseline_time
+
+                # Add the start time to the milestones
+
+                execution_time_milestones = {"start": 0.0}
+                if 'time_milestones' in mitigated_result.metadata:
+                    for key, value in mitigated_result.metadata['time_milestones'].items():
+                        execution_time_milestones[key] = value - baseline_time
+                execution_time_milestones["end"] = stop_time
+                execution_time_milestones["total"] = stop_time
+
+                # Consolidated execution results:
+                execution_results = consolidate_execution_results(mitigated_result)
+                mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+                with open(f"{working_dir}/zne_mitiq_result.json", "w") as f:
+                    data = {
+                        "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                        "mitigated_value": float(mitigated_result.mitigated_value),
+                        "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                        "job_id": execution_results.job_ids,
+                        "quantum_usage_data": execution_results.quantum_usage_data,
+                        "backend_data": execution_results.backend_data,
+                        "metadata": mitigated_result.metadata,
+                        "execution_time_milestones": execution_time_milestones,
+                    }
+                    f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+            ################################################################################################################
+
+            if args.zne_runs and args.profiler_runs:
+                ##
+                # ZNE Mitigation with Mitiq (open source) with profiler
+                ##
+
+                logging.warning("Running ZNE mitigation with Mitiq...")
+
+                technique_config = TechniqueConfig(
+                    technique=QEMTechnique.ZNE,
+                    provider=QEMProvider.Mitiq.ZNE,
+                    technique_config=ZNEConfig(
+                        scale_factors=[1.0, 3.0, 5.0, 7.0],
+                        extrapolator=["linear", "polynomial", "exponential", "richardson"],
+                        folding_method=["global", "random"]
+                    ),
+                    rem_config=REMConfig(
+                        enabled=False,
+                        technique=None
+                    )
+                )
+
+                start_profile_zne()
+
+                baseline_time = time.perf_counter()
+
+                mitigated_result = ZNE_Mitiq(backend_info, technique_config).run(problem)
+
+                # sleep for sometime to let profiler get results
+                time.sleep(5)
+
+                stop_time = time.perf_counter() - baseline_time
+
+                stop_profile()
+
+                # Add the start time to the milestones
+
+                execution_time_milestones = {"start": 0.0}
+                if 'time_milestones' in mitigated_result.metadata:
+                    for key, value in mitigated_result.metadata['time_milestones'].items():
+                        execution_time_milestones[key] = value - baseline_time
+                execution_time_milestones["end"] = stop_time
+                execution_time_milestones["total"] = stop_time
+
+                # Consolidated execution results:
+                execution_results = consolidate_execution_results(mitigated_result)
+                mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+                with open(f"{working_dir}/zne_mitiq_result.json", "w") as f:
+                    data = {
+                        "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                        "mitigated_value": float(mitigated_result.mitigated_value),
+                        "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                        "job_id": execution_results.job_ids,
+                        "quantum_usage_data": execution_results.quantum_usage_data,
+                        "backend_data": execution_results.backend_data,
+                        "metadata": mitigated_result.metadata,
+                        "execution_time_milestones": execution_time_milestones,
+                    }
+                    f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+            ################################################################################################################
+            ################################################################################################################
+            ################################################################################################################
+
+
+            if args.pec_runs and args.ibm_runs:
+                ##
+                # PEC Mitigation with IBM (closed source)
+                # Skipped if running over simulator
+                ##
+                if args.real:
+                    logging.warning("Running Probabilistic Error Cancellation (PEC) + REM mitigated execution with IBM (closed source)...")
+
+                    technique_config = TechniqueConfig(
+                        technique=QEMTechnique.PEC,
+                        provider=QEMProvider.Qiskit.PEC,
+                        technique_config=PECConfig(
+                            max_num_samples=100
+                        ),
+                        rem_config=REMConfig(
+                            enabled=False,
+                            technique=None
+                        )
+                    )
+
+                    baseline_time = time.perf_counter()
+
+                    mitigated_result = PEC_IBM(backend_info, technique_config).run(problem)
+
+                    stop_time = time.perf_counter() - baseline_time
+
+                    result = mitigated_result.results[0]
+                    with open(f"{working_dir}/pec_ibm_result.json", "w") as f:
+                        data = {
+                            "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                            "mitigated_value": float(mitigated_result.mitigated_value),
+                            "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                            "job_id": result.job_id,
+                            "quantum_usage_data": result.quantum_usage_data,
+                            "backend_data": result.backend_data,
+                            "metadata": mitigated_result.metadata,
+                            "execution_time_milestones": {"start": 0, "end": stop_time, "total": stop_time},
+                        }
+                        f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+                
+
+            ################################################################################################################
+
+
+            if args.pec_runs and args.mitiq_runs:
+                ##
+                # PEC Mitigation with Mitiq (open source) with profiler
+                ##
+
+                logging.warning("Running PEC mitigation with Mitiq...")
 
                 technique_config = TechniqueConfig(
                     technique=QEMTechnique.PEC,
-                    provider=QEMProvider.Qiskit.PEC,
+                    provider=QEMProvider.Mitiq.PEC,
                     technique_config=PECConfig(
                         max_num_samples=100
                     ),
@@ -524,83 +635,97 @@ if __name__ == "__main__":
 
                 baseline_time = time.perf_counter()
 
-                mitigated_result = PEC_IBM(backend_info, technique_config).run(problem)
+                mitigated_result = PEC_Mitiq(backend_info, technique_config).run(problem)
 
                 stop_time = time.perf_counter() - baseline_time
 
-                result = mitigated_result.results[0]
-                with open(f"{working_dir}/pec_ibm_result.json", "w") as f:
+                # Add the start time to the milestones
+
+                execution_time_milestones = {"start": 0.0}
+                if 'time_milestones' in mitigated_result.metadata:
+                    for key, value in mitigated_result.metadata['time_milestones'].items():
+                        execution_time_milestones[key] = value - baseline_time
+                execution_time_milestones["end"] = stop_time
+                execution_time_milestones["total"] = stop_time
+
+                # Consolidated execution results:
+                execution_results = consolidate_execution_results(mitigated_result)
+                mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+                with open(f"{working_dir}/pec_mitiq_result.json", "w") as f:
                     data = {
                         "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
                         "mitigated_value": float(mitigated_result.mitigated_value),
                         "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
-                        "job_id": result.job_id,
-                        "quantum_usage_data": result.quantum_usage_data,
-                        "backend_data": result.backend_data,
+                        "job_id": execution_results.job_ids,
+                        "quantum_usage_data": execution_results.quantum_usage_data,
+                        "backend_data": execution_results.backend_data,
                         "metadata": mitigated_result.metadata,
-                        "execution_time_milestones": {"start": 0, "end": stop_time, "total": stop_time},
+                        "execution_time_milestones": execution_time_milestones,
                     }
                     f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
-                
+
 
             ################################################################################################################
 
-            ##
-            # PEC Mitigation with Mitiq (open source)
-            ##
 
-            logging.warning("Running PEC mitigation with Mitiq...")
+            if args.pec_runs and args.profiler_runs:
+                ##
+                # PEC Mitigation with Mitiq (open source) with profiler
+                ##
 
-            technique_config = TechniqueConfig(
-                technique=QEMTechnique.PEC,
-                provider=QEMProvider.Mitiq.PEC,
-                technique_config=PECConfig(
-                    max_num_samples=100
-                ),
-                rem_config=REMConfig(
-                    enabled=False,
-                    technique=None
+                logging.warning("Running PEC mitigation with Mitiq...")
+
+                technique_config = TechniqueConfig(
+                    technique=QEMTechnique.PEC,
+                    provider=QEMProvider.Mitiq.PEC,
+                    technique_config=PECConfig(
+                        max_num_samples=100
+                    ),
+                    rem_config=REMConfig(
+                        enabled=False,
+                        technique=None
+                    )
                 )
-            )
 
-            start_profile_pec()
+                start_profile_pec()
 
-            baseline_time = time.perf_counter()
+                baseline_time = time.perf_counter()
 
-            mitigated_result = PEC_Mitiq(backend_info, technique_config).run(problem)
+                mitigated_result = PEC_Mitiq(backend_info, technique_config).run(problem)
 
-            # sleep for sometime to let profiler get results
-            time.sleep(5)
+                # sleep for sometime to let profiler get results
+                time.sleep(5)
 
-            stop_time = time.perf_counter() - baseline_time
+                stop_time = time.perf_counter() - baseline_time
 
-            stop_profile()
+                stop_profile()
 
-            # Add the start time to the milestones
+                # Add the start time to the milestones
 
-            execution_time_milestones = {"start": 0.0}
-            if 'time_milestones' in mitigated_result.metadata:
-                for key, value in mitigated_result.metadata['time_milestones'].items():
-                    execution_time_milestones[key] = value - baseline_time
-            execution_time_milestones["end"] = stop_time
-            execution_time_milestones["total"] = stop_time
+                execution_time_milestones = {"start": 0.0}
+                if 'time_milestones' in mitigated_result.metadata:
+                    for key, value in mitigated_result.metadata['time_milestones'].items():
+                        execution_time_milestones[key] = value - baseline_time
+                execution_time_milestones["end"] = stop_time
+                execution_time_milestones["total"] = stop_time
 
-            # Consolidated execution results:
-            execution_results = consolidate_execution_results(mitigated_result)
-            mitigated_result.metadata["results_metadata"] = execution_results.metadata
+                # Consolidated execution results:
+                execution_results = consolidate_execution_results(mitigated_result)
+                mitigated_result.metadata["results_metadata"] = execution_results.metadata
 
-            with open(f"{working_dir}/pec_mitiq_result.json", "w") as f:
-                data = {
-                    "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
-                    "mitigated_value": float(mitigated_result.mitigated_value),
-                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
-                    "job_id": execution_results.job_ids,
-                    "quantum_usage_data": execution_results.quantum_usage_data,
-                    "backend_data": execution_results.backend_data,
-                    "metadata": mitigated_result.metadata,
-                    "execution_time_milestones": execution_time_milestones,
-                }
-                f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+                with open(f"{working_dir}/pec_mitiq_result.json", "w") as f:
+                    data = {
+                        "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                        "mitigated_value": float(mitigated_result.mitigated_value),
+                        "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                        "job_id": execution_results.job_ids,
+                        "quantum_usage_data": execution_results.quantum_usage_data,
+                        "backend_data": execution_results.backend_data,
+                        "metadata": mitigated_result.metadata,
+                        "execution_time_milestones": execution_time_milestones,
+                    }
+                    f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
 
 
             ################################################################################################################
