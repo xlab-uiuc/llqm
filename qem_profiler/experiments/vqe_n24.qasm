@@ -1,7 +1,7 @@
 OPENQASM 2.0;
 include "qelib1.inc";
 qreg q[24];
-creg c[24];
+//creg c[24];
 //creg meas[24];
 h q[3];
 h q[2];

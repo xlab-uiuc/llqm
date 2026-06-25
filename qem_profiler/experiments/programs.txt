@@ -1,6 +1,11 @@
-vqe_n4.qasm
-basis_trotter_n4.qasm
-vqe_uccsd_n6.qasm
-vqe_uccsd_n8.qasm
-ising_n26.qasm
+vqe_uccsd_n28.qasm
+ising_n66.qasm
 ising_n34.qasm
+basis_trotter_n4.qasm
+vqe_uccsd_n8.qasm
+ising_n98.qasm
+ising_n26.qasm
+vqe_uccsd_n6.qasm
+vqe_uccsd_n4.qasm
+ising_n10.qasm
+vqe_n4.qasm
