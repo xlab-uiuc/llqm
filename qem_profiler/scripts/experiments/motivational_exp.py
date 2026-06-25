@@ -576,7 +576,7 @@ if __name__ == "__main__":
                 # Skipped if running over simulator
                 ##
                 if args.real:
-                    logging.warning("Running Probabilistic Error Cancellation (PEC) + REM mitigated execution with IBM (closed source)...")
+                    logging.warning("Running Probabilistic Error Cancellation (PEC) with IBM (closed source)...")
 
                     technique_config = TechniqueConfig(
                         technique=QEMTechnique.PEC,

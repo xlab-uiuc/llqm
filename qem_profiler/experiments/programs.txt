@@ -1,4 +1,3 @@
-vqe_uccsd_n28.qasm
 ising_n66.qasm
 ising_n34.qasm
 basis_trotter_n4.qasm
