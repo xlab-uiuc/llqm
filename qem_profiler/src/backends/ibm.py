@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import logging
 import copy
+import time
 from typing import Any
 
 from qiskit_ibm_runtime.fake_provider.local_service import LocalRuntimeJob
@@ -55,6 +56,82 @@ def _get_fake_backend_class(name: str) -> Any:
     from qiskit_ibm_runtime.fake_provider import FakeFez
     logger.warning("Could not find fake backend %r; defaulting to FakeFez. Available fake backends: %s", name, list(_FAKE_BACKEND_CACHE.keys()))
     return FakeFez()
+
+
+_USAGE_POLL_INTERVAL_S = 5    # seconds between retries
+_USAGE_POLL_MAX_S = 120       # give up after this many seconds
+
+
+def _poll_for_complete_usage(job: Any, poll_interval: float = _USAGE_POLL_INTERVAL_S, timeout: float = _USAGE_POLL_MAX_S) -> dict[str, Any]:
+    """Return ``job.metrics()`` with a best-effort resolved usage block.
+
+    IBM's usage ledger is populated asynchronously after a job finishes.
+    ``job_metadata()`` may initially return ``usage.status = "pending"`` with
+    ``quantum_seconds = 0``.  This helper polls until status becomes
+    ``"complete"`` or until *timeout* seconds elapse.
+
+    Fallback hierarchy when usage is still pending after *timeout*:
+      1. ``bss.seconds`` — the IBM billing/scheduling-system field in the same
+         metrics response.  It tracks QPU time independently of the usage ledger
+         and is almost always settled immediately.  This is the best proxy.
+      2. ``timestamps.finished - timestamps.running`` — wall-clock time the job
+         was in the RUNNING state.  This includes any intra-job queue overhead
+         but is always present and non-zero.
+
+    A WARNING is logged whenever the fallback is used so the caller can
+    distinguish confirmed billed values from estimates.
+    """
+    deadline = time.monotonic() + timeout
+    metrics = job.metrics()
+
+    while metrics.get("usage", {}).get("status") == "pending":
+        if time.monotonic() >= deadline:
+            break
+        logger.debug(
+            "Job %s usage still pending; retrying in %gs …",
+            job.job_id(), poll_interval,
+        )
+        time.sleep(poll_interval)
+        metrics = job.metrics()
+
+    usage = metrics.get("usage", {})
+    if usage.get("status") == "pending":
+        # Usage ledger not yet settled — use bss.seconds first, then wall-clock.
+        bss_seconds = (metrics.get("bss") or {}).get("seconds")
+        if bss_seconds is not None:
+            fallback = float(bss_seconds)
+            fallback_source = "bss.seconds"
+        else:
+            ts = metrics.get("timestamps", {})
+            running = ts.get("running")
+            finished = ts.get("finished")
+            if running and finished:
+                from datetime import datetime, timezone
+                fmt = "%Y-%m-%dT%H:%M:%S.%fZ"
+                try:
+                    fallback = (
+                        datetime.strptime(finished, fmt).replace(tzinfo=timezone.utc)
+                        - datetime.strptime(running, fmt).replace(tzinfo=timezone.utc)
+                    ).total_seconds()
+                except ValueError:
+                    fallback = 0.0
+            else:
+                fallback = 0.0
+            fallback_source = "wall-clock (timestamps.finished - timestamps.running)"
+
+        logger.warning(
+            "Job %s usage status is still 'pending' after %gs; "
+            "falling back to %s=%.2fs as quantum_seconds. "
+            "The actual billed value may differ.",
+            job.job_id(), timeout, fallback_source, fallback,
+        )
+        usage["quantum_seconds"] = fallback
+        usage["seconds"] = fallback
+        metrics["usage"] = usage
+
+    return metrics
+
+
 
 
 class IBMBackendProvider(BackendProvider):
@@ -173,8 +250,10 @@ class IBMBackendProvider(BackendProvider):
         job = estimator.run([(problem.circuit, problem.observable)])
 
         ## Get the measurement value from the job result
-        measurement_value = job.result()[0].data.evs
-        
+        # Cache the primitive result once — subsequent accesses below reuse this local.
+        primitive_result = job.result()[0]
+        measurement_value = primitive_result.data.evs
+
         ## Collecting Backend calibration data on the time of run
         # Score how error-prone the chosen hardware layout is, using the
         # backend's current calibration data.
@@ -198,11 +277,28 @@ class IBMBackendProvider(BackendProvider):
         }
 
         # Collecting the usage statistics:
-        metrics = job.metrics()
-        metadata = job.result()[0].metadata
-        logging.info(f"job_usage_estimation: {job.usage_estimation}")
+        # IBM's usage pipeline is asynchronous: job_metadata() may return
+        # status="pending" with quantum_seconds=0 for recently completed jobs.
+        # We poll briefly (up to _USAGE_POLL_MAX_S for status="complete" before
+        # giving up and falling back to bss.seconds / wall-clock time.
+        metrics = _poll_for_complete_usage(job)
+        # usage_estimation calls job_get() which reads estimated_running_time_seconds.
+        # IBM populates this field for all open-plan jobs, but it is set by the
+        # scheduler *before* the job runs, so it may be absent for jobs that were
+        # dispatched quickly (queue time < a few seconds).  The SDK caches the first
+        # non-empty dict it receives, so we force a fresh read by resetting the
+        # internal cache when the result is None, giving IBM a second chance.
+        if not isinstance(job, LocalRuntimeJob):
+            estimation = job.usage_estimation
+            if estimation.get("quantum_seconds") is None:
+                # Reset the SDK cache so the next access re-fetches from the API.
+                job._usage_estimation = {}
+                estimation = job.usage_estimation
+        else:
+            estimation = None
+        metadata = primitive_result.metadata
         quantum_usage_data = {
-            "estimation": None if isinstance(job, LocalRuntimeJob) else job.usage_estimation,
+            "estimation": estimation,
             "actual": metrics["usage"],
             "num_shots": metadata["shots"],
             "metrics": metrics,
@@ -214,10 +310,10 @@ class IBMBackendProvider(BackendProvider):
             problem.ideal_measurement_value,
             measurement_value
         )
-        
+
         return ExecutionResult(
             job_id=job.job_id(),
-            raw_result=job.result()[0],
+            raw_result=primitive_result,
             result_type=ResultType.OBSERVABLE,
             measurement_value=measurement_value,
             fidelity=fidelity,

@@ -208,9 +208,38 @@ def consolidate_execution_results(mitigated_result: MitigatedResult) -> Consolid
     raw_results = [results[0].raw_result]
     measurement_values = [results[0].measurement_value]
     backend_data = [results[0].backend_data]
+    def _actual_qs(qud: dict) -> float:
+        """Return quantum_seconds from an 'actual' usage block.
+
+        IBM's usage ledger can be in status 'pending' (not yet settled) with a
+        value of 0 that would under-count the total.  Treat pending entries as
+        0 here — _poll_for_complete_usage in the IBM backend already replaces
+        pending zeros with a wall-clock fallback before storing, so this guard
+        is only a last-resort safety net for pre-existing data.
+        """
+        actual = qud.get("actual", {})
+        if actual.get("status") == "pending":
+            logger.warning(
+                "Skipping pending usage entry (quantum_seconds=%s) during aggregation; "
+                "value may be 0 or unreliable.",
+                actual.get("quantum_seconds"),
+            )
+            return 0.0
+        return float(actual.get("quantum_seconds") or 0)
+
+    def _actual_s(qud: dict) -> float:
+        actual = qud.get("actual", {})
+        if actual.get("status") == "pending":
+            return 0.0
+        return float(actual.get("seconds") or 0)
+
     quantum_usage_data = {
         "estimation": results[0].quantum_usage_data["estimation"],
-        "actual": results[0].quantum_usage_data["actual"],
+        "actual": {
+            **results[0].quantum_usage_data["actual"],
+            "quantum_seconds": _actual_qs(results[0].quantum_usage_data),
+            "seconds": _actual_s(results[0].quantum_usage_data),
+        },
         "num_shots": results[0].quantum_usage_data["num_shots"],
         "metrics": [results[0].quantum_usage_data["metrics"]],
         "metadata": [results[0].quantum_usage_data["metadata"]]
@@ -227,15 +256,15 @@ def consolidate_execution_results(mitigated_result: MitigatedResult) -> Consolid
         measurement_values.append(results[i].measurement_value)
         if results[i].backend_data not in backend_data:
             backend_data.append(results[i].backend_data)
-        
-        if (quantum_usage_data["estimation"] and 
+
+        if (quantum_usage_data["estimation"] and
             "quantum_seconds" in quantum_usage_data["estimation"] and
             isinstance(quantum_usage_data["estimation"]["quantum_seconds"], float) and
             "quantum_seconds" in results[i].quantum_usage_data["estimation"] and
             isinstance(results[i].quantum_usage_data["estimation"]["quantum_seconds"], float)):
             quantum_usage_data["estimation"]["quantum_seconds"] += results[i].quantum_usage_data["estimation"]["quantum_seconds"]
-        quantum_usage_data["actual"]["quantum_seconds"] += results[i].quantum_usage_data["actual"]["quantum_seconds"]
-        quantum_usage_data["actual"]["seconds"] += results[i].quantum_usage_data["actual"]["seconds"]
+        quantum_usage_data["actual"]["quantum_seconds"] += _actual_qs(results[i].quantum_usage_data)
+        quantum_usage_data["actual"]["seconds"] += _actual_s(results[i].quantum_usage_data)
         quantum_usage_data["num_shots"] += results[i].quantum_usage_data["num_shots"]
         quantum_usage_data["metrics"].append(results[i].quantum_usage_data["metrics"])
         quantum_usage_data["metadata"].append(results[i].quantum_usage_data["metadata"])
