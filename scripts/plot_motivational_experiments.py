@@ -137,7 +137,8 @@ def load_data() -> pd.DataFrame:
         # PEC:  representation generation  = end_transpilation_representations - start_transpilation_representations
         #       circuit sampling           = end_circuit_sampling - start_circuit_sampling
         # ZNE:  folding                    = end_folding - start_folding
-        # Both: quantum execution          = end_executions - start_executions
+        # Both: quantum execution          = actual["quantum_seconds"] (QPU time reported by the hardware,
+        #       NOT end_executions - start_executions which is wall-clock wait including queue time)
         classical_repr_s   = None
         classical_sample_s = None
         classical_prefold_s = None   # transpile/submit overhead before folding starts
@@ -147,13 +148,13 @@ def load_data() -> pd.DataFrame:
             if "start_transpilation_representations" in etm:
                 classical_repr_s   = etm["end_transpilation_representations"] - etm["start_transpilation_representations"]
                 classical_sample_s = etm["end_circuit_sampling"] - etm["start_circuit_sampling"]
-                quantum_exec_s     = etm["end_executions"] - etm["start_executions"]
+                quantum_exec_s     = actual.get("quantum_seconds")
         elif tkey == "zne_mitiq":
             if "start_folding" in etm:
                 # pre_fold = transpilation + job-submission overhead before folding begins
                 classical_prefold_s = etm["start_folding"]                                    # relative to start=0
                 classical_fold_s    = etm["end_folding"] - etm["start_folding"]
-                quantum_exec_s      = etm["end_executions"] - etm["start_executions"]
+                quantum_exec_s      = actual.get("quantum_seconds")
                 # extrapolation is < 0.06 s everywhere — negligible, not stored separately
 
         rows.append({
