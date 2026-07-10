@@ -2,6 +2,7 @@
 High-level class for fusing different profiler sources together    
 """
 
+import logging
 import threading
 import time
 import csv
@@ -20,7 +21,7 @@ from .psutil import PSUtilCollector
 from .utils import detect_cpu_vendor, CPUVendor
 from .base import BaseProfiler
 
-
+logger = logging.getLogger(__name__)
 class ResourceProfiler:
 
     def __init__(
@@ -41,6 +42,9 @@ class ResourceProfiler:
 
         self.cpu_vendor = detect_cpu_vendor()
 
+        # Event to signal when the profiler is ready to start collecting data
+        self.ready_event = threading.Event()
+
         # List of all the profilers we utilize
         self.profs: list[BaseProfiler] = []
 
@@ -54,6 +58,15 @@ class ResourceProfiler:
             # Needs to output a nice timestamp in human readable format
 
             self.output_dir = pathlib.Path("pdata/" + str(datetime.now().isoformat(timespec="milliseconds")).replace(":", "-"))
+
+    def wait_ready(self, timeout: float | None = None) -> bool:
+        """
+        Wait for the profiler to be ready to start collecting data.
+
+        Args:
+            timeout (float | None): Maximum time to wait in seconds. If None, wait indefinitely.
+        """
+        return self.ready_event.wait(timeout=timeout)
 
     # ── collector setup ──────────────────────────────────────────────────────
 
@@ -70,26 +83,30 @@ class ResourceProfiler:
     # ── main loop ────────────────────────────────────────────────────────────
 
     def run(self):
-        print("\nResource Profiler")
-        print(f"  CPU vendor : {self.cpu_vendor}")
-        print(f"  Interval   : {self.interval_s}s")
-        print(f"  Output     : {self.output_path}")
-        print(f"  Duration   : {'until Ctrl+C' if self.duration is None else f'{self.duration}s'}")
+        logging.info("Resource Profiler")
+        logging.info(f"  CPU vendor : {self.cpu_vendor}")
+        logging.info(f"  Interval   : {self.interval_s}s")
+        logging.info(f"  Output     : {self.output_path}")
+        logging.info(f"  Duration   : {'until Ctrl+C' if self.duration is None else f'{self.duration}s'}")
         if self.pid is not None:
             children_note = " (+ children)" if self.include_children else ""
-            print(f"  Target PID : {self.pid}{children_note}")
-        print("\nStarting collectors ...")
+            logging.info(f"  Target PID : {self.pid}{children_note}")
+        logging.info("Starting collectors ...")
         self._setup_collectors()
 
         # Brief pause so background collectors have their first sample ready
         time.sleep(min(self.interval_s, 2.0))
 
-        print(f"\nProfiling started. Output: {self.output_path}")
-        print("Press Ctrl+C to stop.\n")
+        logging.info(f"Profiling started. Output: {self.output_path}")
+        logging.info("Press Ctrl+C to stop.")
 
         writer: csv.DictWriter | None = None
         fieldnames: list[str] | None  = None
         start_time = time.monotonic()
+
+        # Fire the ready event
+
+        self.ready_event.set()
 
         try:
 
@@ -134,23 +151,22 @@ class ResourceProfiler:
                     rx    = row.get("gpu0_pcie_rx_mbs", "—")
                     tx    = row.get("gpu0_pcie_tx_mbs", "—")
                     ipc   = row.get("perf_ipc", "—")
-                    print(
+                    logging.info(
                         f"[{ts}]  "
                         f"CPU {cpu:>5}%  RAM {ram:>5}%  "
                         f"GPU {gpu:>5}%  "
                         f"PCIe RX {rx:>6} MB/s  TX {tx:>6} MB/s  "
-                        f"IPC {ipc}",
-                        flush=True,
+                        f"IPC {ipc}"
                     )
 
                     sleep_for = max(0.0, self.interval_s - (time.monotonic() - t0))
                     self._stop_event.wait(timeout=sleep_for)
 
         except KeyboardInterrupt:
-            print("\n\nInterrupted by user.")
+            logging.warning("Interrupted by user.")
         finally:
             self._stop_all()
-            print(f"Results saved to: {self.output_path}")
+            logging.info(f"Results saved to: {self.output_path}")
 
     def _stop_all(self):
         for prof in self.profs:
@@ -162,9 +178,11 @@ class ResourceProfiler:
         self._stop_event.clear()
         self._bg_thread = threading.Thread(target=self.run, daemon=True)
         self._bg_thread.start()
+        self.wait_ready()  # Wait for the profiler to be ready before returning
 
     def stop(self):
         """Signal the profiler to stop and wait for the background thread."""
+        self.ready_event.clear()
         self._stop_event.set()
         if self._bg_thread is not None:
             self._bg_thread.join(timeout=10)
@@ -183,12 +201,12 @@ class ResourceProfiler:
 
 def load_defaults(
     rprof: ResourceProfiler,
-    use_perf: bool = True,
-    use_gpu: bool = True,
-    use_pcm: bool = True,
-    use_uprof: bool = True,
-    use_scf: bool = True,
-    use_nsight: bool = True,
+    use_perf: bool = False,
+    use_gpu: bool = False,
+    use_pcm: bool = False,
+    use_uprof: bool = False,
+    use_scf: bool = False,
+    use_nsight: bool = False,
 ):
     """
     Configures the given resource profiler with the default values.
@@ -208,12 +226,12 @@ def load_defaults(
     if use_perf:
         perf = PerfStatCollector(interval_ms, pid=rprof.pid)
         rprof.load(perf)
-        print(f"  [+] perf stat: hardware counters every {rprof.interval_s}s")
+        logging.info(f"  [+] perf stat: hardware counters every {rprof.interval_s}s")
 
     if use_gpu:
         nvidia = NvidiaSmiCollector(int(rprof.interval_s))
         rprof.load(nvidia)
-        print(f"  [+] nvidia-smi dmon: GPU + PCIe every {rprof.interval_s}s")
+        logging.info(f"  [+] nvidia-smi dmon: GPU + PCIe every {rprof.interval_s}s")
 
     if use_nsight:
         nsight = NsightSystemsCollector(
@@ -222,22 +240,22 @@ def load_defaults(
             pid=rprof.pid,
         )
         rprof.load(nsight)
-        print(f"  [+] Nsight Systems: CUDA trace + GPU metrics (post-stop summary)")
+        logging.info(f"  [+] Nsight Systems: CUDA trace + GPU metrics (post-stop summary)")
 
     if rprof.cpu_vendor == CPUVendor.INTEL and use_pcm:
         pcm = IntelPcmCollector(int(rprof.interval_s), rprof.output_dir)
         rprof.load(pcm)
-        print(f"  [+] Intel PCM: uncore metrics every {rprof.interval_s}s")
+        logging.info(f"  [+] Intel PCM: uncore metrics every {rprof.interval_s}s")
 
     elif rprof.cpu_vendor == CPUVendor.AMD and use_uprof:
         uprof = AmdUProfCollector(rprof.interval_s, rprof.output_dir)
         rprof.load(uprof)
-        print(f"  [+] AMD uProf: memory bandwidth every {rprof.interval_s}s")
+        logging.info(f"  [+] AMD uProf: memory bandwidth every {rprof.interval_s}s")
 
     elif rprof.cpu_vendor == CPUVendor.ARM and use_scf and GraceScfCollector.available():
         scf = GraceScfCollector(interval_ms)
         rprof.load(scf)
-        print(f"  [+] Grace SCF: memory bandwidth every {rprof.interval_s}s")
+        logging.info(f"  [+] Grace SCF: memory bandwidth every {rprof.interval_s}s")
 
-    proc = PSUtilCollector(rprof.pid if rprof.pid is not None else 0, rprof.include_children)
+    proc = PSUtilCollector(rprof.pid, rprof.include_children)
     rprof.load(proc)

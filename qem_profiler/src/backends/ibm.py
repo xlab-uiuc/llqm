@@ -13,17 +13,20 @@ from __future__ import annotations
 import os
 import logging
 import copy
+import time
 from typing import Any
+
+from qiskit_ibm_runtime.fake_provider.local_service import LocalRuntimeJob
 
 from qem_profiler.src.backends.base import BackendProvider, BackendInfo, ExecutionResult
 from qem_profiler.src.utils.config import BackendType, QEMTechnique, QEMProvider, ResultType
-from qem_profiler.src.utils.helpers import compute_layout_error_metrics
+from qem_profiler.src.utils.helpers import compute_layout_error_metrics, fidelity_calculation
 from qem_profiler.src.workloads.base import GeneratedProblem
 
 from qiskit_aer.noise import NoiseModel
 from qiskit_aer import AerSimulator
 from qiskit.transpiler import generate_preset_pass_manager
-from qiskit_ibm_runtime import SamplerV2 as Sampler
+from qiskit_ibm_runtime import EstimatorOptions, SamplerV2 as Sampler
 from qiskit_ibm_runtime import EstimatorV2 as Estimator
 
 logger = logging.getLogger(__name__)
@@ -53,6 +56,80 @@ def _get_fake_backend_class(name: str) -> Any:
     from qiskit_ibm_runtime.fake_provider import FakeFez
     logger.warning("Could not find fake backend %r; defaulting to FakeFez. Available fake backends: %s", name, list(_FAKE_BACKEND_CACHE.keys()))
     return FakeFez()
+
+
+_USAGE_POLL_INTERVAL_S = 5    # seconds between retries
+_USAGE_POLL_MAX_S = 120       # give up after this many seconds
+
+
+def _poll_for_complete_usage(job: Any, poll_interval: float = _USAGE_POLL_INTERVAL_S, timeout: float = _USAGE_POLL_MAX_S) -> dict[str, Any]:
+    """Return ``job.metrics()`` with a best-effort resolved usage block.
+
+    IBM's usage ledger is populated asynchronously after a job finishes.
+    ``job_metadata()`` may initially return ``usage.status = "pending"`` with
+    ``quantum_seconds = 0``.  This helper polls until status becomes
+    ``"complete"`` or until *timeout* seconds elapse.
+
+    Fallback hierarchy when usage is still pending after *timeout*:
+      1. ``bss.seconds`` — the IBM billing/scheduling-system field in the same
+         metrics response.  It tracks QPU time independently of the usage ledger
+         and is almost always settled immediately.  This is the best proxy.
+      2. ``timestamps.finished - timestamps.running`` — wall-clock time the job
+         was in the RUNNING state.  This includes any intra-job queue overhead
+         but is always present and non-zero.
+
+    A WARNING is logged whenever the fallback is used so the caller can
+    distinguish confirmed billed values from estimates.
+    """
+    deadline = time.monotonic() + timeout
+    metrics = job.metrics()
+
+    while metrics.get("usage", {}).get("status") == "pending":
+        if time.monotonic() >= deadline:
+            break
+        logger.debug(
+            "Job %s usage still pending; retrying in %gs …",
+            job.job_id(), poll_interval,
+        )
+        time.sleep(poll_interval)
+        metrics = job.metrics()
+
+    usage = metrics.get("usage", {})
+    if usage.get("status") == "pending":
+        # Usage ledger not yet settled — use bss.seconds first, then wall-clock.
+        bss_seconds = (metrics.get("bss") or {}).get("seconds")
+        if bss_seconds is not None:
+            fallback = float(bss_seconds)
+            fallback_source = "bss.seconds"
+        else:
+            ts = metrics.get("timestamps", {})
+            running = ts.get("running")
+            finished = ts.get("finished")
+            if running and finished:
+                from datetime import datetime, timezone
+                fmt = "%Y-%m-%dT%H:%M:%S.%fZ"
+                try:
+                    fallback = (
+                        datetime.strptime(finished, fmt).replace(tzinfo=timezone.utc)
+                        - datetime.strptime(running, fmt).replace(tzinfo=timezone.utc)
+                    ).total_seconds()
+                except ValueError:
+                    fallback = 0.0
+            else:
+                fallback = 0.0
+            fallback_source = "wall-clock (timestamps.finished - timestamps.running)"
+
+        logger.warning(
+            "Job %s usage status is still 'pending' after %gs; "
+            "falling back to %s=%.2fs as quantum_seconds. "
+            "The actual billed value may differ.",
+            job.job_id(), timeout, fallback_source, fallback,
+        )
+        usage["quantum_seconds"] = fallback
+        usage["seconds"] = fallback
+        metrics["usage"] = usage
+
+    return metrics
 
 
 class IBMBackendProvider(BackendProvider):
@@ -146,17 +223,36 @@ class IBMBackendProvider(BackendProvider):
         exec_circuit = pm.run(circuit)
         exec_observable = problem.observable.apply_layout(exec_circuit.layout)
 
-        transpiled_problem = copy.copy(problem)
-        transpiled_problem.circuit = exec_circuit
-        transpiled_problem.observable = exec_observable
+        transpiled_problem = GeneratedProblem(
+            config=problem.config,
+            circuit=exec_circuit,
+            observable=exec_observable,
+            ideal_bitstring=problem.ideal_bitstring,
+            ideal_measurement_value=problem.ideal_measurement_value,
+            extra_params=problem.extra_params,
+        )
 
         return transpiled_problem
 
 
     @staticmethod
-    def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+    def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem, options: EstimatorOptions) -> ExecutionResult:
         """Execute the given problem on the provided backend and return measured observable results."""
         
+        logging.info(f"Estimator options: {options}")
+        if options:
+            estimator = Estimator(mode=backend_info.backend, options=options)
+        else:
+            estimator = Estimator(mode=backend_info.backend)
+
+        job = estimator.run([(problem.circuit, problem.observable)])
+
+        ## Get the measurement value from the job result
+        # Cache the primitive result once — subsequent accesses below reuse this local.
+        primitive_result = job.result()[0]
+        measurement_value = primitive_result.data.evs
+
+        ## Collecting Backend calibration data on the time of run
         # Score how error-prone the chosen hardware layout is, using the
         # backend's current calibration data.
         layout_metrics = None
@@ -172,30 +268,49 @@ class IBMBackendProvider(BackendProvider):
                 layout_metrics.num_skipped,
             )
 
-        options = problem.extra_params.get("estimator_options")
-        if options:
-            estimator = Estimator(mode=backend_info.backend, options=options)
-        else:
-            estimator = Estimator(mode=backend_info.backend)
+        backend_data = {
+            "name": backend_info.name,
+            "backend_properties": backend_info.source_backend.properties().to_dict(),
+            "layout_metrics": layout_metrics.to_dict() if layout_metrics else None,
+        }
 
-        job = estimator.run([(problem.circuit, problem.observable)])
+        # Collecting the usage statistics:
+        # IBM's usage pipeline is asynchronous: job_metadata() may return
+        # status="pending" with quantum_seconds=0 for recently completed jobs.
+        # We poll briefly (up to _USAGE_POLL_MAX_S for status="complete" before
+        # giving up and falling back to bss.seconds / wall-clock time.
+        metrics = _poll_for_complete_usage(job)
+        # usage_estimation reads estimated_running_time_seconds from job_get().
+        # IBM writes this field asynchronously *after* the job reaches DONE, so it
+        # is frequently absent for fast/short jobs fetched immediately after result().
+        # We store None here and rely on patch_estimation_in_result_file() (in
+        # qem_profiler.src.utils.helpers) to back-fill the value from each job_id
+        # once IBM has settled the field (usually minutes later).  The job_id is
+        # always saved in the result JSON so the patch is lossless and idempotent.
+        estimation = None if isinstance(job, LocalRuntimeJob) else job.usage_estimation
+        metadata = primitive_result.metadata
+        quantum_usage_data = {
+            "estimation": estimation,
+            "actual": metrics["usage"],
+            "num_shots": metadata["shots"],
+            "metrics": metrics,
+            "metadata": metadata
+        }
 
-        measurement_value = job.result()[0].data.evs
-        
-        if problem.ideal_measurement_value is None:
-            expectation_value = 0.0
-        else:
-            diff = abs(measurement_value - problem.ideal_measurement_value) / problem.ideal_measurement_value
-            expectation_value = 1.0 - diff
+        ## Calculate the fidelity of the measurement value compared to the ideal value
+        fidelity = fidelity_calculation(
+            problem.ideal_measurement_value,
+            measurement_value
+        )
 
-            # The value is highly inaccurate
-            if expectation_value < 0:
-                expectation_value = 0.0
-        
         return ExecutionResult(
-            raw_result = job.result()[0],
-            result_type = ResultType.OBSERVABLE,
-            expectation_value = expectation_value,
+            job_id=job.job_id(),
+            raw_result=primitive_result,
+            result_type=ResultType.OBSERVABLE,
+            measurement_value=measurement_value,
+            fidelity=fidelity,
+            backend_data=backend_data,
+            quantum_usage_data=quantum_usage_data,
             metadata={
                 "primitive_type": "estimator",
                 "num_qubits": problem.circuit.num_qubits,

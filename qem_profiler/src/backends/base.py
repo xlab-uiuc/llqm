@@ -13,7 +13,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, TYPE_CHECKING
 
-from qiskit_ibm_runtime import QiskitRuntimeService
+from qiskit_ibm_runtime import EstimatorOptions, QiskitRuntimeService
 
 if TYPE_CHECKING:
     from qiskit.providers import BackendV2
@@ -48,9 +48,20 @@ class BackendInfo:
 @dataclass
 class ExecutionResult:
     """Standardized execution result returned by every backend provider."""
+    job_id: str                                             # The RuntimeJobV2 id for fetching data in future
     raw_result: Any                                         # The original result object returned by the backend's execute method
     result_type: ResultType                                 # The type of result
-    expectation_value: float                                # The resultant expectation value
+    measurement_value: float                                # The resultant measurement value
+
+    # Fidelity (based on ideal_measurement_value)
+    fidelity: float                                         # The resultant fidelity or expectation value
+
+    # Backend data when returning from the job
+    backend_data: dict[str, Any] = field(default_factory=dict)  # Backend info (e.g., backend name, calibration data, etc.)
+
+    # Quantum Usage data
+    quantum_usage_data: dict[str, Any] = field(default_factory=dict)  # Quantum usage data (e.g., time, shots, etc.)
+
     metadata: dict[str, Any] = field(default_factory=dict)  # Any additional info about the execution
 
 class BackendProvider(ABC):
@@ -78,6 +89,6 @@ class BackendProvider(ABC):
 
     @staticmethod
     @abstractmethod
-    def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
+    def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem, options: EstimatorOptions) -> ExecutionResult:
         """Execute a given problem on the provided backend and return observable values."""
         ...

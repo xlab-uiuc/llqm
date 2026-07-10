@@ -61,26 +61,27 @@ class PEC_IBM(QEMTechniqueBase):
         noise_gain = pec_cfg.noise_gain
         max_num_samples = pec_cfg.max_num_samples
 
-        if max_overhead is None and max_num_samples is not None:
-            max_overhead = (max_num_samples * 1.0) / problem.config.shots
+        # Since max_overhead is not set, getting it from the max_num_samples
+        if max_overhead is None and max_num_samples > 1:
+            max_overhead = max_num_samples * 1.0
 
-        options.resilience.pec_mitigation = True                    # type: ignore[union-attr]
-        if max_overhead:
-            options.resilience.pec.max_overhead = max_overhead      # type: ignore[union-attr] 
+        assert(max_overhead is not None)
+        options.resilience.pec_mitigation = True                # type: ignore[union-attr]
+        options.resilience.pec.max_overhead = max_overhead      # type: ignore[union-attr] 
         if noise_gain:
             options.resilience.pec.noise_gain = noise_gain          # type: ignore[union-attr] 
 
-        problem.extra_params["estimator_options"] = options
         transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, problem)
-        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
+        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem, options)
 
         return MitigatedResult(
             technique_provider=self.config.provider,
             config=self.config,
             results=[result],
-            mitigated_value=result.raw_result.data.evs,
+            mitigated_value=result.measurement_value,
             raw_value=None,   # IBM doesn't easily expose unmitigated in same call
             std_error=result.raw_result.data.stds,
+            mitigated_fidelity=result.fidelity,
             num_circuits_executed=int(max_overhead*transpiled_problem.config.shots),
             total_shots=int(max_overhead*transpiled_problem.config.shots),
             metadata={

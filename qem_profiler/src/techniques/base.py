@@ -18,11 +18,30 @@ from typing import Any
 
 from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
+from qiskit_ibm_runtime import EstimatorOptions
 
-from qem_profiler.src.utils.config import QEMTechnique, QEMProvider, AnyQEMProvider, TechniqueConfig, REMTechnique, REMConfig
+from qem_profiler.src.utils.config import (
+    ResultType,
+    QEMTechnique,
+    QEMProvider,
+    AnyQEMProvider,
+    TechniqueConfig,
+    REMTechnique,
+    REMConfig
+)
 from qem_profiler.src.backends.base import BackendInfo, ExecutionResult
 from qem_profiler.src.workloads.base import GeneratedProblem
 
+@dataclass
+class ConsolidatedExecutionResult:
+    """Consolidated result from multiple executions of the same circuit for mitigation."""
+    job_ids: list[str]                  # List of job IDs for the executions
+    raw_results: list[Any]              # Raw results from each execution
+    result_type: ResultType             # The type of result
+    measurement_values: list[float]     # List of measurement values from each execution
+    backend_data: list[dict[str, Any]]  # List of backend info for different executions
+    quantum_usage_data: dict[str, Any]  # Consolidated quantum_usage_data
+    metadata: dict[str, Any]            # Consolidated additional data which might be useful
 
 @dataclass
 class MitigatedResult:
@@ -45,6 +64,9 @@ class MitigatedResult:
     raw_value: float | None = None
     # Standard error / uncertainty of the mitigated value
     std_error: float | None = None
+
+    # Fidelity
+    mitigated_fidelity: float = 0.0
 
     # Number of circuits actually executed
     num_circuits_executed: int = 0
@@ -123,7 +145,8 @@ class REMTechniqueBase(ABC):
     @abstractmethod
     def run(
         self,
-        problem: GeneratedProblem
+        problem: GeneratedProblem,
+        options: EstimatorOptions
     ) -> ExecutionResult:
         """Execute the full REM pipeline.
 
@@ -141,17 +164,18 @@ class REMTechniqueBase(ABC):
     def call_method(
         backend_info: BackendInfo,
         config: REMConfig,
-        problem: GeneratedProblem
+        problem: GeneratedProblem,
+        options: EstimatorOptions
     ) -> ExecutionResult:
         """Pick the relevant method to execute the problem on the backend."""
 
         if not config.enabled:
-            return NoMeasurementMitigation(backend_info, config).run(problem)
+            return NoMeasurementMitigation(backend_info, config).run(problem, options)
         else:
             match config.technique:
                 case REMTechnique.QISKIT:
                     from qem_profiler.src.techniques.rem.ibm import TREX_IBM
-                    return TREX_IBM(backend_info, config).run(problem)
+                    return TREX_IBM(backend_info, config).run(problem, options)
                 case REMTechnique.MITIQ:
                     raise ValueError("Mitiq REM technique is not implemented yet")
                 case REMTechnique.CUDAQ:
@@ -165,7 +189,8 @@ class NoMeasurementMitigation(REMTechniqueBase):
 
     def run(
         self,
-        problem: GeneratedProblem
+        problem: GeneratedProblem,
+        options: EstimatorOptions
     ) -> ExecutionResult:
         
         # Required mitigation
@@ -173,16 +198,14 @@ class NoMeasurementMitigation(REMTechniqueBase):
         assert(self.config.technique == None)
 
         from qem_profiler.src.backends.ibm import IBMBackendProvider
-        from qiskit_ibm_runtime import EstimatorOptions
 
-        options = EstimatorOptions()
         options.default_shots = problem.config.shots  # type: ignore[misc]
         # Set the resilience level to 0 (no error mitigation)
         # Will be overridden by specific QEM techniques if needed like ZNE
         options.resilience_level = 0                  # type: ignore[misc]
 
-        problem.extra_params["estimator_options"] = options
-        result = IBMBackendProvider.execute_estimator(self.backend_info, problem)
+        result = IBMBackendProvider.execute_estimator(self.backend_info, problem, options)
+        result.metadata["measurement_mitigation"] = None
         return result
 
 
@@ -198,7 +221,10 @@ class NoMitigation(QEMTechniqueBase):
         assert(self.config.technique == QEMTechnique.NONE)
         assert(self.config.provider == QEMProvider.Custom.UNMITIGATED)
 
-        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, problem)
+        from qem_profiler.src.backends.ibm import IBMBackendProvider
+        transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, problem)
+        options = EstimatorOptions()
+        result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem, options)
 
         return MitigatedResult(
             technique_provider=self.config.provider,
@@ -207,7 +233,8 @@ class NoMitigation(QEMTechniqueBase):
             mitigated_value=result.raw_result.data.evs,
             raw_value=result.raw_result.data.evs,
             std_error=result.raw_result.data.stds,
-            num_circuits_executed=len(problem.observable),
-            total_shots=problem.config.shots * len(problem.observable),
-            metadata={"technique": "none"},
+            mitigated_fidelity=result.fidelity,
+            num_circuits_executed=len(transpiled_problem.observable),
+            total_shots=transpiled_problem.config.shots * len(transpiled_problem.observable),
+            metadata={"technique": "none", "results_metadata": result.metadata},
         )

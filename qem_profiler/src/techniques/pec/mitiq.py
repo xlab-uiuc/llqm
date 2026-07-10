@@ -16,7 +16,9 @@ from typing import List, Any, Callable, Sequence
 import numpy as np
 
 from qiskit.circuit import QuantumCircuit
+from qiskit_ibm_runtime import EstimatorOptions
 
+from qem_profiler.src.utils.helpers import fidelity_calculation
 from qem_profiler.src.workloads.base import GeneratedProblem
 from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult, REMTechniqueBase
 from qem_profiler.src.backends.ibm import IBMBackendProvider
@@ -32,44 +34,44 @@ from mitiq.pec.representations.depolarizing import (
 logger = logging.getLogger(__name__)
 
 
-class DummyExecutor(Executor):
-
-    def __init__(
-        self,
-        executor: Callable[[QPROGRAM | Sequence[QPROGRAM]], Any],
-        max_batch_size: int = 75,
-        profile_executor: Callable[[int], None] | None = None,
-        num_samples: int = 0,
-    ) -> None:
-        
-        # Just pass the arguments to the parent
-
-        super().__init__(executor, max_batch_size)
-
-        self.profile_executor = profile_executor
-        self.num_samples = num_samples
-
-    def evaluate(
-        self,
-        circuits: QPROGRAM | list[QPROGRAM],
-        observable: Observable | None = None,
-        force_run_all: bool = True,
-        **kwargs: Any,
-    ) -> list[float]:
-        # Run the real executor for each circuit
-
-        print(f"Executing batch of {len(circuits)} circuits with DummyExecutor...")
-
-        res = super().evaluate(circuits, observable, force_run_all, **kwargs)
-
-        # Start the profiler
-
-        if self.profile_executor:
-
-            print("Starting profiler...")
-            self.profile_executor(self.num_samples)
-
-        return res
+#class DummyExecutor(Executor):
+#
+#    def __init__(
+#        self,
+#        executor: Callable[[QPROGRAM | Sequence[QPROGRAM]], Any],
+#        max_batch_size: int = 75,
+#        profile_executor: Callable[[int], None] | None = None,
+#        num_samples: int = 0,
+#    ) -> None:
+#        
+#        # Just pass the arguments to the parent
+#
+#        super().__init__(executor, max_batch_size)
+#
+#        self.profile_executor = profile_executor
+#        self.num_samples = num_samples
+#
+#    def evaluate(
+#        self,
+#        circuits: QPROGRAM | list[QPROGRAM],
+#        observable: Observable | None = None,
+#        force_run_all: bool = True,
+#        **kwargs: Any,
+#    ) -> list[float]:
+#        # Run the real executor for each circuit
+#
+#        print(f"Executing batch of {len(circuits)} circuits with DummyExecutor...")
+#
+#        res = super().evaluate(circuits, observable, force_run_all, **kwargs)
+#
+#        # Start the profiler
+#
+#        if self.profile_executor:
+#
+#            print("Starting profiler...")
+#            self.profile_executor(self.num_samples)
+#
+#        return res
 
 
 class PEC_Mitiq(QEMTechniqueBase):
@@ -84,9 +86,6 @@ class PEC_Mitiq(QEMTechniqueBase):
     def run(
         self,
         problem: GeneratedProblem,
-        pre_function: Callable[[int], None] | None = None,
-        post_function: Callable[[int], None] | None = None,
-
     ) -> MitigatedResult:
 
         assert(self.config.technique == QEMTechnique.PEC)
@@ -95,29 +94,28 @@ class PEC_Mitiq(QEMTechniqueBase):
         assert(self.config.provider in self.backend_info.supported_qem_techniques[self.config.technique])
         assert isinstance(self.config.technique_config, PECConfig)
 
+        time_milestones = {}
+
         pec_cfg = self.config.technique_config
 
         num_samples = pec_cfg.max_num_samples
 
+        time_milestones["start_transpilation_representations"] = time.perf_counter()
         # -- Get transpiled circuit --
         transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, problem)
-
-        noise_build_t = time.perf_counter()
 
         # -- Learn quasi-probability representations --
         representations = self._build_representations(transpiled_problem.circuit)
 
-        noise_build_time = time.perf_counter() - noise_build_t
+        time_milestones["end_transpilation_representations"] = time.perf_counter()
 
         results = []
-
-        total_time_qpus = []
-        time_milestones = []
 
         def estimator_executor(qc: QPROGRAM) -> float:
             assert isinstance(qc, QuantumCircuit), "Current executor only supports QuantumCircuit"
             if len(results) == 1:
-                time_milestones.append(time.perf_counter() - time_milestones[0])
+                time_milestones["end_circuit_sampling"] = time.perf_counter()
+                time_milestones["start_executions"] = time.perf_counter()
                 
             updated_problem = GeneratedProblem(
                 config=transpiled_problem.config,
@@ -128,49 +126,52 @@ class PEC_Mitiq(QEMTechniqueBase):
                 extra_params=transpiled_problem.extra_params,
             )
 
-            start_time_local = time.perf_counter()
-            result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
+            new_transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, updated_problem)
+            options = EstimatorOptions()
+            result = REMTechniqueBase.call_method(self.backend_info,
+                                                            self.config.rem_config,
+                                                            new_transpiled_problem,
+                                                            options)
             results.append(result)
-            end_time_local = time.perf_counter()
             
-            total_time_qpus.append(end_time_local - start_time_local)
-            logger.info(f"Sample {len(results)} took {end_time_local - start_time_local} seconds")
+            logger.info(f"Ran Sample number {len(results)-1}")
             
             if len(results) == num_samples+1:
-                time_milestones.append(time.perf_counter() - time_milestones[0])
+                time_milestones["end_executions"] = time.perf_counter()
+                time_milestones["start_estimation"] = time.perf_counter()
 
-            return result.expectation_value
+            return result.measurement_value
 
         unmitigated_value = estimator_executor(transpiled_problem.circuit)
         logger.info(f"Unmitigated value: {unmitigated_value}")
         logger.info(f"Running PEC with {num_samples} samples")
 
-        time_milestones.append(time.perf_counter())
-        time_milestones.append(0)
-
-        exec = DummyExecutor(
-            executor=estimator_executor,
-            profile_executor=pre_function if pre_function else None,
-            num_samples=num_samples,
-        )
+        time_milestones["start_circuit_sampling"] = time.perf_counter()
 
         pec_data = pec.execute_with_pec(
             circuit=transpiled_problem.circuit,
-            executor=exec,
+            executor=estimator_executor,
             representations=representations,
             num_samples=num_samples,
             random_state=42,
             full_output=True
         )
 
-        # All classical operations are done, stop the profiler
+        time_milestones["end_estimation"] = time.perf_counter()
 
-        post_function(num_samples) if post_function else None
+        # All classical operations are done, stop the profiler
 
         assert isinstance(pec_data, tuple), "Expected a tuple of (mitigated_value, pec_data)"
         mitigated_value, _ = pec_data
         std_error = pec_data[1]["pec_error"]
 
+        # Calculate fidelity value compared to the ideal value
+        result_fidelity = fidelity_calculation(
+            transpiled_problem.ideal_measurement_value,
+            mitigated_value
+        )
+
+        results.pop(0)
         return MitigatedResult(
             technique_provider=self.config.provider,
             config=self.config,
@@ -178,15 +179,14 @@ class PEC_Mitiq(QEMTechniqueBase):
             mitigated_value=mitigated_value,
             raw_value=unmitigated_value,
             std_error=std_error,
+            mitigated_fidelity=result_fidelity,
             num_circuits_executed=len(results),
             total_shots=len(results) * transpiled_problem.config.shots,
             metadata={
                 "technique": "pec",
                 "provider": "mitiq",
                 "num_samples": num_samples,
-                "qpu_times": total_time_qpus,
                 "time_milestones": time_milestones,
-                "noise_build_time": noise_build_time,
             },
         )
 

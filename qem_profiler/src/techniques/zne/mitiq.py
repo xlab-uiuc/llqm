@@ -18,7 +18,10 @@ from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 from mitiq.zne.inference import BatchedFactory
 
+from qiskit_ibm_runtime import EstimatorOptions
+
 from qem_profiler.src.backends.ibm import IBMBackendProvider
+from qem_profiler.src.utils.helpers import fidelity_calculation
 from qem_profiler.src.workloads.base import GeneratedProblem
 from qem_profiler.src.techniques.base import QEMTechniqueBase, REMTechniqueBase, MitigatedResult
 from qem_profiler.src.utils.config import QEMProvider, QEMTechnique, ZNEConfig
@@ -36,8 +39,6 @@ class ZNE_Mitiq(QEMTechniqueBase):
     def run(
         self,
         problem: GeneratedProblem,
-        pre_function: Callable[[BatchedFactory, Any, float], None] | None = None,
-        post_function: Callable[[BatchedFactory, Any, float], None] | None = None,
     ) -> MitigatedResult:
 
         assert(self.config.technique == QEMTechnique.ZNE)
@@ -55,6 +56,8 @@ class ZNE_Mitiq(QEMTechniqueBase):
             ExpFactory,
             RichardsonFactory,
         )
+
+        time_milestones = {}
 
         zne_cfg = self.config.technique_config
 
@@ -117,9 +120,10 @@ class ZNE_Mitiq(QEMTechniqueBase):
             )
 
             transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, updated_problem)
-            result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
+            options = EstimatorOptions()
+            result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem, options)
             results.append(result)
-            return result.expectation_value
+            return result.measurement_value
 
         # -- Run ZNE for each configuration setting --
 
@@ -136,44 +140,38 @@ class ZNE_Mitiq(QEMTechniqueBase):
         qpu_times = {}
         for folding_method in folding_methods:
             # Generate the 3 scaled circuits for the current folding method
+            time_milestones["start_folding"] = time.perf_counter()
             folded_circuits = [folding_method(problem.circuit, s) for s in scale_factors]
-
-            start_t = time.perf_counter()
+            time_milestones["end_folding"] = time.perf_counter()
 
             # Execute the circuits on IBM hardware.
+            time_milestones["start_executions"] = time.perf_counter()
             expectation_values = [estimator_executor(circuit) for circuit in folded_circuits]
-
-            stop_t = time.perf_counter()
+            time_milestones["end_executions"] = time.perf_counter()
 
             # Store the results so they can be reused
             qpu_results[folding_method.__name__] = expectation_values
-            qpu_times[folding_method.__name__] = stop_t - start_t
         
+
+        time_milestones["start_extrapolation"] = time.perf_counter()
 
         # After circuit executions, perform extrapolation
         for fold_name, exp_vals in qpu_results.items():
             for factory in factories:
                 try:
 
-                    pre_function(factory, fold_name, exp_vals) if pre_function else None
-
-                    start_t = time.perf_counter()
-
                     if isinstance(factory, PolyFactory):
                         mitigated_value = factory.extrapolate(scale_factors, exp_vals, 2) # type: ignore
                     else:
                         mitigated_value = factory.extrapolate(scale_factors, exp_vals)
-
-                    stop_t = time.perf_counter()
-
-                    post_function(factory, fold_name, exp_vals) if post_function else None
-                    mitigated_times[f"{factory.__class__.__name__}_{fold_name}"] = (stop_t - start_t)
 
                 except Exception as e:
                     logger.error("Error occurred while extrapolating for %s with %s: %s", fold_name, factory.__class__.__name__, e)
                     continue
 
                 mitigated_values.append(mitigated_value)
+
+        time_milestones["end_extrapolation"] = time.perf_counter()
 
         #   def make_profiled_folder(folding_method, factory):
         #       """Wrap a mitiq folding method so pre/post callbacks bracket each
@@ -231,6 +229,12 @@ class ZNE_Mitiq(QEMTechniqueBase):
             if diff > abs(value - 1):
                 best_value = value
                 diff = abs(best_value - 1)
+        
+        ## Calculate the fidelity of the measurement value compared to the ideal value
+        result_fidelity = fidelity_calculation(
+            problem.ideal_measurement_value, 
+            best_value
+        )
 
         return MitigatedResult(
             technique_provider=self.config.provider,
@@ -239,6 +243,7 @@ class ZNE_Mitiq(QEMTechniqueBase):
             mitigated_value=best_value,
             raw_value=raw_value,
             std_error=None, #TODO check how to calculate this
+            mitigated_fidelity=result_fidelity,
             num_circuits_executed=len(results),
             total_shots=problem.config.shots * len(results),
             metadata={
@@ -247,7 +252,6 @@ class ZNE_Mitiq(QEMTechniqueBase):
                 "scale_factors": scale_factors,
                 "extrapolator": extrapolator_names,
                 "folding_method": folding_method_names,
-                "mitigated_times": mitigated_times,
-                "qpu_times": qpu_times,
+                "time_milestones": time_milestones,
             },
         )
