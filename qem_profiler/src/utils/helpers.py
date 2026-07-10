@@ -9,6 +9,8 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+from qem_profiler.src.techniques.base import ConsolidatedExecutionResult, MitigatedResult
+
 logger = logging.getLogger(__name__)
 
 
@@ -40,6 +42,14 @@ class LayoutErrorMetrics:
     expected_success_probability: float
     num_operations: int
     num_skipped: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "circuit_weighted_avg_error": self.circuit_weighted_avg_error,
+            "expected_success_probability": self.expected_success_probability,
+            "num_operations": self.num_operations,
+            "num_skipped": self.num_skipped,
+        }
 
 
 # Operations that carry no physical error and should never count toward the
@@ -173,3 +183,67 @@ def _lookup_error(target: Any, name: str, circuit: Any, instruction: Any) -> flo
     if error is None:
         return None
     return float(error)
+
+
+def fidelity_calculation(ideal_measurement_value: float | None, measurement_value: float) -> float:
+    result = 0.0
+    if ideal_measurement_value is None:
+        logger.warning("No ideal measurement value provided for fidelity calculation, fidelity value set to 0.0")
+    else:
+        diff = abs(ideal_measurement_value - measurement_value) / ideal_measurement_value
+        result = 1.0 - diff
+
+        # The value is highly inaccurate
+        if result < 0.0:
+            logger.warning("Fidelity value is highly inaccurate, setting to 0.0, value: %f", result)
+            result = 0.0
+    
+    return result
+
+
+def consolidate_execution_results(mitigated_result: MitigatedResult) -> ConsolidatedExecutionResult:
+    results = mitigated_result.results
+    assert(results), "The results list in the mitigated_results can't be None or empty"
+    job_ids = [results[0].job_id]
+    raw_results = [results[0].raw_result]
+    measurement_values = [results[0].measurement_value]
+    backend_data = [results[0].backend_data]
+    quantum_usage_data = {
+        "estimation": results[0].quantum_usage_data["estimation"],
+        "actual": results[0].quantum_usage_data["actual"],
+        "num_shots": results[0].quantum_usage_data["num_shots"],
+        "metrics": [results[0].quantum_usage_data["metrics"]],
+        "metadata": [results[0].quantum_usage_data["metadata"]]
+    }
+    metadata = {
+        "primitive_type": results[0].metadata["primitive_type"],
+        "num_qubits": results[0].metadata["num_qubits"],
+        "layout_metrics": [results[0].metadata["layout_metrics"]]
+    }
+
+    for i in range(1, len(results)):
+        job_ids.append(results[i].job_id)
+        raw_results.append(results[i].raw_result)
+        measurement_values.append(results[i].measurement_value)
+        if results[i].backend_data not in backend_data:
+            backend_data.append(results[i].backend_data)
+        
+        if quantum_usage_data["estimation"]:
+            quantum_usage_data["estimation"]["quantum_seconds"] += results[i].quantum_usage_data["estimation"]["quantum_seconds"]
+        quantum_usage_data["actual"]["quantum_seconds"] += results[i].quantum_usage_data["actual"]["quantum_seconds"]
+        quantum_usage_data["actual"]["seconds"] += results[i].quantum_usage_data["actual"]["seconds"]
+        quantum_usage_data["num_shots"] += results[i].quantum_usage_data["num_shots"]
+        quantum_usage_data["metrics"].append(results[i].quantum_usage_data["metrics"])
+        quantum_usage_data["metadata"].append(results[i].quantum_usage_data["metadata"])
+
+        metadata["layout_metrics"].append(results[i].metadata["layout_metrics"])
+    
+    return ConsolidatedExecutionResult(
+        job_ids=job_ids,
+        raw_results=raw_results,
+        result_type=results[0].result_type,
+        measurement_values=measurement_values,
+        backend_data=backend_data,
+        quantum_usage_data=quantum_usage_data,
+        metadata=metadata
+    )

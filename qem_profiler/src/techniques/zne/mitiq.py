@@ -19,6 +19,7 @@ from qiskit.quantum_info import SparsePauliOp
 from mitiq.zne.inference import BatchedFactory
 
 from qem_profiler.src.backends.ibm import IBMBackendProvider
+from qem_profiler.src.utils.helpers import fidelity_calculation
 from qem_profiler.src.workloads.base import GeneratedProblem
 from qem_profiler.src.techniques.base import QEMTechniqueBase, REMTechniqueBase, MitigatedResult
 from qem_profiler.src.utils.config import QEMProvider, QEMTechnique, ZNEConfig
@@ -121,7 +122,7 @@ class ZNE_Mitiq(QEMTechniqueBase):
             transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, updated_problem)
             result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
             results.append(result)
-            return result.expectation_value
+            return result.measurement_value
 
         # -- Run ZNE for each configuration setting --
 
@@ -231,6 +232,12 @@ class ZNE_Mitiq(QEMTechniqueBase):
             if diff > abs(value - 1):
                 best_value = value
                 diff = abs(best_value - 1)
+        
+        ## Calculate the fidelity of the measurement value compared to the ideal value
+        result_fidelity = fidelity_calculation(
+            problem.ideal_measurement_value, 
+            best_value
+        )
 
         return MitigatedResult(
             technique_provider=self.config.provider,
@@ -239,6 +246,7 @@ class ZNE_Mitiq(QEMTechniqueBase):
             mitigated_value=best_value,
             raw_value=raw_value,
             std_error=None, #TODO check how to calculate this
+            mitigated_fidelity=result_fidelity,
             num_circuits_executed=len(results),
             total_shots=problem.config.shots * len(results),
             metadata={

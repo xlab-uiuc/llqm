@@ -17,6 +17,7 @@ import numpy as np
 
 from qiskit.circuit import QuantumCircuit
 
+from qem_profiler.src.utils.helpers import fidelity_calculation
 from qem_profiler.src.workloads.base import GeneratedProblem
 from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult, REMTechniqueBase
 from qem_profiler.src.backends.ibm import IBMBackendProvider
@@ -129,7 +130,9 @@ class PEC_Mitiq(QEMTechniqueBase):
             )
 
             start_time_local = time.perf_counter()
-            result = REMTechniqueBase.call_method(self.backend_info, self.config.rem_config, transpiled_problem)
+            result = REMTechniqueBase.call_method(self.backend_info,
+                                                            self.config.rem_config,
+                                                            updated_problem)
             results.append(result)
             end_time_local = time.perf_counter()
             
@@ -139,7 +142,7 @@ class PEC_Mitiq(QEMTechniqueBase):
             if len(results) == num_samples+1:
                 time_milestones.append(time.perf_counter() - time_milestones[0])
 
-            return result.expectation_value
+            return result.measurement_value
 
         unmitigated_value = estimator_executor(transpiled_problem.circuit)
         logger.info(f"Unmitigated value: {unmitigated_value}")
@@ -171,6 +174,13 @@ class PEC_Mitiq(QEMTechniqueBase):
         mitigated_value, _ = pec_data
         std_error = pec_data[1]["pec_error"]
 
+        # Calculate fidelity value compared to the ideal value
+        result_fidelity = fidelity_calculation(
+            transpiled_problem.ideal_measurement_value,
+            mitigated_value
+        )
+
+        results.pop(0)
         return MitigatedResult(
             technique_provider=self.config.provider,
             config=self.config,
@@ -178,6 +188,7 @@ class PEC_Mitiq(QEMTechniqueBase):
             mitigated_value=mitigated_value,
             raw_value=unmitigated_value,
             std_error=std_error,
+            mitigated_fidelity=result_fidelity,
             num_circuits_executed=len(results),
             total_shots=len(results) * transpiled_problem.config.shots,
             metadata={
