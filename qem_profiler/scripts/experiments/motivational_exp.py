@@ -7,14 +7,16 @@ Script for running the first set of motivational experiments
 import logging
 import argparse
 import json
+import pathlib
 import jsonpickle
 import os
 import time
 
-from typing import Any
+from datetime import datetime
 
 import qiskit
 
+from qem_profiler.src.techniques.sqd.ibm import SQD_IBM
 from qem_profiler.src.techniques.zne.ibm import ZNE_IBM
 from qem_profiler.src.techniques.pec.ibm import PEC_IBM
 from qem_profiler.src.utils.config import BackendConfig, BackendType
@@ -59,8 +61,7 @@ qasm_programs_list = "/home/ayushb/Github/xlab/llqm/qem_profiler/experiments/pro
 # Sampling interval in seconds
 profiler_interval_s = 1.0
 # Directory to store profiling CSV files
-from datetime import datetime
-profiler_output_dir = f"/home/ayushb/data/motivational_experiments/{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+profiler_output_dir_base = "/home/ayushb/data/motivational_experiments"
 # Enable/disable specific collectors
 profiler_use_perf = True
 profiler_use_pcm = True
@@ -73,11 +74,6 @@ profiler_use_pcm = True
 backends = ["ibm_kingston", "ibm_fez", "ibm_marrakesh"]
 
 apikey_file = "/home/ayushb/Github/xlab/llqm/apikey.json"
-with open(apikey_file, "r") as f:
-    data = json.load(f)
-
-token = data["apikey"]
-logger.info("API Key fetched successfully.")
 
 ###
 # Temporary global variables
@@ -153,36 +149,38 @@ def start_profile_pec():
 
     profiler.start_background()
 
-# For later when sqd is enabled
-#def start_profile_sqd():
-#    """
-#    Starts a profiler operation in the background
-#    """
-#
-#    global profiler, working_dir, temp_time
-#
-#    # Define the CSV file to store results
-#
-#    final_csv_name = "pna_exp_sqd.csv"
-#
-#    # Create the profiler directory if it doesn't exist
-#
-#    profiler = ResourceProfiler(
-#        interval_s=profiler_interval_s,
-#        output=final_csv_name,
-#        output_dir=working_dir,
-#        pid=os.getpid(),
-#        include_children=True,
-#    )
-#    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
-#
-#    logger.info("Starting profiler in background...")
-#
-#    profiler.start_background()
+
+def start_profile_sqd():
+   """
+   Starts a profiler operation in the background
+   """
+
+   global profiler, working_dir, temp_time
+
+   # Define the CSV file to store results
+
+   final_csv_name = "pna_exp_sqd.csv"
+
+   # Create the profiler directory if it doesn't exist
+
+   profiler = ResourceProfiler(
+       interval_s=profiler_interval_s,
+       output=final_csv_name,
+       output_dir=working_dir,
+       pid=os.getpid(),
+       include_children=True,
+   )
+   load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
+
+   logger.info("Starting profiler in background...")
+
+   profiler.start_background()
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Run motivational experiments with resource profiling.")
+    parser.add_argument("--api-file", type=str, default=apikey_file, help="File containing the API key for IBM Quantum Cloud.")
+    parser.add_argument("--output-dir", type=str, default=profiler_output_dir_base, help="Directory to store profiling CSV files.")
     parser.add_argument("--qasm-path", type=str, help="Path to QASM files directory.")
     parser.add_argument("--path-file", type=str, default=qasm_programs_list, help="Path to a text file containing paths to QASM files, one per line.")
     parser.add_argument("--enable-pinning", action="store_true", help="Enable CPU core pinning for workers.")
@@ -193,6 +191,7 @@ def parse_args():
     parser.add_argument("--ibm-runs", action="store_true", default=False, help="Enable the ibm (closed source) error mitigation runs")
     parser.add_argument("--zne-runs", action="store_true", default=False, help="Enable the zne error mitigation runs")
     parser.add_argument("--pec-runs", action="store_true", default=False, help="Enable the pec error mitigation runs")
+    parser.add_argument("--sqd-runs", action="store_true", default=False, help="Enable the sqd error mitigation runs")
     parser.add_argument("--profiler-runs", action="store_true", default=False, help="Enable the mitiq runs with the profiler")
     parser.add_argument("--unmitigated", action="store_true", default=False, help="Enable the unmitigated runs")
     parser.add_argument("--measurement-mitigated", action="store_true", default=False, help="Enable the measurement mitigated runs")
@@ -203,8 +202,18 @@ if __name__ == "__main__":
     # Parse command-line arguments
     args = parse_args()
 
+    # Load the API key
+
+    with open(args.api_file, "r") as f:
+        data = json.load(f)
+
+    token = data["apikey"]
+    logger.info("API Key fetched successfully.")
+
     # Create profile directory first, it will contain the different programs and methods we run
-    output_base_dir = profiler_output_dir
+
+    output_base_dir = pathlib.Path(args.output_dir) / datetime.now().strftime('%Y%m%d_%H%M%S')
+
     if not os.path.exists(output_base_dir):
         os.makedirs(output_base_dir, exist_ok=True)
 
@@ -732,42 +741,46 @@ if __name__ == "__main__":
             ################################################################################################################
             ################################################################################################################
 
+            if args.sqd_runs and args.ibm_runs:
 
-        # TODO Update SQD later
-        ###
-        ## SQD Mitigation with IBM (open source)
-        ###
+                print("\nRunning SQD mitigation with IBM...")
 
-        #print("\nRunning SQD mitigation with IBM...")
+                technique_config = TechniqueConfig(
+                    technique=QEMTechnique.SQD,
+                    provider=QEMProvider.Qiskit.SQD,
+                    technique_config=PECConfig(
+                        max_num_samples=100
+                    )
+                )
 
-        #technique_config = TechniqueConfig(
-        #    technique=QEMTechnique.SQD,
-        #    provider=QEMProvider.Qiskit.SQD,
-        #    technique_config=PECConfig(
-        #        max_num_samples=100
-        #    )
-        #)
+                start_profile_sqd()
 
-        #start_profile_sqd()
+                start_time = time.time()
 
-        #start_time = time.time()
+                try:
 
-        #mitigated_result = SQD_IBM(backend_info, technique_config).run(problem, pre_function=start_profile_sqd, post_function=stop_profile)
+                    mitigated_result = SQD_IBM(backend_info, technique_config).run(problem)
 
-        #stop_time = time.time()
+                except ValueError as e:
+                    print("Program has too many qubits for SQD mitigation. Skipping...")
+                    continue
 
-        #stop_profile()
+                finally:
 
-        ## Add the start and stop time to the milestones
+                    stop_time = time.time()
 
-        #if hasattr(mitigated_result.metadata, 'time_milestones'):
-        #    mitigated_result.metadata['time_milestones'].insert(0, start_time)
-        #    mitigated_result.metadata['time_milestones'].append(stop_time)
+                    stop_profile()
 
-        #with open(f"{working_dir}/sqd_mitigated_result.json", "w") as f:
-        #    json.dump({
-        #        "result": mitigated_result.results[0].metadata,
-        #        "num_circuits_executed": mitigated_result.num_circuits_executed,
-        #        "execution_time": stop_time - start_time,
-        #        "time_milestones": mitigated_result.metadata.get("time_milestones", []),
-        #    }, f, indent=4)
+                # Add the start and stop time to the milestones
+
+                if hasattr(mitigated_result.metadata, 'time_milestones'):
+                    mitigated_result.metadata['time_milestones'].insert(0, start_time)
+                    mitigated_result.metadata['time_milestones'].append(stop_time)
+
+                with open(f"{working_dir}/sqd_mitigated_result.json", "w") as f:
+                    json.dump({
+                        "result": mitigated_result.results[0].metadata,
+                        "num_circuits_executed": mitigated_result.num_circuits_executed,
+                        "execution_time": stop_time - start_time,
+                        "time_milestones": mitigated_result.metadata.get("time_milestones", []),
+                    }, f, indent=4)
