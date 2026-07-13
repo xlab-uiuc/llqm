@@ -3,12 +3,13 @@ High-level class for fusing different profiler sources together
 """
 
 import logging
-import threading
+import multiprocessing
 import time
 import csv
 import pathlib
 
 from datetime import datetime
+from multiprocessing.process import BaseProcess
 
 from .perf import PerfStatCollector
 from .gpu import NvidiaSmiCollector
@@ -42,14 +43,22 @@ class ResourceProfiler:
 
         self.cpu_vendor = detect_cpu_vendor()
 
+        # Sampling runs in a forked child process rather than a thread. Heavy
+        # native calls in the profiled workload (qiskit/Aer, sparse
+        # eigensolvers, ...) can hold the CPython GIL for the entire run, which
+        # would starve a same-process sampling thread and yield only a single
+        # row. A separate process is immune to the parent's GIL. perf/psutil
+        # already target by PID, so the child observes the parent faithfully.
+        self._ctx = multiprocessing.get_context("fork")
+
         # Event to signal when the profiler is ready to start collecting data
-        self.ready_event = threading.Event()
+        self.ready_event = self._ctx.Event()
 
         # List of all the profilers we utilize
         self.profs: list[BaseProfiler] = []
 
-        self._stop_event = threading.Event()
-        self._bg_thread: threading.Thread | None = None
+        self._stop_event = self._ctx.Event()
+        self._proc: BaseProcess | None = None
 
         # If we have no output directory, just use the system time
 
@@ -174,19 +183,25 @@ class ResourceProfiler:
             prof.stop()
 
     def start_background(self):
-        """Start profiling in a background thread. Call stop() to finish."""
+        """Start profiling in a separate process. Call stop() to finish."""
         self._stop_event.clear()
-        self._bg_thread = threading.Thread(target=self.run, daemon=True)
-        self._bg_thread.start()
+        self.ready_event.clear()
+        self._proc = self._ctx.Process(target=self.run, daemon=True)
+        self._proc.start()
         self.wait_ready()  # Wait for the profiler to be ready before returning
 
     def stop(self):
-        """Signal the profiler to stop and wait for the background thread."""
+        """Signal the profiler to stop and wait for the sampling process."""
         self.ready_event.clear()
         self._stop_event.set()
-        if self._bg_thread is not None:
-            self._bg_thread.join(timeout=10)
-            self._bg_thread = None
+        if self._proc is not None:
+            self._proc.join(timeout=10)
+            if self._proc.is_alive():
+                # Didn't exit in time; force it down so the perf/pcm
+                # subprocesses it owns aren't leaked.
+                self._proc.terminate()
+                self._proc.join(timeout=3)
+            self._proc = None
 
     def load(self, prof: BaseProfiler):
         """
