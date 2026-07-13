@@ -2,6 +2,8 @@
 Gathers stats on a specific process via psutil
 """
 
+import os
+
 import psutil
 
 from .base import BaseProfiler
@@ -87,8 +89,24 @@ class PSUtilCollector(BaseProfiler):
 
                 procs = [self._process]
                 if self.include_children:
+                    # When sampling from a separate process (the profiler is
+                    # forked as a child of the target), the target's process
+                    # tree contains the sampler itself plus the perf/pcm
+                    # subprocesses it owns. Exclude that subtree so we don't
+                    # attribute the profiler's own CPU/RAM to the workload.
+                    excluded: set[int] = set()
+                    if os.getpid() != self.pid:
+                        own = psutil.Process()
+                        excluded.add(own.pid)
+                        try:
+                            excluded.update(c.pid for c in own.children(recursive=True))
+                        except psutil.NoSuchProcess:
+                            pass
                     try:
-                        live_children = {c.pid: c for c in self._process.children(recursive=True)}
+                        live_children = {
+                            c.pid: c for c in self._process.children(recursive=True)
+                            if c.pid not in excluded
+                        }
                     except psutil.NoSuchProcess:
                         live_children = {}
                     # Add new children, keep existing objects for delta tracking
