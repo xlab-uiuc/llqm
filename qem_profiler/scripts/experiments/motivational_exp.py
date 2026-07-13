@@ -172,7 +172,7 @@ def start_profile_sqd():
    )
    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
 
-   logger.info("Starting profiler in background...")
+   logger.info("Starting SQD profiler in background...")
 
    profiler.start_background()
 
@@ -540,9 +540,6 @@ if __name__ == "__main__":
 
                 mitigated_result = ZNE_Mitiq(backend_info, technique_config).run(problem)
 
-                # sleep for sometime to let profiler get results
-                time.sleep(5)
-
                 stop_time = time.perf_counter() - baseline_time
 
                 stop_profile()
@@ -702,9 +699,6 @@ if __name__ == "__main__":
                 baseline_time = time.perf_counter()
 
                 mitigated_result = PEC_Mitiq(backend_info, technique_config).run(problem)
-
-                # sleep for sometime to let profiler get results
-                time.sleep(5)
 
                 stop_time = time.perf_counter() - baseline_time
 
