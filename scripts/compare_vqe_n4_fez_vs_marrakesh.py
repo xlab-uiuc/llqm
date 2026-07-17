@@ -4,7 +4,9 @@ Comparison script: vqe_n4 on ibm_fez (e2e_run_vqe) vs ibm_marrakesh (e2e_final_r
 Key context:
   - ibm_fez had worse hardware state (lower unmitigated fidelity, lower layout_metrics ESP)
   - ibm_fez had extremely large wait times inside pec_mitiq execution (~85 min vs ~15 min)
-  - ibm_marrakesh had no unmitigated_result.json (REM result used as baseline proxy)
+  - ibm_marrakesh mitigated runs (e2e_final_runs_without_profiler) have no unmitigated_result.json;
+    the unmitigated baseline is loaded from the dedicated fallback folder:
+      data/relevant_exp/unmitigated_runs_on_marrakesh/ibm_marrakesh/vqe_n4/
 
 Generates: outputs/plots/vqe_n4_fez_vs_marrakesh_*.png
 
@@ -27,8 +29,10 @@ warnings.filterwarnings("ignore")
 
 # ─── Paths & Config ───────────────────────────────────────────────────────────
 
-FEZ_DIR  = "data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4"
-MRK_DIR  = "data/relevant_exp/e2e_final_runs_without_profiler/ibm_marrakesh/vqe_n4"
+FEZ_DIR      = "data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4"
+MRK_DIR      = "data/relevant_exp/e2e_final_runs_without_profiler/ibm_marrakesh/vqe_n4"
+# Unmitigated baseline for ibm_marrakesh lives in a separate dedicated folder.
+MRK_UNMIT_DIR = "data/relevant_exp/unmitigated_runs_on_marrakesh/ibm_marrakesh/vqe_n4"
 OUT_DIR  = "outputs/plots"
 os.makedirs(OUT_DIR, exist_ok=True)
 
@@ -102,23 +106,31 @@ def _pec_ibm_per_layer_overheads(d):
     return r["layer_noise"]["unique_mitigated_layers_noise_overhead"]
 
 
-def load_run(base_dir):
-    """Load all available technique results from a directory."""
+def load_run(base_dir, fallback_dirs=None):
+    """Load all available technique results from base_dir.
+
+    For any technique not found in base_dir, the fallback_dirs (list of paths)
+    are searched in order. This is used to pull ibm_marrakesh unmitigated data
+    from unmitigated_runs_on_marrakesh when it is absent from the main run folder.
+    """
     results = {}
     for tech in TECHNIQUES:
         path = os.path.join(base_dir, f"{tech}_result.json")
         if os.path.exists(path):
             results[tech] = load_json(path)
+        elif fallback_dirs:
+            for fb in fallback_dirs:
+                fb_path = os.path.join(fb, f"{tech}_result.json")
+                if os.path.exists(fb_path):
+                    results[tech] = load_json(fb_path)
+                    break
     return results
 
 
 fez = load_run(FEZ_DIR)
-mrk = load_run(MRK_DIR)
-
-# ibm_marrakesh has no unmitigated_result.json — use readout_error_mitigated raw_value
-# as the unmitigated proxy (its raw_value field is the pre-mitigation expectation value)
-# We note this explicitly in the plots.
-MRK_NO_UNMIT = "unmitigated" not in mrk
+# ibm_marrakesh mitigated runs have no unmitigated_result.json in their main folder.
+# Load it from the dedicated fallback folder so all plots use the real baseline.
+mrk = load_run(MRK_DIR, fallback_dirs=[MRK_UNMIT_DIR])
 
 
 def fidelity(run, tech):
@@ -206,18 +218,10 @@ def plot_fidelity_gain():
     """
     Delta-fidelity relative to the unmitigated baseline for each technique.
     Negative means mitigation made things *worse*.
-    ibm_marrakesh uses readout_error_mitigated raw_value as unmitigated proxy.
     """
-    # Baselines
-    fez_baseline  = fidelity(fez, "unmitigated")            # 0.4365
-    mrk_baseline  = mrk["readout_error_mitigated"]["quantum_usage_data"]["metadata"]["shots"] and \
-                    fez.get("unmitigated") and True  # just checking
-    # marrakesh: use the raw_value of rem as unmitigated proxy
-    mrk_baseline  = mrk["readout_error_mitigated"].get("raw_value", None)
-    # raw_value of rem is the actual unmitigated EV before REM is applied
-    # For marrakesh rem: raw=0.91, fidelity=0.91 → same (REM barely changed it)
-    # use fidelity of unmitigated proxy from rem raw_value
-    mrk_unmit_fidelity = mrk["readout_error_mitigated"].get("raw_value", None)  # 0.91
+    # Baselines — both hardware runs now have a real unmitigated row.
+    fez_baseline       = fidelity(fez, "unmitigated")
+    mrk_unmit_fidelity = fidelity(mrk, "unmitigated")
 
     mitigation_techs = [t for t in TECHNIQUES if t != "unmitigated"]
 
@@ -260,8 +264,7 @@ def plot_fidelity_gain():
     ax.set_xticks(x)
     ax.set_xticklabels([TECHNIQUE_LABELS[t] for t in mitigation_techs], rotation=20, ha="right", fontsize=10)
     ax.set_ylabel("Δ Fidelity vs Unmitigated", fontsize=11)
-    ax.set_title("vqe_n4 — Fidelity Gain over Unmitigated Baseline\n"
-                 "(ibm_marrakesh baseline = REM raw_value = 0.91)", fontsize=12, fontweight="bold")
+    ax.set_title("vqe_n4 — Fidelity Gain over Unmitigated Baseline", fontsize=12, fontweight="bold")
     ax.legend(fontsize=9)
     ax.grid(axis="y", alpha=0.3)
     # Annotate pec_mitiq regression on fez
@@ -498,11 +501,8 @@ def plot_zne_hw_sensitivity():
     """
     techs = ["unmitigated", "zne_ibm", "zne_mitiq"]
 
-    # marrakesh: use rem raw_value as unmitigated proxy
-    mrk_unmit = mrk["readout_error_mitigated"].get("raw_value", None)
-
     fez_fids = [fidelity(fez, t) for t in techs]
-    mrk_fids = [mrk_unmit if t == "unmitigated" else fidelity(mrk, t) for t in techs]
+    mrk_fids = [fidelity(mrk, t) for t in techs]
 
     x = np.arange(len(techs))
     w = 0.35
@@ -751,14 +751,14 @@ def main():
 
     print("─── Inferences ────────────────────────────────────────────────────")
     fez_unmit = fidelity(fez, "unmitigated")
-    mrk_unmit_proxy = mrk["readout_error_mitigated"]["raw_value"]
+    mrk_unmit = fidelity(mrk, "unmitigated")
 
     pec_ibm_gain_fez = fidelity(fez, "pec_ibm") - fez_unmit
-    pec_ibm_gain_mrk = fidelity(mrk, "pec_ibm") - mrk_unmit_proxy
+    pec_ibm_gain_mrk = fidelity(mrk, "pec_ibm") - mrk_unmit
     zne_ibm_gain_fez = fidelity(fez, "zne_ibm") - fez_unmit
     zne_mit_gain_fez = fidelity(fez, "zne_mitiq") - fez_unmit
-    zne_ibm_gain_mrk = fidelity(mrk, "zne_ibm") - mrk_unmit_proxy
-    zne_mit_gain_mrk = fidelity(mrk, "zne_mitiq") - mrk_unmit_proxy
+    zne_ibm_gain_mrk = fidelity(mrk, "zne_ibm") - mrk_unmit
+    zne_mit_gain_mrk = fidelity(mrk, "zne_mitiq") - mrk_unmit
     pec_mit_regress  = fidelity(fez, "pec_mitiq") - fez_unmit
 
     print(f"[1] PEC (Mitiq) regressed on fez by {pec_mit_regress:+.4f} fidelity points — WORSE than unmitigated.")

@@ -84,6 +84,16 @@ def load_data() -> pd.DataFrame:
         _, _, exp_folder, backend, circuit, fname = parts
         result_type = fname.replace(".json", "")
 
+        # Unmitigated baseline note:
+        # The e2e_final_runs_without_profiler folder contains NO unmitigated_result.json
+        # files (they were run separately to save QPU time). The dedicated folder
+        #   data/relevant_exp/unmitigated_runs_on_marrakesh/ibm_marrakesh/<circuit>/
+        # holds unmitigated_result.json for every ibm_marrakesh circuit, including all
+        # VQE variants (vqe_n4, vqe_uccsd_n4/n6/n8/n28). These files share the same
+        # 6-part path structure and are loaded automatically by the glob above.
+        # They are the sole authoritative unmitigated baselines for ibm_marrakesh.
+        #
+        # Multi-backend note:
         # vqe_n4 exists on both ibm_marrakesh (e2e_final_runs_without_profiler) and
         # ibm_fez (e2e_run_vqe). Treat them as separate labelled runs; never silently
         # average across backends. We tag each row with its backend for filtering.
@@ -215,6 +225,10 @@ def marrakesh(df: pd.DataFrame) -> pd.DataFrame:
     This is necessary because vqe_n4 has duplicate runs on ibm_fez (e2e_run_vqe).
     Averaging across backends would silently mix different hardware calibrations.
     All other circuits only exist on ibm_marrakesh, so the filter is a no-op for them.
+
+    Unmitigated data for all ibm_marrakesh circuits (including VQE) comes exclusively
+    from data/relevant_exp/unmitigated_runs_on_marrakesh/ — there is exactly one
+    unmitigated row per (ibm_marrakesh, circuit) pair, so no averaging hazard exists.
     """
     return df[df["backend"] == "ibm_marrakesh"].copy()
 
