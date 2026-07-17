@@ -153,8 +153,9 @@ def plot_percentile_fan(df, error_type, out_dir):
         ax.plot(t, d[p99_col],   color='crimson',    linewidth=1.0,
                 linestyle=':',  alpha=0.8, label='P99')
 
+        ax.set_yscale('log')
         ax.set_title(f'{label} – Percentile Fan: {qpu}', fontsize=12, fontweight='bold')
-        ax.set_ylabel(label, fontsize=10)
+        ax.set_ylabel(f'{label} (log scale)', fontsize=10)
         ax.set_xlabel('Time', fontsize=10)
         ax.legend(fontsize=9, loc='upper left')
         _fmt_xaxis(ax)
