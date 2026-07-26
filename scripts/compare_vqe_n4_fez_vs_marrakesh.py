@@ -194,7 +194,7 @@ def plot_fidelity_comparison():
     unmit_idx = techs.index("unmitigated")
     unmit_fez = fez_fids[unmit_idx]
     pec_mitiq_fez = fez_fids[pec_mitiq_idx]
-    ax.annotate("worse than\nunmitigated!",
+    ax.annotate("worse than\nreadout-EM!",
                 xy=(x[pec_mitiq_idx] - w/2, pec_mitiq_fez),
                 xytext=(x[pec_mitiq_idx] - w/2 - 0.6, pec_mitiq_fez - 0.15),
                 arrowprops=dict(arrowstyle="->", color="#dc2626"),
