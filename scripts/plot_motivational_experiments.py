@@ -1531,6 +1531,186 @@ def plot_hardware_qpu_vs_classical(df):
     savefig("23_hardware_qpu_vs_classical_time.png")
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 24 — Classical host resource utilisation: ZNE vs PEC Mitiq (ibm_fez)
+#
+#  Source: perf + Intel PCM profiler CSVs collected during the e2e_run_vqe run
+#  on ibm_fez.  This is the only run with profiler data.
+#
+#  Key inferences:
+#   1. ZNE is CPU-bound throughout  (PhysIPC% ≈ 66%); PEC is mostly I/O-wait
+#      (PhysIPC% ≈ 31%) because the QPU queue wait (91.8% of wall time) has
+#      the CPU constantly polling but not computing.
+#   2. PEC sustains 8× more DRAM bandwidth than ZNE, because all 409,600
+#      sampled circuits remain in RAM while the job queue is polled.
+#   3. The PEC repr-generation phase briefly spikes to >2 GB/s READ (building
+#      noise representations), then drops to a steady 0.7 GB/s during wait.
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_classical_resource_utilisation():
+    """
+    Four-panel summary of classical host resource use for ZNE and PEC Mitiq,
+    drawn from the perf/PCM profiler CSVs collected on ibm_fez.
+    Only produced when the CSVs are present.
+    """
+    import pandas as pd
+
+    pec_csv = "data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/motivational_exp_pec.csv"
+    zne_csv = "data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/motivational_exp_zne.csv"
+
+    try:
+        pec_df = pd.read_csv(pec_csv)
+        zne_df = pd.read_csv(zne_csv)
+    except Exception:
+        print("  [skip] plot 24: profiler CSVs not found in data/relevant_exp/e2e_run_vqe/")
+        return
+
+    # ── Load ETMs from result JSONs ──
+    import json
+    pec_etm = json.load(open("data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/pec_mitiq_result.json")
+                         ).get("execution_time_milestones", {})
+    zne_etm = json.load(open("data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/zne_mitiq_result.json")
+                         ).get("execution_time_milestones", {})
+
+    def phase_mean(df, t0, t1, col):
+        sub = df[(df["elapsed_s"] >= t0) & (df["elapsed_s"] < t1)]
+        return sub[col].mean() if len(sub) > 0 else np.nan
+
+    # PEC phases
+    pec_phases = {
+        "Repr.\ngen.\n(18s)":      (0,                                    pec_etm["end_transpilation_representations"]),
+        "Circuit\nsampling\n(423s)":(pec_etm["start_circuit_sampling"],   pec_etm["end_circuit_sampling"]),
+        "QPU queue\nwait\n(5100s)": (pec_etm["start_executions"],         pec_etm["end_executions"]),
+    }
+    # ZNE phases
+    zne_phases = {
+        "Circuit\nfolding\n(34s)":  (0,                                   zne_etm["end_folding"]),
+        "QPU queue\nwait\n(137s)":  (zne_etm["start_executions"],         zne_etm["end_executions"]),
+    }
+
+    cols = [
+        ("pcm_System_PhysIPC%", "Physical IPC\nUtilisation (%)"),
+        ("pcm_System_READ",     "DRAM READ\nBandwidth (GB/s)"),
+        ("pcm_System_L3HIT",    "L3 Cache\nHit Rate"),
+    ]
+
+    # Build per-phase stat tables
+    pec_stats = {lab: {c: phase_mean(pec_df, t0, t1, c) for c, _ in cols}
+                 for lab, (t0, t1) in pec_phases.items()}
+    zne_stats = {lab: {c: phase_mean(zne_df, t0, t1, c) for c, _ in cols}
+                 for lab, (t0, t1) in zne_phases.items()}
+
+    # ── Layout: 2 rows × 2 cols ──
+    #   [top-left]  Time breakdown pie × 2 (ZNE, PEC)
+    #   [right]     Per-metric grouped bars across all phases
+    fig = plt.figure(figsize=(16, 7))
+    gs = fig.add_gridspec(1, 4, wspace=0.38)
+    ax_pie_zne = fig.add_subplot(gs[0, 0])
+    ax_pie_pec = fig.add_subplot(gs[0, 1])
+    ax_bar1    = fig.add_subplot(gs[0, 2])
+    ax_bar2    = fig.add_subplot(gs[0, 3])
+
+    # ── ZNE time pie ──
+    zne_fold = zne_etm["end_folding"]
+    zne_wait = zne_etm["end_executions"] - zne_etm["start_executions"]
+    zne_rest = zne_etm["total"] - zne_fold - zne_wait
+    ax_pie_zne.pie(
+        [zne_fold, zne_wait, max(zne_rest, 0)],
+        labels=[f"Folding\n{zne_fold:.0f}s", f"QPU wait\n{zne_wait:.0f}s",
+                f"Other\n{max(zne_rest,0):.0f}s"],
+        colors=["#f59e0b", "#ef4444", "#d1d5db"],
+        startangle=90, autopct="%1.0f%%", textprops={"fontsize": 8},
+    )
+    ax_pie_zne.set_title(f"ZNE (Mitiq) — ibm_fez\nTotal: {zne_etm['total']:.0f}s",
+                          fontsize=9, fontweight="bold")
+
+    # ── PEC time pie ──
+    pec_repr  = pec_etm["end_transpilation_representations"]
+    pec_samp  = pec_etm["end_circuit_sampling"] - pec_etm["start_circuit_sampling"]
+    pec_wait  = pec_etm["end_executions"] - pec_etm["start_executions"]
+    pec_rest  = pec_etm["total"] - pec_repr - pec_samp - pec_wait
+    ax_pie_pec.pie(
+        [pec_repr, pec_samp, pec_wait, max(pec_rest, 0)],
+        labels=[f"Repr. gen.\n{pec_repr:.0f}s", f"Sampling\n{pec_samp:.0f}s",
+                f"QPU wait\n{pec_wait:.0f}s", f"Other\n{max(pec_rest,0):.0f}s"],
+        colors=["#3b82f6", "#10b981", "#ef4444", "#d1d5db"],
+        startangle=90, autopct="%1.0f%%", textprops={"fontsize": 8},
+    )
+    ax_pie_pec.set_title(f"PEC (Mitiq) — ibm_fez\nTotal: {pec_etm['total']:.0f}s",
+                          fontsize=9, fontweight="bold")
+
+    # ── Resource bars: Physical IPC% ──
+    ax = ax_bar1
+    all_phases   = list(pec_phases.keys()) + list(zne_phases.keys())
+    phase_colors = ["#3b82f6", "#10b981", "#ef4444",   # PEC phases
+                    "#f59e0b", "#ef4444"]                # ZNE phases
+    phase_hatches = ["", "", "",                          # PEC: solid
+                     "//", "//"]                          # ZNE: hatched
+
+    ipc_vals  = ([pec_stats[lab]["pcm_System_PhysIPC%"] for lab in pec_phases] +
+                 [zne_stats[lab]["pcm_System_PhysIPC%"] for lab in zne_phases])
+    dram_vals = ([pec_stats[lab]["pcm_System_READ"]     for lab in pec_phases] +
+                 [zne_stats[lab]["pcm_System_READ"]     for lab in zne_phases])
+
+    x = np.arange(len(all_phases))
+    bars = ax.bar(x, ipc_vals, color=phase_colors, alpha=0.85, edgecolor="white")
+    for bar, h in zip(bars, phase_hatches):
+        bar.set_hatch(h)
+    for bar, v in zip(bars, ipc_vals):
+        if not np.isnan(v):
+            ax.text(bar.get_x() + bar.get_width()/2, v + 0.8,
+                    f"{v:.0f}%", ha="center", va="bottom", fontsize=8, fontweight="bold")
+    ax.axhline(50, color="#9ca3af", lw=0.8, ls="--", alpha=0.7, label="50% threshold")
+    ax.set_xticks(x)
+    ax.set_xticklabels(all_phases, fontsize=7.5)
+    ax.set_ylabel("Physical IPC Utilisation (%)")
+    ax.set_ylim(0, 80)
+    ax.set_title("CPU Utilisation per Phase\n(ZNE always active; PEC idles during queue wait)",
+                 fontsize=9, fontweight="bold")
+    ax.grid(axis="y", alpha=0.3)
+    # Separator between PEC and ZNE groups
+    ax.axvline(len(pec_phases) - 0.5, color="#9ca3af", lw=1, ls=":")
+    ax.text(len(pec_phases) - 0.5 - 0.05, 75, "← PEC",
+            ha="right", fontsize=7.5, color="#6b7280")
+    ax.text(len(pec_phases) - 0.5 + 0.05, 75, "ZNE →",
+            ha="left",  fontsize=7.5, color="#6b7280")
+
+    # ── Resource bars: DRAM bandwidth ──
+    ax2 = ax_bar2
+    bars2 = ax2.bar(x, dram_vals, color=phase_colors, alpha=0.85, edgecolor="white")
+    for bar, h in zip(bars2, phase_hatches):
+        bar.set_hatch(h)
+    for bar, v in zip(bars2, dram_vals):
+        if not np.isnan(v):
+            ax2.text(bar.get_x() + bar.get_width()/2, v + 0.01,
+                     f"{v:.2f}", ha="center", va="bottom", fontsize=8, fontweight="bold")
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(all_phases, fontsize=7.5)
+    ax2.set_ylabel("DRAM READ Bandwidth (GB/s)")
+    ax2.set_ylim(0, 1.4)
+    ax2.set_title("Memory Pressure per Phase\n(PEC queue wait = 8× ZNE queue wait bandwidth)",
+                  fontsize=9, fontweight="bold")
+    ax2.grid(axis="y", alpha=0.3)
+    ax2.axvline(len(pec_phases) - 0.5, color="#9ca3af", lw=1, ls=":")
+    ax2.text(len(pec_phases) - 0.5 - 0.05, 1.32, "← PEC",
+             ha="right", fontsize=7.5, color="#6b7280")
+    ax2.text(len(pec_phases) - 0.5 + 0.05, 1.32, "ZNE →",
+             ha="left",  fontsize=7.5, color="#6b7280")
+
+    import matplotlib.patches as mpatches
+    pec_p = mpatches.Patch(facecolor="#6b7280", label="PEC Mitiq phases (solid)")
+    zne_p = mpatches.Patch(facecolor="#6b7280", hatch="//", label="ZNE Mitiq phases (hatched)")
+    fig.legend(handles=[pec_p, zne_p], loc="lower center", ncol=2,
+               fontsize=8.5, bbox_to_anchor=(0.5, -0.02))
+
+    fig.suptitle(
+        "Plot 24 — Classical Host Resource Utilisation: ZNE vs PEC Mitiq (ibm_fez, vqe_n4)\n"
+        "Data source: Intel PCM + perf profiler (e2e_run_vqe; only run with resource profiling enabled)",
+        fontsize=11, fontweight="bold",
+    )
+    fig.tight_layout(rect=[0, 0.04, 1, 0.95])
+    savefig("24_classical_resource_utilisation.png")
+
+
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
 def main():
@@ -1563,6 +1743,7 @@ def main():
     plot_workload_technique_resource_heatmap(df) # 21 — workload × technique QPU heatmap
     plot_shots_per_technique(df)                 # 22 — shots analysis
     plot_hardware_qpu_vs_classical(df)           # 23 — QPU+classical on fez vs marrakesh
+    plot_classical_resource_utilisation()        # 24 — perf/PCM host resource: ZNE vs PEC
 
     print(f"\nDone. All plots written to {OUT_DIR}/")
 
