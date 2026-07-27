@@ -1575,16 +1575,17 @@ def plot_classical_resource_utilisation():
         sub = df[(df["elapsed_s"] >= t0) & (df["elapsed_s"] < t1)]
         return sub[col].mean() if len(sub) > 0 else np.nan
 
-    # PEC phases
+    # PEC phases (exact ETM boundaries)
     pec_phases = {
-        "Repr.\ngen.\n(18s)":      (0,                                    pec_etm["end_transpilation_representations"]),
-        "Circuit\nsampling\n(423s)":(pec_etm["start_circuit_sampling"],   pec_etm["end_circuit_sampling"]),
-        "QPU queue\nwait\n(5100s)": (pec_etm["start_executions"],         pec_etm["end_executions"]),
+        "Repr.\ngen.\n(19s)":       (pec_etm["start_transpilation_representations"], pec_etm["end_transpilation_representations"]),
+        "Circuit\nsampling\n(423s)":(pec_etm["start_circuit_sampling"],              pec_etm["end_circuit_sampling"]),
+        "Executions\n(QPU wait)\n(5100s)": (pec_etm["start_executions"],             pec_etm["end_executions"]),
     }
-    # ZNE phases
+    # ZNE phases — only folding (classical compute) and executions (QPU wait, no classical work).
+    # Pre-fold setup (~33.6s of transpile/submit overhead) is excluded: not user-visible work.
     zne_phases = {
-        "Circuit\nfolding\n(34s)":  (0,                                   zne_etm["end_folding"]),
-        "QPU queue\nwait\n(137s)":  (zne_etm["start_executions"],         zne_etm["end_executions"]),
+        "ZNE\nFolding\n(0.54s)":              (zne_etm["start_folding"],   zne_etm["end_folding"]),
+        "ZNE\nExecutions\n(QPU wait)\n(137s)": (zne_etm["start_executions"], zne_etm["end_executions"]),
     }
 
     cols = [
@@ -1609,29 +1610,33 @@ def plot_classical_resource_utilisation():
     ax_bar1    = fig.add_subplot(gs[0, 2])
     ax_bar2    = fig.add_subplot(gs[0, 3])
 
-    # ── ZNE time pie ──
-    zne_fold = zne_etm["end_folding"]
-    zne_wait = zne_etm["end_executions"] - zne_etm["start_executions"]
-    zne_rest = zne_etm["total"] - zne_fold - zne_wait
+    # ── ZNE time pie — 2 main slices: folding (classical) vs executions (QPU wait) ──
+    # Pre-fold setup and tiny residual are lumped into "Setup/other"
+    zne_fold    = zne_etm["end_folding"] - zne_etm["start_folding"]
+    zne_exec    = zne_etm["end_executions"] - zne_etm["start_executions"]
+    zne_other   = zne_etm["total"] - zne_fold - zne_exec
     ax_pie_zne.pie(
-        [zne_fold, zne_wait, max(zne_rest, 0)],
-        labels=[f"Folding\n{zne_fold:.0f}s", f"QPU wait\n{zne_wait:.0f}s",
-                f"Other\n{max(zne_rest,0):.0f}s"],
-        colors=["#f59e0b", "#ef4444", "#d1d5db"],
+        [zne_fold, zne_exec, max(zne_other, 0)],
+        labels=[f"Folding\n(classical)\n{zne_fold:.2f}s",
+                f"Executions\n(QPU wait)\n{zne_exec:.0f}s",
+                f"Setup/other\n{max(zne_other,0):.0f}s"],
+        colors=["#d97706", "#ef4444", "#d1d5db"],
         startangle=90, autopct="%1.0f%%", textprops={"fontsize": 8},
     )
     ax_pie_zne.set_title(f"ZNE (Mitiq) — ibm_fez\nTotal: {zne_etm['total']:.0f}s",
                           fontsize=9, fontweight="bold")
 
-    # ── PEC time pie ──
-    pec_repr  = pec_etm["end_transpilation_representations"]
+    # ── PEC time pie — repr gen / circuit sampling / executions / other ──
+    pec_repr  = pec_etm["end_transpilation_representations"] - pec_etm["start_transpilation_representations"]
     pec_samp  = pec_etm["end_circuit_sampling"] - pec_etm["start_circuit_sampling"]
-    pec_wait  = pec_etm["end_executions"] - pec_etm["start_executions"]
-    pec_rest  = pec_etm["total"] - pec_repr - pec_samp - pec_wait
+    pec_exec  = pec_etm["end_executions"] - pec_etm["start_executions"]
+    pec_rest  = pec_etm["total"] - pec_repr - pec_samp - pec_exec
     ax_pie_pec.pie(
-        [pec_repr, pec_samp, pec_wait, max(pec_rest, 0)],
-        labels=[f"Repr. gen.\n{pec_repr:.0f}s", f"Sampling\n{pec_samp:.0f}s",
-                f"QPU wait\n{pec_wait:.0f}s", f"Other\n{max(pec_rest,0):.0f}s"],
+        [pec_repr, pec_samp, pec_exec, max(pec_rest, 0)],
+        labels=[f"Repr. gen.\n{pec_repr:.0f}s",
+                f"Sampling\n{pec_samp:.0f}s",
+                f"Executions\n(QPU wait)\n{pec_exec:.0f}s",
+                f"Other\n{max(pec_rest,0):.0f}s"],
         colors=["#3b82f6", "#10b981", "#ef4444", "#d1d5db"],
         startangle=90, autopct="%1.0f%%", textprops={"fontsize": 8},
     )
@@ -1641,8 +1646,8 @@ def plot_classical_resource_utilisation():
     # ── Resource bars: Physical IPC% ──
     ax = ax_bar1
     all_phases   = list(pec_phases.keys()) + list(zne_phases.keys())
-    phase_colors = ["#3b82f6", "#10b981", "#ef4444",   # PEC phases
-                    "#f59e0b", "#ef4444"]                # ZNE phases
+    phase_colors = ["#3b82f6", "#10b981", "#ef4444",   # PEC: repr, sampling, executions
+                    "#d97706", "#ef4444"]                # ZNE: folding, executions
     phase_hatches = ["", "", "",                          # PEC: solid
                      "//", "//"]                          # ZNE: hatched
 
@@ -1667,12 +1672,27 @@ def plot_classical_resource_utilisation():
     ax.set_title("CPU Utilisation per Phase\n(ZNE always active; PEC idles during queue wait)",
                  fontsize=9, fontweight="bold")
     ax.grid(axis="y", alpha=0.3)
-    # Separator between PEC and ZNE groups
-    ax.axvline(len(pec_phases) - 0.5, color="#9ca3af", lw=1, ls=":")
-    ax.text(len(pec_phases) - 0.5 - 0.05, 75, "← PEC",
-            ha="right", fontsize=7.5, color="#6b7280")
-    ax.text(len(pec_phases) - 0.5 + 0.05, 75, "ZNE →",
-            ha="left",  fontsize=7.5, color="#6b7280")
+    # Separator: classical-compute phases (left) vs executions/QPU-wait (right) within each technique
+    # PEC: classical = repr+sampling (bars 0,1) | executions = bar 2
+    # ZNE: classical = folding (bar 3)           | executions = bar 4
+    # Draw a divider between the technique groups
+    n_pec = len(pec_phases)
+    ax.axvline(n_pec - 0.5, color="#374151", lw=1.5, ls="--")
+    ax.text(n_pec - 0.5 - 0.05, 77, "◀ PEC Mitiq",
+            ha="right", fontsize=8, color="#374151", fontweight="bold")
+    ax.text(n_pec - 0.5 + 0.05, 77, "ZNE Mitiq ▶",
+            ha="left",  fontsize=8, color="#374151", fontweight="bold")
+    # Within each technique, shade the executions bar column to highlight "no classical work"
+    ax.axvspan(n_pec - 1 - 0.45, n_pec - 1 + 0.45, alpha=0.06, color="#ef4444", lw=0)  # PEC executions
+    ax.axvspan(n_pec + 1 - 0.45, n_pec + 1 + 0.45, alpha=0.06, color="#ef4444", lw=0)  # ZNE executions
+    ax.annotate("← No classical\nwork (QPU wait)",
+                xy=(n_pec - 1, 5), xytext=(n_pec - 1 - 0.8, 22),
+                fontsize=7, color="#ef4444",
+                arrowprops=dict(arrowstyle="->", color="#ef4444", lw=0.8))
+    ax.annotate("← No classical\nwork (QPU wait)",
+                xy=(n_pec + 1, 5), xytext=(n_pec + 1 - 0.8, 22),
+                fontsize=7, color="#ef4444",
+                arrowprops=dict(arrowstyle="->", color="#ef4444", lw=0.8))
 
     # ── Resource bars: DRAM bandwidth ──
     ax2 = ax_bar2
@@ -1687,14 +1707,16 @@ def plot_classical_resource_utilisation():
     ax2.set_xticklabels(all_phases, fontsize=7.5)
     ax2.set_ylabel("DRAM READ Bandwidth (GB/s)")
     ax2.set_ylim(0, 1.4)
-    ax2.set_title("Memory Pressure per Phase\n(PEC queue wait = 8× ZNE queue wait bandwidth)",
+    ax2.set_title("Memory Pressure per Phase\n(PEC executions = 8× ZNE executions bandwidth)",
                   fontsize=9, fontweight="bold")
     ax2.grid(axis="y", alpha=0.3)
-    ax2.axvline(len(pec_phases) - 0.5, color="#9ca3af", lw=1, ls=":")
-    ax2.text(len(pec_phases) - 0.5 - 0.05, 1.32, "← PEC",
-             ha="right", fontsize=7.5, color="#6b7280")
-    ax2.text(len(pec_phases) - 0.5 + 0.05, 1.32, "ZNE →",
-             ha="left",  fontsize=7.5, color="#6b7280")
+    ax2.axvline(n_pec - 0.5, color="#374151", lw=1.5, ls="--")
+    ax2.text(n_pec - 0.5 - 0.05, 1.35, "◀ PEC Mitiq",
+             ha="right", fontsize=8, color="#374151", fontweight="bold")
+    ax2.text(n_pec - 0.5 + 0.05, 1.35, "ZNE Mitiq ▶",
+             ha="left",  fontsize=8, color="#374151", fontweight="bold")
+    ax2.axvspan(n_pec - 1 - 0.45, n_pec - 1 + 0.45, alpha=0.06, color="#ef4444", lw=0)
+    ax2.axvspan(n_pec + 1 - 0.45, n_pec + 1 + 0.45, alpha=0.06, color="#ef4444", lw=0)
 
     import matplotlib.patches as mpatches
     pec_p = mpatches.Patch(facecolor="#6b7280", label="PEC Mitiq phases (solid)")

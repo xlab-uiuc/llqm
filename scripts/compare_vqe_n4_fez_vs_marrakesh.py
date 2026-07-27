@@ -193,16 +193,23 @@ def plot_fidelity_comparison():
             ax.text(bar.get_x() + bar.get_width()/2, 0.02, "N/A",
                     ha="center", va="bottom", fontsize=8, color="#9ca3af")
 
-    # Mark pec_mitiq < unmitigated on fez
+    # Mark pec_mitiq < readout-EM on fez
     pec_mitiq_idx = techs.index("pec_mitiq")
-    unmit_idx = techs.index("unmitigated")
-    unmit_fez = fez_fids[unmit_idx]
     pec_mitiq_fez = fez_fids[pec_mitiq_idx]
     ax.annotate("worse than\nreadout-EM!",
                 xy=(x[pec_mitiq_idx] - w/2, pec_mitiq_fez),
                 xytext=(x[pec_mitiq_idx] - w/2 - 0.6, pec_mitiq_fez - 0.15),
-                arrowprops=dict(arrowstyle="->", color="#dc2626"),
-                fontsize=8, color="#dc2626")
+                arrowprops=dict(arrowstyle="->", color="#000000"),
+                fontsize=8, color="#000000")
+
+    # Mark pec_mitiq < readout-EM on fez
+    zne_ibm_idx = techs.index("zne_ibm")
+    zne_ibm_fez = fez_fids[zne_ibm_idx]
+    ax.annotate("worse than\nreadout-EM!",
+                xy=(x[zne_ibm_idx] - w/2, zne_ibm_fez),
+                xytext=(x[zne_ibm_idx] - w/2 - 0.6, zne_ibm_fez - 0.15),
+                arrowprops=dict(arrowstyle="->", color="#000000"),
+                fontsize=8, color="#000000")
 
     ax.axhline(1.0, color="#9ca3af", linestyle="--", linewidth=0.8, label="Ideal fidelity = 1.0")
     ax.set_xticks(x)
@@ -731,12 +738,16 @@ def _load_profiler_csvs():
 
 def plot_pec_phase_timeline():
     """
-    Plot 11 — PEC (Mitiq) on ibm_fez: DRAM bandwidth + IPC over the full 92-min
-    run, annotated with execution phases from execution_time_milestones.
+    Plot 11a/11b — PEC (Mitiq) on ibm_fez: DRAM + IPC over time, split into two
+    separate plots:
+      11a: classical compute phases only (repr gen + job setup + circuit sampling, ~0–450s)
+      11b: executions phase only (QPU queue wait, no classical work, ~450–5550s)
 
-    Key insight: 91.8% of PEC wall time is spent in QPU queue waiting, during
-    which the classical host still consumes DRAM bandwidth because Mitiq holds
-    all 409,600 sampled circuits in memory while polling the job queue.
+    Phase boundaries (exact ETM values):
+      repr gen       : ~0 → ~18.68s
+      job setup      : ~18.68 → ~26.71s
+      circuit sampling: ~26.71 → ~450.13s
+      executions     : ~450.13 → ~5550.07s  ← no classical work
     """
     import pandas as pd
 
@@ -745,89 +756,159 @@ def plot_pec_phase_timeline():
         print("  [skip] plot_pec_phase_timeline: profiler CSVs not found")
         return
 
-    etm = fez["pec_mitiq"].get("execution_time_milestones", {})
-    # Phase boundaries (seconds elapsed since profiler start, which aligns with ETM)
-    phases = [
-        ("Repr.\ngen.",         0,                              etm["end_transpilation_representations"],  "#3b82f6"),
-        ("Job\nsetup",          etm["end_transpilation_representations"], etm["start_circuit_sampling"],    "#f59e0b"),
-        ("Circuit\nsampling",   etm["start_circuit_sampling"],  etm["end_circuit_sampling"],               "#10b981"),
-        ("QPU queue\nwait",     etm["start_executions"],        etm["end_executions"],                     "#ef4444"),
-        ("Post-\nprocess",      etm["end_executions"],          etm["total"],                              "#8b5cf6"),
+    etm   = fez["pec_mitiq"].get("execution_time_milestones", {})
+    total = etm["total"]
+
+    classical_phases = [
+        ("Repr. gen.\n(~19s)",
+         etm["start_transpilation_representations"], etm["end_transpilation_representations"], "#3b82f6"),
+        ("Job setup\n(~8s)",
+         etm["end_transpilation_representations"],   etm["start_circuit_sampling"],            "#f59e0b"),
+        ("Circuit sampling\n(~423s)",
+         etm["start_circuit_sampling"],              etm["end_circuit_sampling"],              "#10b981"),
     ]
+    exec_phase = ("Executions — QPU queue wait\n(~5100s, no classical work)",
+                  etm["start_executions"], etm["end_executions"], "#ef4444")
 
     t   = pec_df["elapsed_s"].values
-    bw  = pec_df["pcm_System_READ"].values          # DRAM read GB/s
-    ipc = pec_df["pcm_System_PhysIPC%"].values      # Physical IPC utilisation %
+    bw  = pec_df["pcm_System_READ"].values
+    ipc = pec_df["pcm_System_PhysIPC%"].values
 
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(13, 7), sharex=True)
+    # ── Helper: draw phase spans + phase labels on (ax_bw, ax_ipc) ──
+    def _draw_phases(ax_bw, ax_ipc, phases, t_mask):
+        tt, bbw, iipc = t[t_mask], bw[t_mask], ipc[t_mask]
+        for lb, t0, t1, color in phases:
+            for ax in (ax_bw, ax_ipc):
+                ax.axvspan(t0, t1, alpha=0.13, color=color, lw=0)
+        ax_bw.plot(tt, bbw, color="#3b82f6", lw=0.9)
+        ax_bw.fill_between(tt, bbw, alpha=0.15, color="#3b82f6")
+        ax_bw.set_ylabel("DRAM READ\n(GB/s)", fontsize=10)
+        ax_bw.set_ylim(0, max(bbw) * 1.35 if len(bbw) else 2)
+        ax_bw.grid(axis="y", alpha=0.3)
+        ax_ipc.plot(tt, iipc, color="#ef4444", lw=0.9)
+        ax_ipc.fill_between(tt, iipc, alpha=0.15, color="#ef4444")
+        ax_ipc.axhline(50, color="#9ca3af", lw=0.8, ls="--", label="50% IPC threshold")
+        ax_ipc.set_ylabel("Physical IPC\nUtilisation (%)", fontsize=10)
+        ax_ipc.set_xlabel("Elapsed Time (s)", fontsize=10)
+        ax_ipc.set_ylim(0, 80)
+        ax_ipc.grid(axis="y", alpha=0.3)
+        ylim_bw  = ax_bw.get_ylim()
+        ylim_ipc = ax_ipc.get_ylim()
+        for lb, t0, t1, color in phases:
+            mid = (t0 + t1) / 2
+            ax_bw.text(mid,  ylim_bw[1]  * 0.96, lb, ha="center", va="top",
+                       fontsize=8, color=color, fontweight="bold")
+            ax_ipc.text(mid, ylim_ipc[1] * 0.97,
+                        f"{(t1-t0)/total*100:.1f}%", ha="center", va="top",
+                        fontsize=8, color=color)
 
-    # ── Shade phases ──
-    for ax in (ax1, ax2):
-        for label, t0, t1, color in phases:
-            ax.axvspan(t0, t1, alpha=0.12, color=color, lw=0)
+    import matplotlib.patches as mpatches
 
-    # ── Phase labels on top axis ──
-    for label, t0, t1, color in phases:
-        mid = (t0 + t1) / 2
-        ax1.text(mid, ax1.get_ylim()[1] if hasattr(ax1, '_initialized') else 2.4,
-                 label, ha="center", va="top", fontsize=7.5, color=color,
-                 fontweight="bold")
+    # ── Plot 11a: Classical compute phases (0 → end_circuit_sampling + small margin) ──
+    t_end_classical = etm["end_circuit_sampling"] + 10
+    mask_a = t <= t_end_classical
 
-    # ── DRAM bandwidth ──
-    ax1.plot(t, bw, color="#3b82f6", lw=0.9, label="DRAM READ (GB/s)")
-    ax1.fill_between(t, bw, alpha=0.15, color="#3b82f6")
-    ax1.set_ylabel("DRAM READ\n(GB/s)", fontsize=10)
-    ax1.set_ylim(0, max(bw) * 1.25)
-    ax1.legend(loc="upper right", fontsize=9)
-    ax1.grid(axis="y", alpha=0.3)
+    fig_a, (a_bw, a_ipc) = plt.subplots(2, 1, figsize=(11, 6), sharex=True)
+    _draw_phases(a_bw, a_ipc, classical_phases, mask_a)
+    a_bw.set_xlim(0, t_end_classical)
+    a_ipc.set_xlim(0, t_end_classical)
 
-    # ── Physical IPC utilisation ──
-    ax2.plot(t, ipc, color="#ef4444", lw=0.9, label="Physical IPC util. (%)")
-    ax2.fill_between(t, ipc, alpha=0.15, color="#ef4444")
-    ax2.axhline(50, color="#9ca3af", lw=0.8, ls="--", label="50% threshold")
-    ax2.set_ylabel("Physical IPC\nUtilisation (%)", fontsize=10)
-    ax2.set_xlabel("Elapsed Time (s)", fontsize=10)
-    ax2.set_ylim(0, 70)
-    ax2.legend(loc="upper right", fontsize=9)
-    ax2.grid(axis="y", alpha=0.3)
+    # Avg stats per classical phase
+    for lb, t0, t1, color in classical_phases:
+        avg_bw  = pec_df[(pec_df["elapsed_s"]>=t0)&(pec_df["elapsed_s"]<t1)]["pcm_System_READ"].mean()
+        avg_ipc = pec_df[(pec_df["elapsed_s"]>=t0)&(pec_df["elapsed_s"]<t1)]["pcm_System_PhysIPC%"].mean()
+        mid = (t0+t1)/2
+        if not np.isnan(avg_bw):
+            a_bw.annotate(f"avg {avg_bw:.2f} GB/s\nIPC {avg_ipc:.0f}%",
+                          xy=(mid, avg_bw), xytext=(mid, avg_bw + a_bw.get_ylim()[1]*0.18),
+                          ha="center", fontsize=8, color=color,
+                          arrowprops=dict(arrowstyle="->", color=color, lw=0.8),
+                          bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=color, alpha=0.85))
 
-    # Annotate phase bars on top panel after axes are drawn
-    ylim1 = ax1.get_ylim()
-    for label, t0, t1, color in phases:
-        mid = (t0 + t1) / 2
-        ax1.text(mid, ylim1[1] * 0.95, label,
-                 ha="center", va="top", fontsize=7.5, color=color, fontweight="bold")
+    legend_a = [mpatches.Patch(color=c, alpha=0.5, label=lb.split("\n")[0])
+                for lb, _, _, c in classical_phases]
+    a_bw.legend(handles=legend_a, fontsize=8.5, ncol=3)
+    a_ipc.legend(fontsize=8.5)
+    fig_a.suptitle(
+        "PEC (Mitiq) — Classical Compute Phases  (ibm_fez, vqe_n4)\n"
+        "Repr. gen (19s) → Job setup (8s) → Circuit sampling (423s)  |  Total classical: ~450s",
+        fontsize=11, fontweight="bold",
+    )
+    fig_a.tight_layout(rect=[0, 0, 1, 0.95])
+    savefig("11a_pec_classical_phases")
 
-    # Duration annotation inside QPU-wait band
-    qpu_dur = etm["end_executions"] - etm["start_executions"]
-    ax1.annotate(
-        f"QPU queue wait\n{qpu_dur:.0f}s ({qpu_dur/etm['total']*100:.0f}% of total)",
-        xy=(etm["start_executions"] + qpu_dur / 2, ylim1[1] * 0.55),
+    # ── Plot 11b: Executions phase only (start_executions → end_executions) ──
+    lb_exec, exec_t0, exec_t1, exec_color = exec_phase
+    mask_b = (t >= exec_t0) & (t <= exec_t1 + 5)
+
+    fig_b, (b_bw, b_ipc) = plt.subplots(2, 1, figsize=(11, 6), sharex=True)
+    tt, bbw, iipc = t[mask_b], bw[mask_b], ipc[mask_b]
+
+    for ax in (b_bw, b_ipc):
+        ax.axvspan(exec_t0, exec_t1, alpha=0.10, color=exec_color, lw=0)
+
+    b_bw.plot(tt, bbw, color="#3b82f6", lw=0.9, label="DRAM READ (GB/s)")
+    b_bw.fill_between(tt, bbw, alpha=0.15, color="#3b82f6")
+    b_bw.set_ylabel("DRAM READ\n(GB/s)", fontsize=10)
+    b_bw.set_ylim(0, max(bbw) * 1.35 if len(bbw) else 2)
+    b_bw.grid(axis="y", alpha=0.3)
+
+    b_ipc.plot(tt, iipc, color="#ef4444", lw=0.9, label="Physical IPC util. (%)")
+    b_ipc.fill_between(tt, iipc, alpha=0.15, color="#ef4444")
+    b_ipc.axhline(50, color="#9ca3af", lw=0.8, ls="--", label="50% IPC threshold")
+    b_ipc.set_ylabel("Physical IPC\nUtilisation (%)", fontsize=10)
+    b_ipc.set_xlabel("Elapsed Time (s)", fontsize=10)
+    b_ipc.set_ylim(0, 80)
+    b_ipc.grid(axis="y", alpha=0.3)
+    b_bw.set_xlim(exec_t0, exec_t1 + 5)
+    b_ipc.set_xlim(exec_t0, exec_t1 + 5)
+
+    exec_bw  = np.nanmean(bbw)
+    exec_ipc = np.nanmean(iipc)
+    exec_dur = exec_t1 - exec_t0
+    mid_exec = exec_t0 + exec_dur * 0.45
+    b_bw.annotate(
+        f"No classical work — polling QPU job queue\n"
+        f"Avg DRAM READ: {exec_bw:.2f} GB/s  ×  {exec_dur/60:.0f} min\n"
+        f"(409,600 sampled circuits resident in RAM)",
+        xy=(mid_exec, exec_bw + 0.04),
+        xytext=(mid_exec, b_bw.get_ylim()[1] * 0.55),
         ha="center", va="center", fontsize=9, color="#ef4444", fontweight="bold",
-        bbox=dict(boxstyle="round,pad=0.3", fc="white", ec="#ef4444", alpha=0.85),
+        bbox=dict(boxstyle="round,pad=0.3", fc="white", ec="#ef4444", alpha=0.9),
+        arrowprops=dict(arrowstyle="->", color="#ef4444"),
     )
-
-    fig.suptitle(
-        "PEC (Mitiq) on ibm_fez — Classical Host Resource Usage vs Time\n"
-        "Host holds 409,600 circuits in memory while waiting 85 min on QPU queue",
-        fontsize=12, fontweight="bold",
+    b_ipc.annotate(
+        f"Avg IPC: {exec_ipc:.0f}%\n(CPU polling, not computing)",
+        xy=(mid_exec, exec_ipc + 1),
+        xytext=(mid_exec, 65),
+        ha="center", fontsize=9, color="#ef4444",
+        bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="#ef4444", alpha=0.85),
+        arrowprops=dict(arrowstyle="->", color="#ef4444"),
     )
-    fig.tight_layout(rect=[0, 0, 1, 0.97])
-    savefig("11_pec_phase_timeline")
+    b_bw.legend(fontsize=8.5)
+    b_ipc.legend(fontsize=8.5)
+    fig_b.suptitle(
+        "PEC (Mitiq) — Executions Phase: No Classical Work  (ibm_fez, vqe_n4)\n"
+        f"CPU polls QPU job queue for {exec_dur/60:.0f} min  |  "
+        f"Sustained DRAM load from in-memory circuit store  |  "
+        f"{exec_dur/total*100:.0f}% of total wall time",
+        fontsize=11, fontweight="bold",
+    )
+    fig_b.tight_layout(rect=[0, 0, 1, 0.94])
+    savefig("11b_pec_executions_phase")
 
 
 def plot_zne_vs_pec_resource_profile():
     """
-    Plot 12 — Side-by-side comparison of classical resource use:
-    ZNE Mitiq (170s total) vs PEC Mitiq (5555s total), normalised to show
-    the qualitative difference in how each algorithm stresses the host.
+    Plot 12 — Classical-compute phases vs executions phase, side by side for
+    ZNE and PEC Mitiq.  2×3 grid: top row = classical phases, bottom = executions.
 
-    Key insights:
-    - ZNE: HIGH physical IPC (66% avg) — actively computing throughout
-    - PEC: LOW physical IPC (31% avg) — mostly idle while polling QPU queue
-    - PEC: 8× higher DRAM read bandwidth during queue wait than ZNE idle
-    - ZNE: negligible memory pressure; PEC: sustained 0.7 GB/s DRAM load
-      because all sampled circuits live in memory during polling
+    Classical phases (top row):
+      ZNE: folding only (33.60→34.14s, 0.54s) — pre-fold setup excluded
+      PEC: repr gen (0→18.68s) + circuit sampling (26.71→450.13s)
+    Executions phase (bottom row — no classical work, QPU queue wait):
+      ZNE: 34.14→170.71s  (136.6s, 80% of total)
+      PEC: 450.13→5550.07s (5100s, 91.8% of total)
     """
     import pandas as pd
 
@@ -839,100 +920,86 @@ def plot_zne_vs_pec_resource_profile():
     pec_etm = fez["pec_mitiq"].get("execution_time_milestones", {})
     zne_etm = fez["zne_mitiq"].get("execution_time_milestones", {})
 
-    # ── Per-phase stats for PEC ──
     def phase_stats(df, t0, t1, col):
         sub = df[(df["elapsed_s"] >= t0) & (df["elapsed_s"] < t1)]
         return sub[col].mean() if len(sub) else np.nan
 
-    pec_phases = {
-        "Repr.\ngen.":       (0,                                    pec_etm["end_transpilation_representations"]),
-        "Circuit\nsampling": (pec_etm["start_circuit_sampling"],    pec_etm["end_circuit_sampling"]),
-        "QPU queue\nwait":   (pec_etm["start_executions"],          pec_etm["end_executions"]),
-    }
-    zne_phases = {
-        "Circuit\nfolding":  (0,                                    zne_etm["end_folding"]),
-        "QPU queue\nwait":   (zne_etm["start_executions"],          zne_etm["end_executions"]),
-    }
-
-    metrics = [
-        ("pcm_System_PhysIPC%", "Physical IPC Utilisation (%)", 0, 80),
-        ("pcm_System_READ",     "DRAM READ Bandwidth (GB/s)",   0, 1.2),
-        ("pcm_System_L3HIT",    "L3 Cache Hit Rate (frac)",     0, 1.0),
+    # Classical-compute phases — ZNE pre-fold excluded (transpile/submit overhead, not technique work)
+    classical_phases = [
+        ("ZNE\nfolding\n(0.54s)",   zne_df,  zne_etm["start_folding"],               zne_etm["end_folding"],                    "#d97706"),
+        ("PEC\nrepr gen\n(18.7s)",  pec_df,  pec_etm["start_transpilation_representations"], pec_etm["end_transpilation_representations"], "#3b82f6"),
+        ("PEC\nsampling\n(423s)",   pec_df,  pec_etm["start_circuit_sampling"],      pec_etm["end_circuit_sampling"],           "#10b981"),
+    ]
+    # Executions phases (no classical work — QPU queue wait)
+    exec_phases = [
+        ("ZNE\nexecutions\n(136.6s)", zne_df, zne_etm["start_executions"], zne_etm["end_executions"], "#ef4444"),
+        ("PEC\nexecutions\n(5100s)",  pec_df, pec_etm["start_executions"], pec_etm["end_executions"], "#dc2626"),
     ]
 
-    fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+    metrics = [
+        ("pcm_System_PhysIPC%", "Physical IPC\nUtilisation (%)",  0,  80),
+        ("pcm_System_READ",     "DRAM READ\nBandwidth (GB/s)",    0,   1.5),
+        ("pcm_System_L3HIT",    "L3 Cache\nHit Rate (frac)",      0,   1.0),
+    ]
 
-    colors_pec = ["#3b82f6", "#10b981", "#ef4444"]   # repr, sampling, queue
-    colors_zne = ["#f59e0b", "#ef4444"]               # fold, queue
+    fig, axes = plt.subplots(2, 3, figsize=(15, 9),
+                             gridspec_kw={"hspace": 0.55, "wspace": 0.38})
 
-    for ax, (col, ylabel, ylo, yhi) in zip(axes, metrics):
-        # PEC bars
-        pec_vals = [phase_stats(pec_df, t0, t1, col) for t0, t1 in pec_phases.values()]
-        pec_labels = list(pec_phases.keys())
-        x_pec = np.arange(len(pec_labels)) - 0.22
-        bars = ax.bar(x_pec, pec_vals, width=0.38, color=colors_pec, alpha=0.85,
-                      label="PEC (Mitiq)", edgecolor="white")
-        for bar, val in zip(bars, pec_vals):
-            if not np.isnan(val):
-                ax.text(bar.get_x() + bar.get_width()/2, val + (yhi-ylo)*0.02,
-                        f"{val:.2f}", ha="center", va="bottom", fontsize=8,
-                        fontweight="bold")
+    for col_idx, (col, ylabel, ylo, yhi) in enumerate(metrics):
+        for row_idx, phase_list in enumerate([classical_phases, exec_phases]):
+            ax = axes[row_idx][col_idx]
+            colors = [c for *_, c in phase_list]
+            vals   = [phase_stats(df, t0, t1, col) for _, df, t0, t1, _ in phase_list]
+            labels = [lb for lb, *_ in phase_list]
+            x = np.arange(len(labels))
 
-        # ZNE bars (offset right, dashed border to distinguish)
-        zne_vals = [phase_stats(zne_df, t0, t1, col) for t0, t1 in zne_phases.values()]
-        zne_labels_shifted = ["Circuit\nfolding", "QPU queue\nwait (ZNE)"]
-        x_zne = np.array([0.22, len(pec_labels) - 1 + 0.22])
-        bars_z = ax.bar(x_zne, zne_vals, width=0.38, color=colors_zne, alpha=0.55,
-                        edgecolor=colors_zne, linewidth=1.5, linestyle="--",
-                        label="ZNE (Mitiq)")
-        for bar, val in zip(bars_z, zne_vals):
-            if not np.isnan(val):
-                ax.text(bar.get_x() + bar.get_width()/2, val + (yhi-ylo)*0.02,
-                        f"{val:.2f}", ha="center", va="bottom", fontsize=8,
-                        color="#6b7280")
+            bars = ax.bar(x, vals, color=colors, alpha=0.85, edgecolor="white", width=0.6)
+            for bar, v in zip(bars, vals):
+                if not np.isnan(v):
+                    ax.text(bar.get_x() + bar.get_width()/2, v + (yhi - ylo) * 0.02,
+                            f"{v:.1f}" if col == "pcm_System_PhysIPC%" else f"{v:.3f}",
+                            ha="center", va="bottom", fontsize=8, fontweight="bold")
 
-        all_xticks = list(x_pec) + list(x_zne)
-        all_labels = pec_labels + ["Circuit\nfolding\n(ZNE)", "QPU wait\n(ZNE)"]
-        ax.set_xticks(all_xticks)
-        ax.set_xticklabels(all_labels, fontsize=8)
-        ax.set_ylabel(ylabel, fontsize=10)
-        ax.set_ylim(ylo, yhi)
-        ax.grid(axis="y", alpha=0.3)
+            ax.set_xticks(x)
+            ax.set_xticklabels(labels, fontsize=8)
+            ax.set_ylim(ylo, yhi)
+            ax.set_ylabel(ylabel, fontsize=9)
+            ax.grid(axis="y", alpha=0.3)
 
-    axes[0].set_title("Physical IPC Utilisation\n(higher = CPU actively computing)",
-                       fontsize=10, fontweight="bold")
-    axes[1].set_title("DRAM READ Bandwidth\n(higher = more memory pressure)",
-                       fontsize=10, fontweight="bold")
-    axes[2].set_title("L3 Cache Hit Rate\n(lower = more memory traffic escaping cache)",
-                       fontsize=10, fontweight="bold")
+            if col_idx == 0 and row_idx == 0:
+                ax.axhline(50, color="#9ca3af", lw=0.8, ls="--", alpha=0.6)
+            if row_idx == 0:
+                ax.set_title(ylabel.replace("\n", " "), fontsize=9, fontweight="bold")
 
-    # Shared legend
-    import matplotlib.patches as mpatches
-    pec_patch = mpatches.Patch(color="#6b7280", label="PEC phases (solid)")
-    zne_patch = mpatches.Patch(facecolor="#f59e0b", edgecolor="#f59e0b",
-                               linewidth=1.5, linestyle="--", alpha=0.55, label="ZNE phases (hatched)")
-    fig.legend(handles=[pec_patch, zne_patch], loc="lower center",
-               ncol=2, fontsize=9, bbox_to_anchor=(0.5, -0.01))
+    # Row group labels
+    for row_idx, title in enumerate([
+        "Classical compute phases\n(ZNE: folding only  |  PEC: repr gen + circuit sampling)",
+        "Executions phase  (no classical work — QPU queue wait only)",
+    ]):
+        axes[row_idx][0].annotate(
+            title, xy=(-0.22, 0.5), xycoords="axes fraction",
+            ha="right", va="center", fontsize=8.5, fontweight="bold",
+            color="#374151", rotation=90,
+        )
 
     fig.suptitle(
-        "ZNE vs PEC (Mitiq) — Classical Resource Utilisation by Phase\n"
-        "PEC's QPU queue wait dominates wall time and sustains high memory pressure",
-        fontsize=12, fontweight="bold",
+        "ZNE vs PEC (Mitiq) — Resource Utilisation: Classical Phases vs Executions Phase  (ibm_fez, vqe_n4)\n"
+        "Top row: CPU actively working  |  "
+        "Bottom row: executions phase — CPU only polls QPU queue (no computation)",
+        fontsize=11, fontweight="bold",
     )
-    fig.tight_layout(rect=[0, 0.05, 1, 0.95])
     savefig("12_zne_vs_pec_resource_profile")
 
 
 def plot_pec_memory_pressure():
     """
-    Plot 13 — PEC (Mitiq) memory pressure analysis:
-    DRAM bandwidth over time broken into SKT0 (compute socket) and SKT1 (network),
-    showing that the sustained memory traffic during QPU queue wait is due to
-    Mitiq's in-memory circuit store being accessed by the polling loop.
+    Plot 13a/13b — PEC (Mitiq) per-socket memory pressure, split into two plots:
+      13a: classical compute phases (0–450s): repr gen + sampling
+      13b: executions phase (450–5550s): QPU queue wait, no classical work
 
-    Also shows total instructions executed, demonstrating the CPU is not idle
-    despite low IPC — it is doing real work (polling, deserialising results) but
-    at reduced parallelism compared to the repr-generation and circuit-sampling phases.
+    Socket 0 = primary compute socket (Python/Mitiq process NUMA node).
+    Socket 1 = secondary NUMA node; spikes during repr-gen (data structures span
+               both nodes), then drops low once the circuit store is localised on Socket 0.
     """
     import pandas as pd
 
@@ -941,89 +1008,128 @@ def plot_pec_memory_pressure():
         print("  [skip] plot_pec_memory_pressure: profiler CSVs not found")
         return
 
-    etm = fez["pec_mitiq"].get("execution_time_milestones", {})
+    etm      = fez["pec_mitiq"].get("execution_time_milestones", {})
+    exec_t0  = etm["start_executions"]
+    exec_t1  = etm["end_executions"]
+    exec_dur = exec_t1 - exec_t0
 
-    t       = pec_df["elapsed_s"].values
-    read0   = pec_df["pcm_Socket 0_READ"].values
-    read1   = pec_df["pcm_Socket 1_READ"].values
-    write0  = pec_df["pcm_Socket 0_WRITE"].values
-    write1  = pec_df["pcm_Socket 1_WRITE"].values
-    total_read = pec_df["pcm_System_READ"].values
+    t        = pec_df["elapsed_s"].values
+    read0    = pec_df["pcm_Socket 0_READ"].values
+    read1    = pec_df["pcm_Socket 1_READ"].values
+    write0   = pec_df["pcm_Socket 0_WRITE"].values
+    write1   = pec_df["pcm_Socket 1_WRITE"].values
+    instr_Bn = pec_df["perf_instructions"].values / 1e9   # Billions/s
 
-    # Running cumulative instruction count (1-s samples → integrate)
-    # perf_instructions are per-second deltas
-    instr_Bn = pec_df["perf_instructions"].values / 1e9   # billions
-
-    fig, axes = plt.subplots(3, 1, figsize=(13, 9), sharex=True)
-
-    phase_colors = {"Repr.":    "#3b82f6",
-                    "Sampling": "#10b981",
-                    "Queue":    "#ef4444"}
-    phase_spans = [
-        (0,                                     etm["end_transpilation_representations"],  "#3b82f6", "Repr."),
-        (etm["start_circuit_sampling"],         etm["end_circuit_sampling"],              "#10b981", "Sampling"),
-        (etm["start_executions"],               etm["end_executions"],                    "#ef4444", "Queue wait"),
-    ]
-
-    for ax in axes:
-        for t0, t1, color, _ in phase_spans:
-            ax.axvspan(t0, t1, alpha=0.10, color=color, lw=0)
-
-    # ── Panel 1: Per-socket DRAM READ bandwidth ──
-    ax = axes[0]
-    ax.plot(t, read0, color="#3b82f6", lw=0.9, label="Socket 0 READ")
-    ax.plot(t, read1, color="#f59e0b", lw=0.9, label="Socket 1 READ")
-    ax.fill_between(t, read0, alpha=0.12, color="#3b82f6")
-    ax.fill_between(t, read1, alpha=0.12, color="#f59e0b")
-    ax.set_ylabel("DRAM READ\n(GB/s)", fontsize=10)
-    ax.legend(loc="upper right", fontsize=9)
-    ax.grid(axis="y", alpha=0.3)
-
-    # ── Panel 2: Per-socket DRAM WRITE bandwidth ──
-    ax = axes[1]
-    ax.plot(t, write0, color="#3b82f6", lw=0.9, label="Socket 0 WRITE")
-    ax.plot(t, write1, color="#f59e0b", lw=0.9, label="Socket 1 WRITE")
-    ax.fill_between(t, write0, alpha=0.12, color="#3b82f6")
-    ax.fill_between(t, write1, alpha=0.12, color="#f59e0b")
-    ax.set_ylabel("DRAM WRITE\n(GB/s)", fontsize=10)
-    ax.legend(loc="upper right", fontsize=9)
-    ax.grid(axis="y", alpha=0.3)
-
-    # ── Panel 3: Instructions per second ──
-    ax = axes[2]
-    ax.bar(t, instr_Bn, width=0.9, color="#8b5cf6", alpha=0.75, label="Instructions (B/s)")
-    ax.set_ylabel("Instructions\n(Billions/s)", fontsize=10)
-    ax.set_xlabel("Elapsed Time (s)", fontsize=10)
-    ax.legend(loc="upper right", fontsize=9)
-    ax.grid(axis="y", alpha=0.3)
-
-    # Phase legend
     import matplotlib.patches as mpatches
-    legend_patches = [mpatches.Patch(color=c, alpha=0.4, label=l)
-                      for _, _, c, l in phase_spans]
-    axes[0].legend(handles=legend_patches + [
-        plt.Line2D([0], [0], color="#3b82f6", lw=1.5, label="Socket 0 READ"),
-        plt.Line2D([0], [0], color="#f59e0b", lw=1.5, label="Socket 1 READ"),
-    ], loc="upper right", fontsize=8, ncol=2)
 
-    # Annotation: queue-wait avg bandwidth
-    queue_bw = pec_df[(pec_df["elapsed_s"] >= etm["start_executions"]) &
-                      (pec_df["elapsed_s"] <  etm["end_executions"])]["pcm_System_READ"].mean()
-    axes[0].annotate(
-        f"Avg {queue_bw:.2f} GB/s\nfor 85 min",
-        xy=(etm["start_executions"] + 500, queue_bw),
-        xytext=(etm["start_executions"] + 800, queue_bw + 0.3),
-        arrowprops=dict(arrowstyle="->", color="#ef4444"),
-        fontsize=9, color="#ef4444",
-    )
+    # ── Shared helper: draw 3-panel figure (READ, WRITE, instructions) ──────────
+    def _make_fig(t_mask, xlim, phase_spans, title):
+        tt = t[t_mask]
+        r0, r1 = read0[t_mask], read1[t_mask]
+        w0, w1 = write0[t_mask], write1[t_mask]
+        ib     = instr_Bn[t_mask]
 
-    fig.suptitle(
-        "PEC (Mitiq) on ibm_fez — Memory Pressure & Instruction Throughput\n"
-        "Sustained DRAM traffic during QPU queue wait = Mitiq circuit store in RAM",
-        fontsize=12, fontweight="bold",
+        fig, axes = plt.subplots(3, 1, figsize=(12, 8), sharex=True)
+        for ax in axes:
+            for t0, t1, color, _ in phase_spans:
+                ax.axvspan(t0, t1, alpha=0.13, color=color, lw=0)
+
+        # Panel 1: DRAM READ
+        axes[0].plot(tt, r0, color="#3b82f6", lw=0.9,
+                     label="Socket 0 — primary compute (Python/Mitiq NUMA node)")
+        axes[0].plot(tt, r1, color="#f59e0b", lw=0.9,
+                     label="Socket 1 — secondary NUMA node")
+        axes[0].fill_between(tt, r0, alpha=0.12, color="#3b82f6")
+        axes[0].fill_between(tt, r1, alpha=0.12, color="#f59e0b")
+        axes[0].set_ylabel("DRAM READ\n(GB/s)", fontsize=10)
+        axes[0].grid(axis="y", alpha=0.3)
+
+        # Panel 2: DRAM WRITE
+        axes[1].plot(tt, w0, color="#3b82f6", lw=0.9, label="Socket 0 — primary compute")
+        axes[1].plot(tt, w1, color="#f59e0b", lw=0.9, label="Socket 1 — secondary NUMA")
+        axes[1].fill_between(tt, w0, alpha=0.12, color="#3b82f6")
+        axes[1].fill_between(tt, w1, alpha=0.12, color="#f59e0b")
+        axes[1].set_ylabel("DRAM WRITE\n(GB/s)", fontsize=10)
+        axes[1].legend(loc="upper right", fontsize=8.5)
+        axes[1].grid(axis="y", alpha=0.3)
+
+        # Panel 3: instructions
+        axes[2].bar(tt, ib, width=0.9, color="#8b5cf6", alpha=0.75,
+                    label="Instructions retired (B/s)")
+        axes[2].set_ylabel("Instructions\n(Billions/s)", fontsize=10)
+        axes[2].set_xlabel("Elapsed Time (s)", fontsize=10)
+        axes[2].legend(loc="upper right", fontsize=9)
+        axes[2].grid(axis="y", alpha=0.3)
+
+        for ax in axes:
+            ax.set_xlim(*xlim)
+
+        # Phase legend on panel 0
+        patch_legend = [mpatches.Patch(color=c, alpha=0.4, label=lb.split("\n")[0])
+                        for _, _, c, lb in phase_spans]
+        axes[0].legend(handles=patch_legend + [
+            plt.Line2D([0],[0], color="#3b82f6", lw=1.5, label="Socket 0 (primary compute)"),
+            plt.Line2D([0],[0], color="#f59e0b", lw=1.5, label="Socket 1 (secondary NUMA)"),
+        ], loc="upper right", fontsize=8, ncol=2)
+
+        fig.suptitle(title, fontsize=11, fontweight="bold")
+        fig.tight_layout(rect=[0, 0, 1, 0.94])
+        return fig
+
+    # ── Plot 13a: Classical compute phases (0 → end_circuit_sampling + margin) ──
+    t_end_c = etm["end_circuit_sampling"] + 10
+    classical_spans = [
+        (etm["start_transpilation_representations"], etm["end_transpilation_representations"],
+         "#3b82f6", "Repr. gen. (classical)"),
+        (etm["start_circuit_sampling"], etm["end_circuit_sampling"],
+         "#10b981", "Circuit sampling (classical)"),
+    ]
+    mask_a = t <= t_end_c
+    fig_a = _make_fig(
+        mask_a, (0, t_end_c), classical_spans,
+        "PEC (Mitiq) — Classical Phases: Per-Socket Memory Pressure  (ibm_fez, vqe_n4)\n"
+        "Socket 1 spikes during repr-gen (cross-NUMA data); Socket 0 dominates during circuit sampling",
     )
-    fig.tight_layout(rect=[0, 0, 1, 0.96])
-    savefig("13_pec_memory_pressure")
+    # Annotate Socket 1 spike during repr-gen
+    repr_end = etm["end_transpilation_representations"]
+    skt1_repr = pec_df[pec_df["elapsed_s"] <= repr_end]["pcm_Socket 1_READ"].mean()
+    fig_a.axes[0].annotate(
+        f"Socket 1 spike\n(cross-NUMA repr-gen)\navg {skt1_repr:.2f} GB/s",
+        xy=(repr_end / 2, skt1_repr),
+        xytext=(repr_end / 2 + 40, skt1_repr + 0.4),
+        arrowprops=dict(arrowstyle="->", color="#f59e0b"),
+        fontsize=8.5, color="#f59e0b",
+        bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="#f59e0b", alpha=0.85),
+    )
+    savefig("13a_pec_classical_phases_memory")
+
+    # ── Plot 13b: Executions phase (exec_t0 → exec_t1) ──────────────────────────
+    exec_spans = [
+        (exec_t0, exec_t1, "#ef4444", "Executions (QPU wait — no classical work)"),
+    ]
+    mask_b = (t >= exec_t0) & (t <= exec_t1 + 5)
+    fig_b = _make_fig(
+        mask_b, (exec_t0, exec_t1 + 5), exec_spans,
+        "PEC (Mitiq) — Executions Phase: Per-Socket Memory Pressure  (ibm_fez, vqe_n4)\n"
+        f"No classical work — CPU polls QPU queue for {exec_dur/60:.0f} min  |  "
+        f"Socket 0 circuit store stays resident in RAM",
+    )
+    # Annotate Socket 0 domination during executions
+    skt0_exec = pec_df[(pec_df["elapsed_s"] >= exec_t0) &
+                       (pec_df["elapsed_s"] <  exec_t1)]["pcm_Socket 0_READ"].mean()
+    skt1_exec = pec_df[(pec_df["elapsed_s"] >= exec_t0) &
+                       (pec_df["elapsed_s"] <  exec_t1)]["pcm_Socket 1_READ"].mean()
+    mid_exec = exec_t0 + exec_dur * 0.45
+    fig_b.axes[0].annotate(
+        f"Socket 0: {skt0_exec:.2f} GB/s avg\n(circuit store in local NUMA)\n"
+        f"Socket 1: {skt1_exec:.2f} GB/s avg (idle)",
+        xy=(mid_exec, skt0_exec + 0.04),
+        xytext=(mid_exec, fig_b.axes[0].get_ylim()[1] * 0.65),
+        ha="center", fontsize=8.5, color="#374151",
+        arrowprops=dict(arrowstyle="->", color="#3b82f6"),
+        bbox=dict(boxstyle="round,pad=0.3", fc="white", ec="#3b82f6", alpha=0.88),
+    )
+    savefig("13b_pec_executions_memory")
 
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
@@ -1101,9 +1207,9 @@ def main():
     plot_total_runtime()
     plot_quantum_seconds()
     plot_fidelity_vs_cost()
-    plot_pec_phase_timeline()          # 11 — perf/PCM: full PEC run annotated
-    plot_zne_vs_pec_resource_profile() # 12 — per-phase resource comparison
-    plot_pec_memory_pressure()         # 13 — per-socket DRAM + instruction throughput
+    plot_pec_phase_timeline()          # 11a/11b — classical phases + executions phase (separate)
+    plot_zne_vs_pec_resource_profile() # 12 — per-phase resource comparison (pre-fold removed)
+    plot_pec_memory_pressure()         # 13a/13b — per-socket DRAM (classical + executions separate)
 
     print()
     print("Done. All plots saved to:", OUT_DIR)
