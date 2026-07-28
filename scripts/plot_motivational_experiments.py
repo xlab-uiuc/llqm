@@ -1548,9 +1548,10 @@ def plot_hardware_qpu_vs_classical(df):
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_classical_resource_utilisation():
     """
-    Four-panel summary of classical host resource use for ZNE and PEC Mitiq,
-    drawn from the perf/PCM profiler CSVs collected on ibm_fez.
-    Only produced when the CSVs are present.
+    Three-panel bar chart — IPC%, DRAM READ, L3 cache hit rate — across PEC and ZNE
+    Mitiq phases (ibm_fez, vqe_n4).  No pie charts.  Each panel shares the same 5-bar
+    x-axis; a dashed divider separates PEC phases from ZNE phases.
+    Only produced when the profiler CSVs are present.
     """
     import pandas as pd
 
@@ -1564,7 +1565,6 @@ def plot_classical_resource_utilisation():
         print("  [skip] plot 24: profiler CSVs not found in data/relevant_exp/e2e_run_vqe/")
         return
 
-    # ── Load ETMs from result JSONs ──
     import json
     pec_etm = json.load(open("data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/pec_mitiq_result.json")
                          ).get("execution_time_milestones", {})
@@ -1575,161 +1575,109 @@ def plot_classical_resource_utilisation():
         sub = df[(df["elapsed_s"] >= t0) & (df["elapsed_s"] < t1)]
         return sub[col].mean() if len(sub) > 0 else np.nan
 
-    # PEC phases (exact ETM boundaries)
+    # ── Phase definitions (exact ETM boundaries) ─────────────────────────────
+    # PEC phases
     pec_phases = {
-        "Repr.\ngen.\n(19s)":       (pec_etm["start_transpilation_representations"], pec_etm["end_transpilation_representations"]),
-        "Circuit\nsampling\n(423s)":(pec_etm["start_circuit_sampling"],              pec_etm["end_circuit_sampling"]),
-        "Executions\n(QPU wait)\n(5100s)": (pec_etm["start_executions"],             pec_etm["end_executions"]),
+        "PEC\nRepr. gen.\n(19s)":        (pec_etm["start_transpilation_representations"], pec_etm["end_transpilation_representations"]),
+        "PEC\nCircuit\nsampling\n(423s)": (pec_etm["start_circuit_sampling"],              pec_etm["end_circuit_sampling"]),
+        "PEC\nExecutions\n(QPU wait)\n(5100s)": (pec_etm["start_executions"],             pec_etm["end_executions"]),
     }
-    # ZNE phases — only folding (classical compute) and executions (QPU wait, no classical work).
-    # Pre-fold setup (~33.6s of transpile/submit overhead) is excluded: not user-visible work.
+    # ZNE phases (pre-fold excluded — transpile/submit overhead, not technique work)
     zne_phases = {
         "ZNE\nFolding\n(0.54s)":              (zne_etm["start_folding"],   zne_etm["end_folding"]),
         "ZNE\nExecutions\n(QPU wait)\n(137s)": (zne_etm["start_executions"], zne_etm["end_executions"]),
     }
 
-    cols = [
-        ("pcm_System_PhysIPC%", "Physical IPC\nUtilisation (%)"),
-        ("pcm_System_READ",     "DRAM READ\nBandwidth (GB/s)"),
-        ("pcm_System_L3HIT",    "L3 Cache\nHit Rate"),
+    metrics = [
+        ("pcm_System_PhysIPC%", "Physical IPC\nUtilisation (%)", 0,   80,  True,  50),
+        ("pcm_System_READ",     "DRAM READ\nBandwidth (GB/s)",   0,  1.5,  False, None),
+        ("pcm_System_L3HIT",    "L3 Cache\nHit Rate (0–1)",      0,  1.0,  False, None),
     ]
+    # (col, ylabel, ymin, ymax, draw_50pct_line, hline_val)
 
-    # Build per-phase stat tables
-    pec_stats = {lab: {c: phase_mean(pec_df, t0, t1, c) for c, _ in cols}
-                 for lab, (t0, t1) in pec_phases.items()}
-    zne_stats = {lab: {c: phase_mean(zne_df, t0, t1, c) for c, _ in cols}
-                 for lab, (t0, t1) in zne_phases.items()}
-
-    # ── Layout: 2 rows × 2 cols ──
-    #   [top-left]  Time breakdown pie × 2 (ZNE, PEC)
-    #   [right]     Per-metric grouped bars across all phases
-    fig = plt.figure(figsize=(16, 7))
-    gs = fig.add_gridspec(1, 4, wspace=0.38)
-    ax_pie_zne = fig.add_subplot(gs[0, 0])
-    ax_pie_pec = fig.add_subplot(gs[0, 1])
-    ax_bar1    = fig.add_subplot(gs[0, 2])
-    ax_bar2    = fig.add_subplot(gs[0, 3])
-
-    # ── ZNE time pie — 2 main slices: folding (classical) vs executions (QPU wait) ──
-    # Pre-fold setup and tiny residual are lumped into "Setup/other"
-    zne_fold    = zne_etm["end_folding"] - zne_etm["start_folding"]
-    zne_exec    = zne_etm["end_executions"] - zne_etm["start_executions"]
-    zne_other   = zne_etm["total"] - zne_fold - zne_exec
-    ax_pie_zne.pie(
-        [zne_fold, zne_exec, max(zne_other, 0)],
-        labels=[f"Folding\n(classical)\n{zne_fold:.2f}s",
-                f"Executions\n(QPU wait)\n{zne_exec:.0f}s",
-                f"Setup/other\n{max(zne_other,0):.0f}s"],
-        colors=["#d97706", "#ef4444", "#d1d5db"],
-        startangle=90, autopct="%1.0f%%", textprops={"fontsize": 8},
-    )
-    ax_pie_zne.set_title(f"ZNE (Mitiq) — ibm_fez\nTotal: {zne_etm['total']:.0f}s",
-                          fontsize=9, fontweight="bold")
-
-    # ── PEC time pie — repr gen / circuit sampling / executions / other ──
-    pec_repr  = pec_etm["end_transpilation_representations"] - pec_etm["start_transpilation_representations"]
-    pec_samp  = pec_etm["end_circuit_sampling"] - pec_etm["start_circuit_sampling"]
-    pec_exec  = pec_etm["end_executions"] - pec_etm["start_executions"]
-    pec_rest  = pec_etm["total"] - pec_repr - pec_samp - pec_exec
-    ax_pie_pec.pie(
-        [pec_repr, pec_samp, pec_exec, max(pec_rest, 0)],
-        labels=[f"Repr. gen.\n{pec_repr:.0f}s",
-                f"Sampling\n{pec_samp:.0f}s",
-                f"Executions\n(QPU wait)\n{pec_exec:.0f}s",
-                f"Other\n{max(pec_rest,0):.0f}s"],
-        colors=["#3b82f6", "#10b981", "#ef4444", "#d1d5db"],
-        startangle=90, autopct="%1.0f%%", textprops={"fontsize": 8},
-    )
-    ax_pie_pec.set_title(f"PEC (Mitiq) — ibm_fez\nTotal: {pec_etm['total']:.0f}s",
-                          fontsize=9, fontweight="bold")
-
-    # ── Resource bars: Physical IPC% ──
-    ax = ax_bar1
     all_phases   = list(pec_phases.keys()) + list(zne_phases.keys())
     phase_colors = ["#3b82f6", "#10b981", "#ef4444",   # PEC: repr, sampling, executions
                     "#d97706", "#ef4444"]                # ZNE: folding, executions
-    phase_hatches = ["", "", "",                          # PEC: solid
-                     "//", "//"]                          # ZNE: hatched
+    phase_hatches = ["", "", "", "//", "//"]             # ZNE bars hatched
 
-    ipc_vals  = ([pec_stats[lab]["pcm_System_PhysIPC%"] for lab in pec_phases] +
-                 [zne_stats[lab]["pcm_System_PhysIPC%"] for lab in zne_phases])
-    dram_vals = ([pec_stats[lab]["pcm_System_READ"]     for lab in pec_phases] +
-                 [zne_stats[lab]["pcm_System_READ"]     for lab in zne_phases])
-
+    n_pec = len(pec_phases)   # = 3; divider sits between bar 2 and bar 3
     x = np.arange(len(all_phases))
-    bars = ax.bar(x, ipc_vals, color=phase_colors, alpha=0.85, edgecolor="white")
-    for bar, h in zip(bars, phase_hatches):
-        bar.set_hatch(h)
-    for bar, v in zip(bars, ipc_vals):
-        if not np.isnan(v):
-            ax.text(bar.get_x() + bar.get_width()/2, v + 0.8,
-                    f"{v:.0f}%", ha="center", va="bottom", fontsize=8, fontweight="bold")
-    ax.axhline(50, color="#9ca3af", lw=0.8, ls="--", alpha=0.7, label="50% threshold")
-    ax.set_xticks(x)
-    ax.set_xticklabels(all_phases, fontsize=7.5)
-    ax.set_ylabel("Physical IPC Utilisation (%)")
-    ax.set_ylim(0, 80)
-    ax.set_title("CPU Utilisation per Phase\n(ZNE always active; PEC idles during queue wait)",
-                 fontsize=9, fontweight="bold")
-    ax.grid(axis="y", alpha=0.3)
-    # Separator: classical-compute phases (left) vs executions/QPU-wait (right) within each technique
-    # PEC: classical = repr+sampling (bars 0,1) | executions = bar 2
-    # ZNE: classical = folding (bar 3)           | executions = bar 4
-    # Draw a divider between the technique groups
-    n_pec = len(pec_phases)
-    ax.axvline(n_pec - 0.5, color="#374151", lw=1.5, ls="--")
-    ax.text(n_pec - 0.5 - 0.05, 77, "◀ PEC Mitiq",
-            ha="right", fontsize=8, color="#374151", fontweight="bold")
-    ax.text(n_pec - 0.5 + 0.05, 77, "ZNE Mitiq ▶",
-            ha="left",  fontsize=8, color="#374151", fontweight="bold")
-    # Within each technique, shade the executions bar column to highlight "no classical work"
-    ax.axvspan(n_pec - 1 - 0.45, n_pec - 1 + 0.45, alpha=0.06, color="#ef4444", lw=0)  # PEC executions
-    ax.axvspan(n_pec + 1 - 0.45, n_pec + 1 + 0.45, alpha=0.06, color="#ef4444", lw=0)  # ZNE executions
-    ax.annotate("← No classical\nwork (QPU wait)",
-                xy=(n_pec - 1, 5), xytext=(n_pec - 1 - 0.8, 22),
-                fontsize=7, color="#ef4444",
-                arrowprops=dict(arrowstyle="->", color="#ef4444", lw=0.8))
-    ax.annotate("← No classical\nwork (QPU wait)",
-                xy=(n_pec + 1, 5), xytext=(n_pec + 1 - 0.8, 22),
-                fontsize=7, color="#ef4444",
-                arrowprops=dict(arrowstyle="->", color="#ef4444", lw=0.8))
 
-    # ── Resource bars: DRAM bandwidth ──
-    ax2 = ax_bar2
-    bars2 = ax2.bar(x, dram_vals, color=phase_colors, alpha=0.85, edgecolor="white")
-    for bar, h in zip(bars2, phase_hatches):
-        bar.set_hatch(h)
-    for bar, v in zip(bars2, dram_vals):
-        if not np.isnan(v):
-            ax2.text(bar.get_x() + bar.get_width()/2, v + 0.01,
-                     f"{v:.2f}", ha="center", va="bottom", fontsize=8, fontweight="bold")
-    ax2.set_xticks(x)
-    ax2.set_xticklabels(all_phases, fontsize=7.5)
-    ax2.set_ylabel("DRAM READ Bandwidth (GB/s)")
-    ax2.set_ylim(0, 1.4)
-    ax2.set_title("Memory Pressure per Phase\n(PEC executions = 8× ZNE executions bandwidth)",
-                  fontsize=9, fontweight="bold")
-    ax2.grid(axis="y", alpha=0.3)
-    ax2.axvline(n_pec - 0.5, color="#374151", lw=1.5, ls="--")
-    ax2.text(n_pec - 0.5 - 0.05, 1.35, "◀ PEC Mitiq",
-             ha="right", fontsize=8, color="#374151", fontweight="bold")
-    ax2.text(n_pec - 0.5 + 0.05, 1.35, "ZNE Mitiq ▶",
-             ha="left",  fontsize=8, color="#374151", fontweight="bold")
-    ax2.axvspan(n_pec - 1 - 0.45, n_pec - 1 + 0.45, alpha=0.06, color="#ef4444", lw=0)
-    ax2.axvspan(n_pec + 1 - 0.45, n_pec + 1 + 0.45, alpha=0.06, color="#ef4444", lw=0)
+    fig, axes = plt.subplots(1, 3, figsize=(13, 5), sharey=False,
+                             gridspec_kw={"wspace": 0.42})
 
+    for ax, (col, ylabel, ylo, yhi, draw_hline, hval) in zip(axes, metrics):
+        pec_vals = [phase_mean(pec_df, t0, t1, col) for t0, t1 in pec_phases.values()]
+        zne_vals = [phase_mean(zne_df, t0, t1, col) for t0, t1 in zne_phases.values()]
+        vals = pec_vals + zne_vals
+
+        bars = ax.bar(x, vals, color=phase_colors, alpha=0.85,
+                      edgecolor="white", width=0.65)
+        for bar, h in zip(bars, phase_hatches):
+            bar.set_hatch(h)
+
+        # Value labels above each bar
+        fmt = ".0f" if col == "pcm_System_PhysIPC%" else ".3f" if col == "pcm_System_L3HIT" else ".2f"
+        suffix = "%" if col == "pcm_System_PhysIPC%" else ""
+        for bar, v in zip(bars, vals):
+            if not np.isnan(v):
+                ax.text(bar.get_x() + bar.get_width() / 2,
+                        v + (yhi - ylo) * 0.025,
+                        f"{v:{fmt}}{suffix}",
+                        ha="center", va="bottom", fontsize=8, fontweight="bold")
+
+        if draw_hline and hval is not None:
+            ax.axhline(hval, color="#9ca3af", lw=0.9, ls="--", alpha=0.7,
+                       label=f"{hval}% ref")
+            ax.legend(fontsize=8)
+
+        # PEC/ZNE divider
+        ax.axvline(n_pec - 0.5, color="#374151", lw=1.5, ls="--")
+        ax.text(n_pec - 0.5 - 0.08, yhi * 0.97, "◀ PEC",
+                ha="right", fontsize=8, color="#374151", fontweight="bold")
+        ax.text(n_pec - 0.5 + 0.08, yhi * 0.97, "ZNE ▶",
+                ha="left",  fontsize=8, color="#374151", fontweight="bold")
+
+        # Shade executions bars (bars 2 and 4) — QPU wait, no classical work
+        for exec_bar_idx in [n_pec - 1, n_pec + 1]:
+            ax.axvspan(exec_bar_idx - 0.42, exec_bar_idx + 0.42,
+                       alpha=0.07, color="#ef4444", lw=0)
+
+        ax.set_xticks(x)
+        # Short two-line labels: "PEC\nRepr. gen. (19s)" etc. — strip the leading technique prefix
+        # already embedded in phase keys; use rotation=0 + wrapping via newlines in key names
+        ax.set_xticklabels(all_phases, fontsize=7.5, ha="center")
+        ax.tick_params(axis="x", pad=3)
+        ax.set_ylabel(ylabel, fontsize=9)
+        ax.set_ylim(ylo, yhi)
+        ax.set_title(ylabel.replace("\n", " "), fontsize=9, fontweight="bold")
+        ax.grid(axis="y", alpha=0.3)
+
+    # "No classical work" annotation on executions bars — do it once on the middle panel
+    ax_mid = axes[1]
+    for exec_bar_idx, label in [(n_pec - 1, "PEC\nexec."), (n_pec + 1, "ZNE\nexec.")]:
+        ax_mid.annotate(
+            "QPU wait\n(no classical\nwork)",
+            xy=(exec_bar_idx, 0.05), xytext=(exec_bar_idx - 0.9, 0.55),
+            fontsize=7, color="#ef4444",
+            arrowprops=dict(arrowstyle="->", color="#ef4444", lw=0.8),
+        )
+
+    # Shared legend: PEC (solid) vs ZNE (hatched)
     import matplotlib.patches as mpatches
-    pec_p = mpatches.Patch(facecolor="#6b7280", label="PEC Mitiq phases (solid)")
-    zne_p = mpatches.Patch(facecolor="#6b7280", hatch="//", label="ZNE Mitiq phases (hatched)")
-    fig.legend(handles=[pec_p, zne_p], loc="lower center", ncol=2,
-               fontsize=8.5, bbox_to_anchor=(0.5, -0.02))
+    pec_p = mpatches.Patch(facecolor="#6b7280", alpha=0.8, label="PEC Mitiq (solid)")
+    zne_p = mpatches.Patch(facecolor="#6b7280", alpha=0.8, hatch="//", label="ZNE Mitiq (hatched)")
+    exec_p = mpatches.Patch(facecolor="#ef4444", alpha=0.18, label="Executions / QPU wait (shaded)")
+    fig.legend(handles=[pec_p, zne_p, exec_p], loc="lower center", ncol=3,
+               fontsize=8.5, bbox_to_anchor=(0.5, -0.01))
 
     fig.suptitle(
-        "Plot 24 — Classical Host Resource Utilisation: ZNE vs PEC Mitiq (ibm_fez, vqe_n4)\n"
-        "Data source: Intel PCM + perf profiler (e2e_run_vqe; only run with resource profiling enabled)",
-        fontsize=11, fontweight="bold",
+        "Plot 24 — Host Resource Utilisation per Phase: ZNE vs PEC Mitiq  (ibm_fez, vqe_n4)\n"
+        "Intel PCM + perf profiler — averages over phase window  |  "
+        "Shaded bars = QPU queue wait (no classical work)",
+        fontsize=10, fontweight="bold",
     )
-    fig.tight_layout(rect=[0, 0.04, 1, 0.95])
+    fig.tight_layout(rect=[0, 0.08, 1, 0.95])
     savefig("24_classical_resource_utilisation.png")
 
 
