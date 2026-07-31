@@ -70,7 +70,7 @@ CIRCUIT_GATE_COUNTS = {
 CIRCUIT_ORDER = [
     "vqe_n4", "vqe_uccsd_n4", "ising_n10", "ising_n26", "ising_n34",
     "ising_n66", "ising_n98", "basis_trotter_n4",
-    "vqe_uccsd_n6", "vqe_uccsd_n8",
+    "vqe_uccsd_n6", "vqe_uccsd_n8", "vqe_uccsd_n28",
 ]
 
 # ─── Data loading ─────────────────────────────────────────────────────────────
@@ -247,7 +247,7 @@ def plot_fidelity_bar(df):
     x = np.arange(n_c); w = 0.12
     offsets = np.linspace(-(n_t-1)/2*w, (n_t-1)/2*w, n_t)
 
-    fig, ax = plt.subplots(figsize=(14, 5))
+    fig, ax = plt.subplots(figsize=(16, 5))
     for i, t in enumerate(techniques):
         if t not in pivot.columns: continue
         ax.bar(x + offsets[i], pivot[t].values, width=w,
