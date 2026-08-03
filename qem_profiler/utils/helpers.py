@@ -315,7 +315,7 @@ def patch_estimation_in_result_file(
     ::
 
         from qiskit_ibm_runtime import QiskitRuntimeService
-        from qem_profiler.src.utils.helpers import patch_estimation_in_result_file
+        from qem_profiler.utils.helpers import patch_estimation_in_result_file
 
         service = QiskitRuntimeService(token="...")
         patch_estimation_in_result_file("path/to/zne_mitiq_result.json", service)

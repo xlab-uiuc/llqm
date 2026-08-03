@@ -284,7 +284,7 @@ class IBMBackendProvider(BackendProvider):
         # IBM writes this field asynchronously *after* the job reaches DONE, so it
         # is frequently absent for fast/short jobs fetched immediately after result().
         # We store None here and rely on patch_estimation_in_result_file() (in
-        # qem_profiler.src.utils.helpers) to back-fill the value from each job_id
+        # qem_profiler.utils.helpers) to back-fill the value from each job_id
         # once IBM has settled the field (usually minutes later).  The job_id is
         # always saved in the result JSON so the patch is lossless and idempotent.
         estimation = None if isinstance(job, LocalRuntimeJob) else job.usage_estimation
