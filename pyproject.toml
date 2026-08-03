@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qem_profiler"
+version = "0.1.0"
+description = "Quantum Error Mitigation Resource Profiling Framework"
+readme = "README.md"
+requires-python = ">=3.12"
+authors = [{ name = "Ayush Bansal" }, { name = "Owen Cochell" }]
+classifiers = []
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools]
+packages = [
+    "qem_profiler",
+    "qem_profiler.backends",
+    "qem_profiler.profiler",
+    "qem_profiler.techniques",
+    "qem_profiler.techniques.pec",
+    "qem_profiler.techniques.pna",
+    "qem_profiler.techniques.zne",
+    "qem_profiler.utils",
+    "qem_profiler.workloads",
+    "qem_profiler.workloads.benchmarks",
+]
+
+[tool.setuptools.package-dir]
+"qem_profiler" = "qem_profiler"
