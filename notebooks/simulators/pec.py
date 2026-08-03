@@ -1,7 +1,7 @@
 from pathlib import Path
 import json
 
-from qem_profiler.src.workloads.generators.trotter import TrotterGenerator
+from qem_profiler.workloads.generators.trotter import TrotterGenerator
 from qem_profiler.utils.config import ProblemConfig, BackendConfig, BackendType, WorkloadType
 from qem_profiler.backends.ibm import IBMBackendProvider
 
