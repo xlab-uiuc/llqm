@@ -1,6 +1,0 @@
----
-BasedOnStyle: google
-InsertNewlineAtEOF: true
-PointerAlignment: Left
-IndentAccessModifiers: false
-AccessModifierOffset: -4
