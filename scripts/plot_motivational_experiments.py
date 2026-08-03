@@ -70,7 +70,7 @@ CIRCUIT_GATE_COUNTS = {
 CIRCUIT_ORDER = [
     "vqe_n4", "vqe_uccsd_n4", "ising_n10", "ising_n26", "ising_n34",
     "ising_n66", "ising_n98", "basis_trotter_n4",
-    "vqe_uccsd_n6", "vqe_uccsd_n8",
+    "vqe_uccsd_n6", "vqe_uccsd_n8", "vqe_uccsd_n28",
 ]
 
 # ─── Data loading ─────────────────────────────────────────────────────────────
@@ -84,6 +84,16 @@ def load_data() -> pd.DataFrame:
         _, _, exp_folder, backend, circuit, fname = parts
         result_type = fname.replace(".json", "")
 
+        # Unmitigated baseline note:
+        # The e2e_final_runs_without_profiler folder contains NO unmitigated_result.json
+        # files (they were run separately to save QPU time). The dedicated folder
+        #   data/relevant_exp/unmitigated_runs_on_marrakesh/ibm_marrakesh/<circuit>/
+        # holds unmitigated_result.json for every ibm_marrakesh circuit, including all
+        # VQE variants (vqe_n4, vqe_uccsd_n4/n6/n8/n28). These files share the same
+        # 6-part path structure and are loaded automatically by the glob above.
+        # They are the sole authoritative unmitigated baselines for ibm_marrakesh.
+        #
+        # Multi-backend note:
         # vqe_n4 exists on both ibm_marrakesh (e2e_final_runs_without_profiler) and
         # ibm_fez (e2e_run_vqe). Treat them as separate labelled runs; never silently
         # average across backends. We tag each row with its backend for filtering.
@@ -215,6 +225,10 @@ def marrakesh(df: pd.DataFrame) -> pd.DataFrame:
     This is necessary because vqe_n4 has duplicate runs on ibm_fez (e2e_run_vqe).
     Averaging across backends would silently mix different hardware calibrations.
     All other circuits only exist on ibm_marrakesh, so the filter is a no-op for them.
+
+    Unmitigated data for all ibm_marrakesh circuits (including VQE) comes exclusively
+    from data/relevant_exp/unmitigated_runs_on_marrakesh/ — there is exactly one
+    unmitigated row per (ibm_marrakesh, circuit) pair, so no averaging hazard exists.
     """
     return df[df["backend"] == "ibm_marrakesh"].copy()
 
@@ -233,7 +247,7 @@ def plot_fidelity_bar(df):
     x = np.arange(n_c); w = 0.12
     offsets = np.linspace(-(n_t-1)/2*w, (n_t-1)/2*w, n_t)
 
-    fig, ax = plt.subplots(figsize=(14, 5))
+    fig, ax = plt.subplots(figsize=(16, 5))
     for i, t in enumerate(techniques):
         if t not in pivot.columns: continue
         ax.bar(x + offsets[i], pivot[t].values, width=w,
@@ -1000,6 +1014,673 @@ def plot_sampling_postprocessing_breakdown(df):
     savefig("16_sampling_postprocessing_breakdown.png")
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 17 — Hardware resource comparison: fez vs marrakesh for vqe_n4
+#            QPU seconds, shots, and bss_seconds per technique on each backend
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_hardware_resource_comparison(df):
+    """
+    Grouped bar: QPU seconds, shots, and bss_seconds for each technique on
+    ibm_marrakesh vs ibm_fez (vqe_n4 only).
+
+    Use bss_seconds (billing-shot-seconds) as the canonical QPU charge metric
+    for IBM-format results where actual_quantum_seconds may be 0 or missing.
+    For Mitiq results actual_quantum_seconds is used.
+    """
+    vqe = df[df["circuit"] == "vqe_n4"].copy()
+    # canonical QPU charge: prefer actual_quantum_seconds if >0, else bss_seconds
+    vqe["qpu_s"] = np.where(
+        vqe["actual_quantum_seconds"].fillna(0) > 0,
+        vqe["actual_quantum_seconds"],
+        vqe["bss_seconds"]
+    )
+
+    techniques = ["unmitigated", "readout_error_mitigated", "zne_ibm",
+                  "zne_mitiq", "pec_ibm", "pec_mitiq"]
+    backends   = ["ibm_marrakesh", "ibm_fez"]
+    labels     = ["ibm\nmarrakesh\n(ESP≈0.94)", "ibm\nfez\n(ESP≈0.86)"]
+
+    fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+    fig.suptitle("Hardware Choice Impact on Resource Usage — vqe_n4\n"
+                 "(ibm_marrakesh ESP≈0.938 vs ibm_fez ESP≈0.859)",
+                 fontsize=11, fontweight="bold")
+
+    metrics = [
+        ("qpu_s",        "QPU Seconds (actual / bss)", axes[0]),
+        ("num_shots",    "Number of Shots",            axes[1]),
+        ("bss_seconds",  "BSS Seconds (QPU charge)",  axes[2]),
+    ]
+
+    for col, ylabel, ax in metrics:
+        n_t = len(techniques)
+        x   = np.arange(n_t)
+        w   = 0.35
+        for bi, (bk, lbl) in enumerate(zip(backends, labels)):
+            vals = []
+            for t in techniques:
+                row = vqe[(vqe["backend"] == bk) & (vqe["technique"] == t)]
+                vals.append(float(row[col].iloc[0]) if len(row) > 0 and row[col].notna().any() else 0.0)
+            offset = (bi - 0.5) * w
+            bars = ax.bar(x + offset, vals, width=w,
+                          color=["#3b82d4", "#ef4444"][bi],
+                          label=lbl, edgecolor="white", alpha=0.85)
+            for xi, v in zip(x + offset, vals):
+                if v > 0:
+                    ax.text(xi, v * 1.02, f"{v:.0f}", ha="center", fontsize=6.5,
+                            rotation=45, color="#1f2328")
+        ax.set_xticks(x)
+        ax.set_xticklabels([tl(t) for t in techniques], rotation=35,
+                           ha="right", fontsize=8)
+        ax.set_ylabel(ylabel)
+        ax.set_yscale("log")
+        ax.legend(fontsize=8)
+        ax.grid(axis="y", alpha=0.3)
+
+    plt.tight_layout()
+    savefig("17_hardware_resource_comparison_vqe_n4.png")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 18 — Hardware fidelity comparison + ESP scatter
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_hardware_fidelity_comparison(df):
+    """
+    Left: grouped bar — fidelity per technique on fez vs marrakesh (vqe_n4).
+    Right: scatter — ESP vs fidelity for every technique/backend, coloured by
+           technique, marker shape encodes backend.
+    """
+    vqe = df[df["circuit"] == "vqe_n4"].copy()
+    techniques = ["unmitigated", "readout_error_mitigated", "zne_ibm",
+                  "zne_mitiq", "pec_ibm", "pec_mitiq"]
+    backends  = ["ibm_marrakesh", "ibm_fez"]
+    bg_labels = ["ibm_marrakesh\n(ESP≈0.94)", "ibm_fez\n(ESP≈0.86)"]
+    bg_colors = ["#3b82d4", "#ef4444"]
+    bg_marks  = ["o", "s"]
+
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    fig.suptitle("Hardware Choice Impact on Fidelity — vqe_n4", fontsize=11, fontweight="bold")
+
+    # Left: grouped bar
+    ax = axes[0]
+    x = np.arange(len(techniques)); w = 0.35
+    for bi, (bk, lbl, clr) in enumerate(zip(backends, bg_labels, bg_colors)):
+        vals = []
+        for t in techniques:
+            row = vqe[(vqe["backend"] == bk) & (vqe["technique"] == t)]
+            vals.append(float(row["mitigated_fidelity_clipped"].iloc[0])
+                        if len(row) > 0 else 0.0)
+        ax.bar(x + (bi - 0.5) * w, vals, width=w, color=clr, label=lbl,
+               edgecolor="white", alpha=0.85)
+    ax.set_xticks(x)
+    ax.set_xticklabels([tl(t) for t in techniques], rotation=35, ha="right", fontsize=9)
+    ax.set_ylabel("Mitigated Fidelity")
+    ax.set_ylim(0, 1.12)
+    ax.axhline(1.0, color="black", lw=0.8, ls="--", alpha=0.3)
+    ax.legend(fontsize=9)
+    ax.grid(axis="y", alpha=0.3)
+    ax.set_title("Fidelity per Technique — Both Backends")
+
+    # Right: ESP vs fidelity scatter
+    ax2 = axes[1]
+    for t in techniques:
+        for bi, (bk, lbl, clr, mk) in enumerate(zip(backends, bg_labels, bg_colors, bg_marks)):
+            row = vqe[(vqe["backend"] == bk) & (vqe["technique"] == t)]
+            if len(row) == 0: continue
+            esp = row["expected_success_prob"].iloc[0]
+            fid = row["mitigated_fidelity_clipped"].iloc[0]
+            if pd.isna(esp) or pd.isna(fid): continue
+            ax2.scatter(esp, fid, color=tc(t), marker=mk, s=90,
+                        edgecolors=clr, linewidth=1.5, zorder=3)
+            ax2.annotate(f"{tl(t)}\n({bk[:3]})", (esp, fid),
+                         textcoords="offset points", xytext=(5, 2), fontsize=6.5)
+    ax2.plot([0, 1], [0, 1], "k--", lw=1, alpha=0.3, label="y = x")
+    ax2.set_xlabel("Expected Success Probability (ESP)")
+    ax2.set_ylabel("Mitigated Fidelity")
+    ax2.set_xlim(0.5, 1.05); ax2.set_ylim(0, 1.05)
+    ax2.set_title("ESP vs Fidelity\n(higher ESP → higher fidelity for same technique)")
+    ax2.grid(alpha=0.3)
+    # Legend for backend shapes
+    h_mrk = plt.Line2D([0],[0], marker="o", color="w", markerfacecolor="#3b82d4",
+                        markersize=8, label="ibm_marrakesh")
+    h_fez = plt.Line2D([0],[0], marker="s", color="w", markerfacecolor="#ef4444",
+                        markersize=8, label="ibm_fez")
+    ax2.legend(handles=[h_mrk, h_fez], fontsize=8)
+
+    plt.tight_layout()
+    savefig("18_hardware_fidelity_comparison.png")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 19 — QPU seconds per technique: grouped bar + overhead multiplier
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_qpu_seconds_per_technique(df):
+    """
+    Left: grouped bar of QPU seconds across all circuits, per technique.
+    Right: overhead multiplier relative to unmitigated.
+    Only ibm_marrakesh.
+    """
+    df = marrakesh(df)
+    df = df.copy()
+    df["qpu_s"] = np.where(
+        df["actual_quantum_seconds"].fillna(0) > 0,
+        df["actual_quantum_seconds"],
+        df["bss_seconds"]
+    )
+
+    techniques = ["unmitigated", "readout_error_mitigated", "zne_ibm",
+                  "zne_mitiq", "pec_ibm", "pec_mitiq"]
+    circuits   = [c for c in CIRCUIT_ORDER if c in df["circuit"].unique()]
+
+    fig, axes = plt.subplots(1, 2, figsize=(15, 5))
+    fig.suptitle("QPU Time per Technique (ibm_marrakesh)", fontsize=11, fontweight="bold")
+
+    # Left: grouped bars — one group per circuit
+    ax = axes[0]
+    n_t = len(techniques); w = 0.12
+    x   = np.arange(len(circuits))
+    offsets = np.linspace(-(n_t-1)/2*w, (n_t-1)/2*w, n_t)
+    for i, t in enumerate(techniques):
+        vals = []
+        for c in circuits:
+            row = df[(df["circuit"] == c) & (df["technique"] == t)]
+            v = row["qpu_s"].iloc[0] if len(row) > 0 and row["qpu_s"].notna().any() else np.nan
+            vals.append(v)
+        ax.bar(x + offsets[i], vals, width=w, color=tc(t), label=tl(t),
+               edgecolor="white", linewidth=0.5)
+    ax.set_xticks(x)
+    ax.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=8)
+    ax.set_ylabel("QPU Seconds")
+    ax.set_yscale("log")
+    ax.set_title("QPU Seconds per Circuit × Technique\n(log scale — 3+ orders of magnitude range)")
+    ax.legend(fontsize=8, ncol=3)
+    ax.grid(axis="y", alpha=0.3)
+
+    # Right: overhead multiplier (qpu_s / unmitigated qpu_s) for each technique
+    ax2 = axes[1]
+    unmit_qpu = df[df["technique"] == "unmitigated"].groupby("circuit")["qpu_s"].mean()
+    for i, t in enumerate(techniques):
+        if t == "unmitigated": continue
+        mults = []
+        c_labels = []
+        for c in circuits:
+            row = df[(df["circuit"] == c) & (df["technique"] == t)]
+            base = unmit_qpu.get(c, np.nan)
+            if len(row) == 0 or pd.isna(base) or base == 0: continue
+            v = row["qpu_s"].iloc[0] if row["qpu_s"].notna().any() else np.nan
+            if pd.isna(v): continue
+            mults.append(v / base)
+            c_labels.append(c)
+        if mults:
+            xs = range(len(circuits))
+            # scatter at circuit positions
+            ci = [circuits.index(c) for c in c_labels]
+            ax2.scatter(ci, mults, color=tc(t), label=tl(t), s=55,
+                        edgecolors="white", zorder=3)
+            ax2.plot(ci, mults, color=tc(t), lw=1.2, alpha=0.6)
+    ax2.axhline(1.0, color="black", lw=1, ls="--", alpha=0.4, label="Unmitigated (1×)")
+    ax2.set_xticks(range(len(circuits)))
+    ax2.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=8)
+    ax2.set_ylabel("QPU Overhead Multiplier (vs Unmitigated)")
+    ax2.set_yscale("log")
+    ax2.set_title("QPU Overhead Multiplier per Technique\n(PEC uses 100–500× more QPU time)")
+    ax2.legend(fontsize=8, ncol=2)
+    ax2.grid(axis="y", alpha=0.3, which="both")
+
+    plt.tight_layout()
+    savefig("19_qpu_seconds_per_technique.png")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 20 — Hardware error rate & ESP vs fidelity (ibm_marrakesh only)
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_hardware_error_vs_fidelity(df):
+    """
+    Scatter: x = circuit_weighted_avg_error (gate error), y = mitigated fidelity.
+    Colour = technique, size proportional to gate count.
+    Second subplot: ESP vs fidelity for all circuits × techniques.
+    """
+    df = marrakesh(df)
+    sub = df[df["circuit_weighted_avg_error"].notna() & df["mitigated_fidelity_clipped"].notna()].copy()
+
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    fig.suptitle("Hardware Error Metrics vs Fidelity (ibm_marrakesh)", fontsize=11, fontweight="bold")
+
+    for ax_i, (xcol, xlabel) in enumerate([
+        ("circuit_weighted_avg_error", "Circuit-Weighted Avg Gate Error"),
+        ("expected_success_prob",      "Expected Success Probability (ESP)"),
+    ]):
+        ax = axes[ax_i]
+        sub2 = sub[sub[xcol].notna()]
+        for t in TECHNIQUE_PALETTE:
+            seg = sub2[sub2["technique"] == t]
+            if seg.empty: continue
+            sz = np.clip(np.log10(seg["n_gates"].fillna(1000) + 1) * 20, 20, 200)
+            ax.scatter(seg[xcol], seg["mitigated_fidelity_clipped"],
+                       color=tc(t), label=tl(t), s=sz, alpha=0.8,
+                       edgecolors="white", linewidth=0.4, zorder=3)
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel("Mitigated Fidelity")
+        ax.set_title(f"Fidelity vs {xlabel}\n(point size ∝ log gate count)")
+        ax.legend(fontsize=8, ncol=2)
+        ax.grid(alpha=0.3)
+        if ax_i == 1:
+            ax.plot([0, 1], [0, 1], "k--", lw=1, alpha=0.3, label="y = x")
+
+    plt.tight_layout()
+    savefig("20_hardware_error_vs_fidelity.png")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 21 — Workload × technique resource heatmap + scaling
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_workload_technique_resource_heatmap(df):
+    """
+    Left: heatmap of QPU seconds (log10) across circuits × techniques.
+    Right: line chart of QPU seconds vs gate count, one line per technique.
+    ibm_marrakesh only.
+    """
+    df = marrakesh(df)
+    df = df.copy()
+    df["qpu_s"] = np.where(
+        df["actual_quantum_seconds"].fillna(0) > 0,
+        df["actual_quantum_seconds"],
+        df["bss_seconds"]
+    )
+
+    techniques = ["unmitigated", "readout_error_mitigated", "zne_ibm",
+                  "zne_mitiq", "pec_ibm", "pec_mitiq"]
+    circuits   = [c for c in CIRCUIT_ORDER if c in df["circuit"].unique()]
+
+    mat = np.full((len(circuits), len(techniques)), np.nan)
+    for i, c in enumerate(circuits):
+        for j, t in enumerate(techniques):
+            row = df[(df["circuit"] == c) & (df["technique"] == t)]
+            if len(row) > 0 and row["qpu_s"].notna().any():
+                mat[i, j] = np.log10(max(row["qpu_s"].iloc[0], 0.1))
+
+    fig, axes = plt.subplots(1, 2, figsize=(15, 6))
+    fig.suptitle("Workload × Technique QPU Resource Usage (ibm_marrakesh)",
+                 fontsize=11, fontweight="bold")
+
+    # Left: heatmap
+    ax = axes[0]
+    im = ax.imshow(mat, cmap="YlOrRd", aspect="auto",
+                   vmin=0, vmax=np.nanmax(mat))
+    ax.set_xticks(range(len(techniques)))
+    ax.set_xticklabels([tl(t) for t in techniques], rotation=30, ha="right", fontsize=9)
+    ax.set_yticks(range(len(circuits)))
+    ax.set_yticklabels(
+        [f"{c}  ({CIRCUIT_GATE_COUNTS.get(c,'?'):,}g)" for c in circuits],
+        fontsize=8
+    )
+    ax.set_title("log₁₀(QPU Seconds)\n(white = no data)")
+    plt.colorbar(im, ax=ax, label="log₁₀(QPU s)", shrink=0.85)
+    for i in range(len(circuits)):
+        for j in range(len(techniques)):
+            v = mat[i, j]
+            if not np.isnan(v):
+                ax.text(j, i, f"{v:.1f}", ha="center", va="center",
+                        fontsize=7.5, color="black" if v < 2.5 else "white")
+
+    # Right: scaling lines (QPU s vs gate count)
+    ax2 = axes[1]
+    for t in techniques:
+        sub = df[(df["technique"] == t) & df["n_gates"].notna() & df["qpu_s"].notna()].copy()
+        sub = sub.groupby("circuit").agg(
+            n_gates=("n_gates", "first"),
+            qpu_s=("qpu_s", "mean")
+        ).reset_index().sort_values("n_gates")
+        if sub.empty: continue
+        ax2.plot(sub["n_gates"], sub["qpu_s"], marker="o",
+                 color=tc(t), label=tl(t), linewidth=1.8, markersize=6)
+    ax2.set_xscale("log"); ax2.set_yscale("log")
+    ax2.set_xlabel("Gate Count (log)")
+    ax2.set_ylabel("QPU Seconds (log)")
+    ax2.set_title("QPU Time Scaling with Workload Size\n(PEC grows super-linearly with gate count)")
+    ax2.legend(fontsize=8, ncol=2)
+    ax2.grid(alpha=0.3, which="both")
+
+    plt.tight_layout()
+    savefig("21_workload_technique_resource_heatmap.png")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 22 — Shot count analysis: per technique + shots vs QPU time
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_shots_per_technique(df):
+    """
+    Left: grouped bar of shot counts per circuit × technique (ibm_marrakesh).
+    Right: scatter of num_shots vs actual QPU seconds, coloured by technique.
+    """
+    df = marrakesh(df)
+    techniques = ["unmitigated", "readout_error_mitigated", "zne_ibm",
+                  "zne_mitiq", "pec_ibm", "pec_mitiq"]
+    circuits   = [c for c in CIRCUIT_ORDER if c in df["circuit"].unique()]
+
+    fig, axes = plt.subplots(1, 2, figsize=(15, 5))
+    fig.suptitle("Shot Count Analysis — ibm_marrakesh", fontsize=11, fontweight="bold")
+
+    # Left: grouped bar
+    ax = axes[0]
+    n_t = len(techniques); w = 0.12
+    x   = np.arange(len(circuits))
+    offsets = np.linspace(-(n_t-1)/2*w, (n_t-1)/2*w, n_t)
+    for i, t in enumerate(techniques):
+        vals = []
+        for c in circuits:
+            row = df[(df["circuit"] == c) & (df["technique"] == t)]
+            v = float(row["num_shots"].iloc[0]) if len(row) > 0 and row["num_shots"].notna().any() else np.nan
+            vals.append(v)
+        ax.bar(x + offsets[i], vals, width=w, color=tc(t), label=tl(t),
+               edgecolor="white", linewidth=0.5)
+    ax.set_xticks(x)
+    ax.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=8)
+    ax.set_ylabel("Number of Shots")
+    ax.set_yscale("log")
+    ax.set_title("Shot Count per Circuit × Technique\n(PEC Mitiq always hits 409 600 cap)")
+    ax.legend(fontsize=8, ncol=3)
+    ax.grid(axis="y", alpha=0.3)
+
+    # Right: scatter shots vs QPU seconds
+    ax2 = axes[1]
+    df2 = df.copy()
+    df2["qpu_s"] = np.where(
+        df2["actual_quantum_seconds"].fillna(0) > 0,
+        df2["actual_quantum_seconds"],
+        df2["bss_seconds"]
+    )
+    sub = df2[df2["num_shots"].notna() & df2["qpu_s"].notna()]
+    for t in techniques:
+        seg = sub[sub["technique"] == t]
+        if seg.empty: continue
+        ax2.scatter(seg["num_shots"], seg["qpu_s"], color=tc(t), label=tl(t),
+                    s=55, alpha=0.85, edgecolors="white", zorder=3)
+    ax2.set_xlabel("Number of Shots")
+    ax2.set_ylabel("QPU Seconds")
+    ax2.set_xscale("log"); ax2.set_yscale("log")
+    ax2.set_title("Shots vs QPU Time\n(linear relationship within technique — slope varies between them)")
+    ax2.legend(fontsize=8, ncol=2)
+    ax2.grid(alpha=0.3, which="both")
+
+    plt.tight_layout()
+    savefig("22_shots_per_technique.png")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 23 — QPU + Classical time: fez vs marrakesh for ZNE and PEC (vqe_n4)
+#
+#  Motivation: same technique on different hardware → different QPU time AND
+#  different classical overhead, because hardware quality changes how many
+#  circuits must be executed and how long each takes.
+#
+#  Classical time definitions (Mitiq ETM, relative timestamps):
+#    ZNE:  folding                  = end_folding − start_folding  (purely classical)
+#    PEC:  representation gen       = end_transpilation_representations − start (classical)
+#          circuit sampling         = end_circuit_sampling − start_circuit_sampling (classical)
+#  QPU time = actual.quantum_seconds  (hardware-reported, not queue wait)
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_hardware_qpu_vs_classical(df):
+    """
+    Stacked bar: QPU time + classical time for ZNE (Mitiq) and PEC (Mitiq) on
+    ibm_marrakesh vs ibm_fez — vqe_n4 only.
+    Shows that higher-quality hardware (marrakesh) reduces both QPU time AND
+    classical overhead compared to lower-quality hardware (fez).
+    """
+    vqe = df[df["circuit"] == "vqe_n4"].copy()
+    backends  = ["ibm_marrakesh", "ibm_fez"]
+    bg_labels = ["ibm_marrakesh\n(ESP≈0.94)", "ibm_fez\n(ESP≈0.86)"]
+    bg_colors = ["#3b82d4", "#ef4444"]
+
+    # Collect ZNE and PEC data for each backend
+    def _get(bk, tech, col):
+        row = vqe[(vqe["backend"] == bk) & (vqe["technique"] == tech)]
+        if len(row) == 0: return np.nan
+        v = row[col].iloc[0]
+        return float(v) if pd.notna(v) else np.nan
+
+    zne_data = {}
+    pec_data = {}
+    for bk in backends:
+        zne_data[bk] = {
+            "qpu":      _get(bk, "zne_mitiq", "quantum_exec_s"),
+            "fold":     _get(bk, "zne_mitiq", "classical_fold_s"),
+            "fidelity": _get(bk, "zne_mitiq", "mitigated_fidelity_clipped"),
+            "shots":    _get(bk, "zne_mitiq", "num_shots"),
+        }
+        pec_data[bk] = {
+            "qpu":      _get(bk, "pec_mitiq", "quantum_exec_s"),
+            "repr":     _get(bk, "pec_mitiq", "classical_repr_s"),
+            "sample":   _get(bk, "pec_mitiq", "classical_sample_s"),
+            "fidelity": _get(bk, "pec_mitiq", "mitigated_fidelity_clipped"),
+            "shots":    _get(bk, "pec_mitiq", "num_shots"),
+        }
+
+    fig, axes = plt.subplots(1, 3, figsize=(16, 5))
+    fig.suptitle("Hardware Quality Impact: QPU + Classical Time — vqe_n4\n"
+                 "(Mitiq ZNE and PEC; ibm_marrakesh ESP≈0.938 vs ibm_fez ESP≈0.859)",
+                 fontsize=11, fontweight="bold")
+
+    # ── Subplot 1: ZNE stacked bar ────────────────────────────────────────────
+    ax = axes[0]
+    x  = np.arange(len(backends)); w = 0.45
+    qpu_vals  = [zne_data[bk]["qpu"] or 0  for bk in backends]
+    fold_vals = [zne_data[bk]["fold"] or 0 for bk in backends]
+    ax.bar(x, fold_vals, width=w, color="#bae6fd", label="Circuit folding (classical)",
+           edgecolor="white")
+    ax.bar(x, qpu_vals,  width=w, bottom=fold_vals, color="#0891b2",
+           label="QPU execution (quantum)", edgecolor="white")
+    for xi, (q, f) in enumerate(zip(qpu_vals, fold_vals)):
+        total = q + f
+        ax.text(xi, total + 0.5, f"Total: {total:.1f}s\nFid: {zne_data[backends[xi]]['fidelity']:.3f}",
+                ha="center", fontsize=8, color="#1f2328")
+    ax.set_xticks(x)
+    ax.set_xticklabels(bg_labels, fontsize=9)
+    ax.set_ylabel("Time (seconds)")
+    ax.set_title("ZNE (Mitiq)\nFolding + QPU Time")
+    ax.legend(fontsize=8)
+    ax.grid(axis="y", alpha=0.3)
+
+    # ── Subplot 2: PEC stacked bar ────────────────────────────────────────────
+    ax2 = axes[1]
+    qpu_v   = [pec_data[bk]["qpu"]    or 0 for bk in backends]
+    repr_v  = [pec_data[bk]["repr"]   or 0 for bk in backends]
+    samp_v  = [pec_data[bk]["sample"] or 0 for bk in backends]
+    bottom1 = np.array(repr_v)
+    bottom2 = bottom1 + np.array(samp_v)
+    ax2.bar(x, repr_v,  width=w, color="#fde68a", label="Repr. gen. (classical)",  edgecolor="white")
+    ax2.bar(x, samp_v,  width=w, bottom=bottom1, color="#a7f3d0",
+            label="Circuit sampling (classical)", edgecolor="white")
+    ax2.bar(x, qpu_v,   width=w, bottom=bottom2, color="#059669",
+            label="QPU execution (quantum)", edgecolor="white")
+    for xi, (q, r, s) in enumerate(zip(qpu_v, repr_v, samp_v)):
+        total = q + r + s
+        ax2.text(xi, total + 2, f"Total: {total:.0f}s\nFid: {pec_data[backends[xi]]['fidelity']:.3f}",
+                 ha="center", fontsize=8, color="#1f2328")
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(bg_labels, fontsize=9)
+    ax2.set_ylabel("Time (seconds)")
+    ax2.set_title("PEC (Mitiq)\nRepr. Gen + Sampling + QPU Time")
+    ax2.legend(fontsize=8)
+    ax2.grid(axis="y", alpha=0.3)
+
+    # ── Subplot 3: Fidelity gain per second of QPU time ───────────────────────
+    ax3 = axes[2]
+    for t_key, t_data, clr, lbl_t in [
+        ("ZNE", zne_data, "#06b6d4", "ZNE (Mitiq)"),
+        ("PEC", pec_data, "#ef4444", "PEC (Mitiq)"),
+    ]:
+        fids = [t_data[bk]["fidelity"] or 0 for bk in backends]
+        qpus = [t_data[bk]["qpu"] or 1     for bk in backends]
+        for xi, (bk, fid, qpu) in enumerate(zip(backends, fids, qpus)):
+            ax3.scatter(qpu, fid, color=clr, marker=["o","s"][xi],
+                        s=120, edgecolors="white", linewidth=1.2, zorder=3)
+            ax3.annotate(f"{lbl_t}\n{bg_labels[xi]}",
+                         (qpu, fid), textcoords="offset points",
+                         xytext=(6, 2), fontsize=7.5)
+    ax3.set_xlabel("QPU Seconds (actual quantum)")
+    ax3.set_ylabel("Mitigated Fidelity")
+    ax3.set_title("Fidelity vs QPU Cost\n(better hardware → same fidelity for less QPU time)")
+    ax3.grid(alpha=0.3)
+    h1 = plt.Line2D([0],[0], marker="o", color="w", markerfacecolor="#6b7280", markersize=8,
+                    label="ibm_marrakesh")
+    h2 = plt.Line2D([0],[0], marker="s", color="w", markerfacecolor="#6b7280", markersize=8,
+                    label="ibm_fez")
+    ax3.legend(handles=[h1, h2], fontsize=8)
+
+    plt.tight_layout()
+    savefig("23_hardware_qpu_vs_classical_time.png")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 24 — Classical host resource utilisation: ZNE vs PEC Mitiq (ibm_fez)
+#
+#  Source: perf + Intel PCM profiler CSVs collected during the e2e_run_vqe run
+#  on ibm_fez.  This is the only run with profiler data.
+#
+#  Key inferences:
+#   1. ZNE is CPU-bound throughout  (PhysIPC% ≈ 66%); PEC is mostly I/O-wait
+#      (PhysIPC% ≈ 31%) because the QPU queue wait (91.8% of wall time) has
+#      the CPU constantly polling but not computing.
+#   2. PEC sustains 8× more DRAM bandwidth than ZNE, because all 409,600
+#      sampled circuits remain in RAM while the job queue is polled.
+#   3. The PEC repr-generation phase briefly spikes to >2 GB/s READ (building
+#      noise representations), then drops to a steady 0.7 GB/s during wait.
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_classical_resource_utilisation():
+    """
+    Three-panel bar chart — IPC%, DRAM READ, L3 cache hit rate — across PEC and ZNE
+    Mitiq phases (ibm_fez, vqe_n4).  No pie charts.  Each panel shares the same 5-bar
+    x-axis; a dashed divider separates PEC phases from ZNE phases.
+    Only produced when the profiler CSVs are present.
+    """
+    import pandas as pd
+
+    pec_csv = "data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/motivational_exp_pec.csv"
+    zne_csv = "data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/motivational_exp_zne.csv"
+
+    try:
+        pec_df = pd.read_csv(pec_csv)
+        zne_df = pd.read_csv(zne_csv)
+    except Exception:
+        print("  [skip] plot 24: profiler CSVs not found in data/relevant_exp/e2e_run_vqe/")
+        return
+
+    import json
+    pec_etm = json.load(open("data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/pec_mitiq_result.json")
+                         ).get("execution_time_milestones", {})
+    zne_etm = json.load(open("data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/zne_mitiq_result.json")
+                         ).get("execution_time_milestones", {})
+
+    def phase_mean(df, t0, t1, col):
+        sub = df[(df["elapsed_s"] >= t0) & (df["elapsed_s"] < t1)]
+        return sub[col].mean() if len(sub) > 0 else np.nan
+
+    # ── Phase definitions (exact ETM boundaries) ─────────────────────────────
+    # PEC phases
+    pec_phases = {
+        "PEC\nRepr. gen.\n(19s)":        (pec_etm["start_transpilation_representations"], pec_etm["end_transpilation_representations"]),
+        "PEC\nCircuit\nsampling\n(423s)": (pec_etm["start_circuit_sampling"],              pec_etm["end_circuit_sampling"]),
+        "PEC\nExecutions\n(QPU wait)\n(5100s)": (pec_etm["start_executions"],             pec_etm["end_executions"]),
+    }
+    # ZNE phases (pre-fold excluded — transpile/submit overhead, not technique work)
+    zne_phases = {
+        "ZNE\nFolding\n(0.54s)":              (zne_etm["start_folding"],   zne_etm["end_folding"]),
+        "ZNE\nExecutions\n(QPU wait)\n(137s)": (zne_etm["start_executions"], zne_etm["end_executions"]),
+    }
+
+    metrics = [
+        ("pcm_System_PhysIPC%", "Physical IPC\nUtilisation (%)", 0,   80,  True,  50),
+        ("pcm_System_READ",     "DRAM READ\nBandwidth (GB/s)",   0,  1.5,  False, None),
+        ("pcm_System_L3HIT",    "L3 Cache\nHit Rate (0–1)",      0,  1.0,  False, None),
+    ]
+    # (col, ylabel, ymin, ymax, draw_50pct_line, hline_val)
+
+    all_phases   = list(pec_phases.keys()) + list(zne_phases.keys())
+    phase_colors = ["#3b82f6", "#10b981", "#ef4444",   # PEC: repr, sampling, executions
+                    "#d97706", "#ef4444"]                # ZNE: folding, executions
+    phase_hatches = ["", "", "", "//", "//"]             # ZNE bars hatched
+
+    n_pec = len(pec_phases)   # = 3; divider sits between bar 2 and bar 3
+    x = np.arange(len(all_phases))
+
+    fig, axes = plt.subplots(1, 3, figsize=(13, 5), sharey=False,
+                             gridspec_kw={"wspace": 0.42})
+
+    for ax, (col, ylabel, ylo, yhi, draw_hline, hval) in zip(axes, metrics):
+        pec_vals = [phase_mean(pec_df, t0, t1, col) for t0, t1 in pec_phases.values()]
+        zne_vals = [phase_mean(zne_df, t0, t1, col) for t0, t1 in zne_phases.values()]
+        vals = pec_vals + zne_vals
+
+        bars = ax.bar(x, vals, color=phase_colors, alpha=0.85,
+                      edgecolor="white", width=0.65)
+        for bar, h in zip(bars, phase_hatches):
+            bar.set_hatch(h)
+
+        # Value labels above each bar
+        fmt = ".0f" if col == "pcm_System_PhysIPC%" else ".3f" if col == "pcm_System_L3HIT" else ".2f"
+        suffix = "%" if col == "pcm_System_PhysIPC%" else ""
+        for bar, v in zip(bars, vals):
+            if not np.isnan(v):
+                ax.text(bar.get_x() + bar.get_width() / 2,
+                        v + (yhi - ylo) * 0.025,
+                        f"{v:{fmt}}{suffix}",
+                        ha="center", va="bottom", fontsize=8, fontweight="bold")
+
+        if draw_hline and hval is not None:
+            ax.axhline(hval, color="#9ca3af", lw=0.9, ls="--", alpha=0.7,
+                       label=f"{hval}% ref")
+            ax.legend(fontsize=8)
+
+        # PEC/ZNE divider
+        ax.axvline(n_pec - 0.5, color="#374151", lw=1.5, ls="--")
+        ax.text(n_pec - 0.5 - 0.08, yhi * 0.97, "◀ PEC",
+                ha="right", fontsize=8, color="#374151", fontweight="bold")
+        ax.text(n_pec - 0.5 + 0.08, yhi * 0.97, "ZNE ▶",
+                ha="left",  fontsize=8, color="#374151", fontweight="bold")
+
+        # Shade executions bars (bars 2 and 4) — QPU wait, no classical work
+        for exec_bar_idx in [n_pec - 1, n_pec + 1]:
+            ax.axvspan(exec_bar_idx - 0.42, exec_bar_idx + 0.42,
+                       alpha=0.07, color="#ef4444", lw=0)
+
+        ax.set_xticks(x)
+        # Short two-line labels: "PEC\nRepr. gen. (19s)" etc. — strip the leading technique prefix
+        # already embedded in phase keys; use rotation=0 + wrapping via newlines in key names
+        ax.set_xticklabels(all_phases, fontsize=7.5, ha="center")
+        ax.tick_params(axis="x", pad=3)
+        ax.set_ylabel(ylabel, fontsize=9)
+        ax.set_ylim(ylo, yhi)
+        ax.set_title(ylabel.replace("\n", " "), fontsize=9, fontweight="bold")
+        ax.grid(axis="y", alpha=0.3)
+
+    # "No classical work" annotation on executions bars — do it once on the middle panel
+    ax_mid = axes[1]
+    for exec_bar_idx, label in [(n_pec - 1, "PEC\nexec."), (n_pec + 1, "ZNE\nexec.")]:
+        ax_mid.annotate(
+            "QPU wait\n(no classical\nwork)",
+            xy=(exec_bar_idx, 0.05), xytext=(exec_bar_idx - 0.9, 0.55),
+            fontsize=7, color="#ef4444",
+            arrowprops=dict(arrowstyle="->", color="#ef4444", lw=0.8),
+        )
+
+    # Shared legend: PEC (solid) vs ZNE (hatched)
+    import matplotlib.patches as mpatches
+    pec_p = mpatches.Patch(facecolor="#6b7280", alpha=0.8, label="PEC Mitiq (solid)")
+    zne_p = mpatches.Patch(facecolor="#6b7280", alpha=0.8, hatch="//", label="ZNE Mitiq (hatched)")
+    exec_p = mpatches.Patch(facecolor="#ef4444", alpha=0.18, label="Executions / QPU wait (shaded)")
+    fig.legend(handles=[pec_p, zne_p, exec_p], loc="lower center", ncol=3,
+               fontsize=8.5, bbox_to_anchor=(0.5, -0.01))
+
+    fig.suptitle(
+        "Plot 24 — Host Resource Utilisation per Phase: ZNE vs PEC Mitiq  (ibm_fez, vqe_n4)\n"
+        "Intel PCM + perf profiler — averages over phase window  |  "
+        "Shaded bars = QPU queue wait (no classical work)",
+        fontsize=10, fontweight="bold",
+    )
+    fig.tight_layout(rect=[0, 0.08, 1, 0.95])
+    savefig("24_classical_resource_utilisation.png")
+
+
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
 def main():
@@ -1025,6 +1706,14 @@ def main():
     plot_cost_quality_pareto(df)                 # 14 — cost–quality Pareto
     plot_technique_radar(df)                     # 15 — radar per family
     plot_sampling_postprocessing_breakdown(df)   # 16 — sampling + post-processing breakdown
+    plot_hardware_resource_comparison(df)        # 17 — hw resource: fez vs marrakesh
+    plot_hardware_fidelity_comparison(df)        # 18 — hw fidelity: fez vs marrakesh + ESP scatter
+    plot_qpu_seconds_per_technique(df)           # 19 — QPU seconds + overhead multiplier
+    plot_hardware_error_vs_fidelity(df)          # 20 — gate error / ESP vs fidelity
+    plot_workload_technique_resource_heatmap(df) # 21 — workload × technique QPU heatmap
+    plot_shots_per_technique(df)                 # 22 — shots analysis
+    plot_hardware_qpu_vs_classical(df)           # 23 — QPU+classical on fez vs marrakesh
+    plot_classical_resource_utilisation()        # 24 — perf/PCM host resource: ZNE vs PEC
 
     print(f"\nDone. All plots written to {OUT_DIR}/")
 
