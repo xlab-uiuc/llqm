@@ -3,7 +3,7 @@ FROM ubuntu:24.04
 # Copy the codebase into the container
 
 WORKDIR /app
-COPY qem_profiler .
+COPY . .
 
 # Install necessary packages
 

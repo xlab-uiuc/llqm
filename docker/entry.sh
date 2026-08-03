@@ -10,4 +10,4 @@ echo -1 > /proc/sys/kernel/perf_event_paranoid
 
 # Next invoke the benchmark script
 
-python3 scripts/pna_exp.py
+python3 scripts/experiments/motivational_exp.py

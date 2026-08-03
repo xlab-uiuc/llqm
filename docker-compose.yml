@@ -5,6 +5,6 @@ services:
       dockerfile: docker/Dockerfile
     container_name: qem_profiler
     volumes:
-      - ./qem_profiler:/app
+      - ./.:/app
     environment:
       - PYTHONUNBUFFERED=1
