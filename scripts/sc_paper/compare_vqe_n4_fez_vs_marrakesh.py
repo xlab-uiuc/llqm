@@ -171,7 +171,7 @@ def plot_fidelity_comparison():
     x = np.arange(len(techs))
     w = 0.35
 
-    fig, ax = plt.subplots(figsize=(11, 5))
+    fig, ax = plt.subplots(figsize=(5, 5))
 
     bars_fez = ax.bar(x - w/2, fez_fids, w, color=HARDWARE_COLORS["ibm_fez"],
                       alpha=0.85, label=HARDWARE_LABELS["ibm_fez"])
@@ -213,11 +213,11 @@ def plot_fidelity_comparison():
 
     ax.axhline(1.0, color="#9ca3af", linestyle="--", linewidth=0.8, label="Ideal fidelity = 1.0")
     ax.set_xticks(x)
-    ax.set_xticklabels([TECHNIQUE_LABELS[t] for t in techs], rotation=20, ha="right", fontsize=10)
-    ax.set_ylabel("Mitigated Fidelity", fontsize=11)
-    ax.set_title("vqe_n4 — Fidelity by Technique: good vs bad hardware", fontsize=13, fontweight="bold")
+    ax.set_xticklabels([TECHNIQUE_LABELS[t] for t in techs], rotation=20, ha="right", fontsize=13)
+    ax.set_ylabel("Mitigated Fidelity", fontsize=13)
+    ax.set_title("Fidelity by Technique: good vs bad hardware (vqe_n4)", fontsize=15)
     ax.set_ylim(0, 1.18)
-    ax.legend(fontsize=9)
+    ax.legend(fontsize=8)
     ax.grid(axis="y", alpha=0.3)
     fig.tight_layout()
     savefig("fidelity_comparison")
