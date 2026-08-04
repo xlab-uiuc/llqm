@@ -1,7 +1,7 @@
 from pathlib import Path
 import json
 
-from qem_profiler.workloads.generators.trotter import TrotterGenerator
+from qem_profiler.workloads.applications.trotter import TrotterGenerator
 from qem_profiler.utils.config import ProblemConfig, BackendConfig, BackendType, WorkloadType
 from qem_profiler.backends.ibm import IBMBackendProvider
 
@@ -58,7 +58,7 @@ estimator.options.resilience.pec_mitigation = True
 estimator.options.resilience.pec.max_overhead = 100
 
 
-estimator.options.default_shots = backend_config.shots
+estimator.options.default_shots = config.shots
 
 job = estimator.run([(isa_circuit, isa_observable)])
 
