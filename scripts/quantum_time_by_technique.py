@@ -1,111 +1,116 @@
 """
-Quantum time (actual quantum_seconds) taken by each error-mitigation technique,
-broken down per workload (hardware × circuit), sorted in descending order of time.
+For each error-mitigation technique, print a descending-ranked list of programs
+by the quantum time (actual.quantum_seconds) they consumed.
 
-A separate ranked list is printed for every technique.
+Data source: data/relevant_exp/  (same glob as plot_motivational_experiments.py)
+Restricted to: ibm_marrakesh backend only (consistent hardware baseline)
 
 Usage:
     python scripts/quantum_time_by_technique.py
 """
 
+import csv
+import glob
 import json
-import os
+import sys
+from collections import defaultdict
 
-# ─── Paths (mirror compare_vqe_n4_fez_vs_marrakesh.py) ──────────────────────
-
-FEZ_DIR       = "data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4"
-MRK_DIR       = "data/relevant_exp/e2e_final_runs_without_profiler/ibm_marrakesh/vqe_n4"
-MRK_UNMIT_DIR = "data/relevant_exp/unmitigated_runs_on_marrakesh/ibm_marrakesh/vqe_n4"
+DATA_ROOT = "data/relevant_exp"
 
 TECHNIQUE_LABELS = {
     "unmitigated":             "Unmitigated",
     "readout_error_mitigated": "Readout-EM",
+    "zne_ibm":                 "ZNE (IBM)",
     "zne_mitiq":               "ZNE (Mitiq)",
+    "pec_ibm":                 "PEC (IBM)",
     "pec_mitiq":               "PEC (Mitiq)",
 }
 
-TECHNIQUES = list(TECHNIQUE_LABELS.keys())
+TMAP = {
+    "unmitigated_result":             "unmitigated",
+    "readout_error_mitigated_result": "readout_error_mitigated",
+    "zne_ibm_result":                 "zne_ibm",
+    "zne_mitiq_result":               "zne_mitiq",
+    "pec_ibm_result":                 "pec_ibm",
+    "pec_mitiq_result":               "pec_mitiq",
+}
 
-# Each entry is (workload_label, base_dir, fallback_dirs)
-WORKLOADS = [
-    ("ibm_fez / vqe_n4",       FEZ_DIR, []),
-    ("ibm_marrakesh / vqe_n4", MRK_DIR, [MRK_UNMIT_DIR]),
-]
+# technique → {circuit → quantum_seconds}
+data: dict[str, dict[str, float]] = defaultdict(dict)
 
-# ─── Helpers ─────────────────────────────────────────────────────────────────
+for json_file in sorted(glob.glob(f"{DATA_ROOT}/**/*.json", recursive=True)):
+    parts = json_file.split("/")
+    if len(parts) != 6:
+        continue
+    _, _, _exp_folder, backend, circuit, fname = parts
 
-def load_json(path):
-    with open(path) as f:
-        return json.load(f)
-
-
-def load_run(base_dir, fallback_dirs=None):
-    """Load all available technique result JSONs from base_dir (with optional fallbacks)."""
-    results = {}
-    for tech in TECHNIQUES:
-        path = os.path.join(base_dir, f"{tech}_result.json")
-        if os.path.exists(path):
-            results[tech] = load_json(path)
-        elif fallback_dirs:
-            for fb in fallback_dirs:
-                fb_path = os.path.join(fb, f"{tech}_result.json")
-                if os.path.exists(fb_path):
-                    results[tech] = load_json(fb_path)
-                    break
-    return results
-
-
-def quantum_seconds_actual(d):
-    """Return actual quantum_seconds from a result dict, or None if unavailable."""
-    try:
-        return float(d["quantum_usage_data"]["actual"]["quantum_seconds"])
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
-# ─── Collect data ────────────────────────────────────────────────────────────
-
-# technique → list of (workload_label, quantum_seconds)
-data: dict[str, list[tuple[str, float]]] = {tech: [] for tech in TECHNIQUES}
-
-for workload_label, base_dir, fallback_dirs in WORKLOADS:
-    run = load_run(base_dir, fallback_dirs)
-    for tech in TECHNIQUES:
-        if tech not in run:
-            continue
-        qs = quantum_seconds_actual(run[tech])
-        if qs is not None:
-            data[tech].append((workload_label, qs))
-
-# ─── Report ──────────────────────────────────────────────────────────────────
-
-SEP = "─" * 60
-
-print()
-print("Quantum Time (Actual Quantum Seconds) per Technique")
-print("Workloads ranked in descending order of time taken")
-print(SEP)
-
-for tech in TECHNIQUES:
-    label = TECHNIQUE_LABELS[tech]
-    entries = data[tech]
-
-    print(f"\n  Technique: {label}")
-    print(f"  {'─' * (len(label) + 11)}")
-
-    if not entries:
-        print("    (no data available)")
+    if backend != "ibm_marrakesh":
         continue
 
-    # Sort descending by quantum seconds
-    entries_sorted = sorted(entries, key=lambda x: x[1], reverse=True)
+    result_type = fname.replace(".json", "")
+    technique = TMAP.get(result_type)
+    if technique is None:
+        continue
 
-    col_w = max(len(wl) for wl, _ in entries_sorted)
-    print(f"  {'Rank':<6} {'Workload':<{col_w + 2}} {'Quantum Seconds (actual)':>24}")
-    print(f"  {'----':<6} {'-' * (col_w + 2):<{col_w + 2}} {'------------------------':>24}")
-    for rank, (workload, qs) in enumerate(entries_sorted, start=1):
-        print(f"  {rank:<6} {workload:<{col_w + 2}} {qs:>24.2f}")
+    with open(json_file) as f:
+        d = json.load(f)
 
-print()
-print(SEP)
-print("Done.")
+    actual = d.get("quantum_usage_data", {}).get("actual", {})
+    qt = actual.get("quantum_seconds") if isinstance(actual, dict) else None
+    if qt is None:
+        continue
+
+    data[technique][circuit] = float(qt)
+
+if not data:
+    print("No data found — check DATA_ROOT path.", file=sys.stderr)
+    sys.exit(1)
+
+# Print in a fixed technique order; fall back to sorted keys for any extras
+TECHNIQUE_ORDER = [
+    "unmitigated",
+    "readout_error_mitigated",
+    "zne_ibm",
+    "zne_mitiq",
+    "pec_ibm",
+    "pec_mitiq",
+]
+ordered_techniques = [t for t in TECHNIQUE_ORDER if t in data] + \
+                     [t for t in sorted(data) if t not in TECHNIQUE_ORDER]
+
+technique_totals = {}
+for technique in ordered_techniques:
+    label = TECHNIQUE_LABELS.get(technique, technique)
+    programs = data[technique]
+    ranked = sorted(programs.items(), key=lambda kv: kv[1], reverse=True)
+    total = sum(qt for _, qt in ranked)
+    technique_totals[technique] = total
+
+    print(f"\n{'─' * 52}")
+    print(f"  {label}  (total: {total:,.1f} s across {len(ranked)} program(s))")
+    print(f"{'─' * 52}")
+    print(f"  {'Rank':<6}{'Program':<24}{'Quantum time (s)':>16}")
+    print(f"  {'----':<6}{'-------':<24}{'----------------':>16}")
+    for rank, (circuit, qt) in enumerate(ranked, start=1):
+        print(f"  {rank:<6}{circuit:<24}{qt:>16,.1f}")
+
+grand_total = sum(technique_totals.values())
+print(f"\n{'═' * 52}")
+print(f"  GRAND TOTAL across all techniques: {grand_total:,.1f} s")
+print(f"{'═' * 52}")
+
+# ── CSV output ────────────────────────────────────────────────────────────────
+CSV_PATH = "outputs/quantum_time_by_technique.csv"
+with open(CSV_PATH, "w", newline="") as f:
+    writer = csv.writer(f)
+    writer.writerow(["technique", "technique_label", "rank", "program", "quantum_time_s"])
+    for technique in ordered_techniques:
+        label = TECHNIQUE_LABELS.get(technique, technique)
+        ranked = sorted(data[technique].items(), key=lambda kv: kv[1], reverse=True)
+        for rank, (circuit, qt) in enumerate(ranked, start=1):
+            writer.writerow([technique, label, rank, circuit, qt])
+    # Grand-total summary row (no rank/program)
+    writer.writerow([])
+    writer.writerow(["GRAND TOTAL", "", "", "", grand_total])
+
+print(f"\nCSV written to {CSV_PATH}")
