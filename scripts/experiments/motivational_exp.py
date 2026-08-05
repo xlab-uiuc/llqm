@@ -1,5 +1,3 @@
-#!/home/ayushb/.pyenv/versions/qem-profiler-0.1/bin/python
-
 """
 Script for running the first set of motivational experiments
 """
@@ -183,7 +181,6 @@ def parse_args():
     parser.add_argument("--output-dir", type=str, default=profiler_output_dir_base, help="Directory to store profiling CSV files.")
     parser.add_argument("--qasm-path", type=str, help="Path to QASM files directory.")
     parser.add_argument("--path-file", type=str, default=qasm_programs_list, help="Path to a text file containing paths to QASM files, one per line.")
-    parser.add_argument("--enable-pinning", action="store_true", help="Enable CPU core pinning for workers.")
     parser.add_argument("--real", action="store_true", default=False, help="Running on real QPUs instead of simulation.")
     parser.add_argument("--backend-name", type=str, default="", help="Name of the backend to execute on.")
     parser.add_argument("--verbose", action="store_true", help="Enable verbose logging.")
