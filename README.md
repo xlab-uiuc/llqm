@@ -1,4 +1,4 @@
-# LLQM — Low-Level Quantum Machine
+# LLQM (Low-Level Quantum Machine)
 
 A profiling framework for quantum-classical pipelines. LLQM measures how quantum
 error mitigation (QEM) techniques, their configuration parameters, the target
@@ -8,14 +8,6 @@ classical resource consumption, and quantum (QPU) time.
 This repository accompanies the paper **"Towards Continuous Profiling and
 Optimization of Quantum-Classical Pipelines."** It contains the measurement
 harness and profiling substrate that produced the paper's empirical results.
-
-> **Overview** The paper describes LLQM as a five-stage, closed-loop
-> meta-framework. What is released here is the **profiling substrate and the
-> experiment harness** — the part that measures pipelines — not the closed-loop
-> optimizer, which the paper presents as design. The
-> [Paper ↔ code map](#paper--code-map) below states, component by component,
-> what exists and what does not. Nothing in the optimizer is hidden elsewhere in
-> the tree; if the table says "not implemented," it is not implemented.
 
 - **Package:** `qem_profiler` (Python ≥ 3.12)
 - **Main experiment driver:** [scripts/experiments/motivational_exp.py](scripts/experiments/motivational_exp.py)
@@ -27,7 +19,6 @@ harness and profiling substrate that produced the paper's empirical results.
 ## Table of contents
 
 1. [What LLQM measures](#what-llqm-measures)
-2. [Paper ↔ code map](#paper--code-map)
 3. [Capability matrix](#capability-matrix)
 4. [Repository layout](#repository-layout)
 5. [Installation](#installation)
@@ -75,28 +66,6 @@ a fidelity number without the calibration snapshot that produced it is not
 interpretable — and, as the paper's PEC analysis shows, drift during a
 hours-long classical sampling phase is itself a failure mode you can only see if
 you recorded both.
-
----
-
-## Paper ↔ code map
-
-| Paper | Component | Code | Status |
-|---|---|---|---|
-| §4.1 | Profiling substrate (CPU, memory, counters, per-phase timing) | [qem_profiler/profiler/](qem_profiler/profiler/) | **Implemented** |
-| §3, stage 4 | Backend abstraction — uniform result record regardless of where a task ran | [qem_profiler/backends/](qem_profiler/backends/) | **Partial** — IBM only (real hardware, Aer-from-noise, fake backends, ideal). No LCCFQ, QFw, or CUDA-Q backends. |
-| §3, stage 5 | Post-processing, estimator application, fidelity computation | [techniques/](qem_profiler/techniques/), [utils/helpers.py](qem_profiler/utils/helpers.py) | **Implemented** |
-| §5 | Measurement methodology (mirror circuits, fidelity metric, benchmark suite) | [workloads/](qem_profiler/workloads/) | **Implemented** |
-| §4.2 | Layout selection via Expected Success Probability | [utils/helpers.py:78](qem_profiler/utils/helpers.py#L78) `compute_layout_error_metrics` | **Partial** — ESP and circuit-weighted error are *computed and recorded* for every run, but nothing selects a layout from them. Qubit selection is left to Qiskit's default transpiler layout. |
-| §3, stage 1 | Workload classifier — admits circuit, ranks candidate techniques by workload family | — | **Not implemented.** Technique and workload family are specified by the caller. |
-| §4.3 | QEM selection — choose technique, parameters, and shot count from a profile | — | **Not implemented.** Every technique is configured explicitly at the call site; the harness sweeps them rather than choosing among them. |
-| §3, stage 2 | Job generator — decompose a configuration into a typed task DAG | — | **Not implemented.** Runs are sequential loops over (backend × program × technique). |
-| §3, stage 3 | Cross-job scheduler, heterogeneous queues, drift staleness gate | — | **Not implemented.** |
-| §4.4 | Resource provisioning policy | — | **Not implemented.** All classical mitigation work runs single-threaded on one core, deliberately (see [Benchmarks and methodology](#benchmarks-and-methodology)). |
-| §3 | Closed-loop feedback (intra-job resubmission, inter-job cost-model calibration) | — | **Not implemented.** Fidelity is computed and recorded, but no edge feeds it back into a decision. |
-
-The short version: this repository is the **instrument**, and the paper's
-empirical claims rest on it. The optimizer that the instrument is meant to feed
-is future work.
 
 ---
 
