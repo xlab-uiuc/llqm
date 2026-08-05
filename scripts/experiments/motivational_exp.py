@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 ###
 
 # Path to QASM programs to load
-qasm_programs_list = "/home/ayushb/Github/xlab/llqm/qem_profiler/experiments/programs.txt"
+qasm_programs_list = "experiments/programs.txt"
 
 ###
 # CPU Pinning Parameters
@@ -61,7 +61,7 @@ qasm_programs_list = "/home/ayushb/Github/xlab/llqm/qem_profiler/experiments/pro
 # Sampling interval in seconds
 profiler_interval_s = 1.0
 # Directory to store profiling CSV files
-profiler_output_dir_base = "/home/ayushb/data/motivational_experiments"
+profiler_output_dir_base = "out"
 # Enable/disable specific collectors
 profiler_use_perf = True
 profiler_use_pcm = True
@@ -73,7 +73,7 @@ profiler_use_pcm = True
 # Name of the backend to execute on
 backends = ["ibm_kingston", "ibm_fez", "ibm_marrakesh"]
 
-apikey_file = "/home/ayushb/Github/xlab/llqm/apikey.json"
+apikey_file = "apikey.json"
 
 ###
 # Temporary global variables
