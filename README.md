@@ -109,51 +109,6 @@ you recorded both.
 
 ---
 
-## Repository layout
-
-```
-qem_profiler/              The framework
-  backends/                Backend providers; uniform ExecutionResult record
-    base.py                BackendProvider ABC, BackendInfo, ExecutionResult
-    ibm.py                 IBM real / Aer-from-noise / fake / ideal
-  techniques/              QEM technique implementations
-    base.py                QEMTechniqueBase & REMTechniqueBase ABCs, MitigatedResult, NoMitigation
-    zne/ pec/ rem/ sqd/    Per-technique Mitiq and IBM implementations
-    pna/                   (empty — not implemented)
-  workloads/               Circuit / problem generators
-    base.py                ProblemGenerator ABC, GeneratedProblem
-    benchmarks/qasm_bench.py   QASMBench loader + mirror-circuit transform
-    applications/          VQE, QAOA, Trotter, SQD generators; make_mirror_circuit
-  profiler/                Resource profiling substrate
-    base.py                BaseProfiler ABC (start / stop / get)
-    profile.py             ResourceProfiler — fuses collectors, writes time-series CSV
-    perf.py intel.py amd.py arm.py gpu.py nsight.py psutil.py   Collectors
-    pinning.py             CPU core pinning helpers
-  utils/
-    config.py              Every configuration dataclass and enum
-    helpers.py             ESP / layout error metrics, fidelity, result consolidation
-
-scripts/
-  experiments/
-    motivational_exp.py    ** Main experiment driver **
-    plot_profiles.py       Plot resource-profiler CSVs as time series
-    join_pyspy.py          Join py-spy speedscope traces to profiler CSVs
-  sc_paper/                Figure generation for the paper (canonical)
-    plot_motivational_experiments.py
-    compare_vqe_n4_fez_vs_marrakesh.py
-  collecting_stats/
-    collect_ibm_qpu_stats.py   Poll IBM QPU queue depths and error rates (cron-friendly)
-    generate_plots.py          Plot the collected QPU statistics
-
-experiments/               Benchmark circuits (OpenQASM) + programs.txt manifest
-notebooks/qem/             Per-technique demo notebooks
-notebooks/collecting_stats/    IBM job-history and usage-estimation notebooks
-docker/                    Container image, dependency install, entrypoint
-PROGRAM.md                 Experiment design notes: program selection, metrics, run matrix
-```
-
----
-
 ## Installation
 
 ### Local
@@ -680,18 +635,6 @@ A guided tutorial notebook, walking from a single circuit through profiling to
 the paper's analysis, is planned.
 
 ---
-
-## Citation
-
-```bibtex
-@inproceedings{llqm,
-  title     = {Towards Continuous Profiling and Optimization of
-               Quantum-Classical Pipelines},
-  author    = {Bansal, Ayush and Cochell, Owen},
-  booktitle = {TBD},
-  year      = {TBD}
-}
-```
 
 ## License
 
