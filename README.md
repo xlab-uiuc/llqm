@@ -25,12 +25,10 @@ harness and profiling substrate that produced the paper's empirical results.
 6. [Credentials](#credentials)
 7. [Running experiments](#running-experiments)
 8. [Output format](#output-format)
-9. [Reproducing the paper](#reproducing-the-paper)
 10. [Programmatic usage](#programmatic-usage)
 11. [Extending the framework](#extending-the-framework)
 12. [Benchmarks and methodology](#benchmarks-and-methodology)
 13. [Known limitations](#known-limitations)
-14. [Citation](#citation)
 
 ---
 
@@ -337,72 +335,7 @@ The profiler samples from a **forked child process**, not a thread. Qiskit and
 Aer hold the CPython GIL across long native calls, which would starve a
 same-process sampler and yield a single row for an hour-long run.
 
----
-
-## Reproducing the paper
-
-**The raw experimental data is not released with this repository.** The result
-JSONs and profiler CSVs behind the paper's figures are not included, and the
-plotting scripts will find nothing to plot until you generate your own.
-
-Reproducing the measurements requires:
-
-- An IBM Quantum Platform account with access to 156-qubit Heron r2 processors
-  (`ibm_kingston`, `ibm_fez`, `ibm_marrakesh`), and substantial allocated QPU
-  time.
-- Many hours of classical compute — PEC on the larger circuits runs for hours of
-  single-threaded sampling per circuit.
-
-**Your numbers will not match the paper's exactly.** 
-Superconducting QPU noise drifts on the timescale of a single
-job. The paper's central claim is that pipeline decisions cannot be fixed
-statically *because* fidelity and cost depend on the device state at the moment
-of execution — so a run on a differently calibrated device is expected to land
-elsewhere.
-
-### Figure generation
-
-[scripts/sc_paper/](scripts/sc_paper/) holds the canonical plotting scripts.
-Both expect data under `data/relevant_exp/` and write PNGs to
-`sc_paper_outputs/plots/`:
-
-```bash
-python scripts/sc_paper/plot_motivational_experiments.py
-python scripts/sc_paper/compare_vqe_n4_fez_vs_marrakesh.py
-```
-
-The expected input layout mirrors the driver's own output, one directory per
-experimental campaign:
-
-```
-data/relevant_exp/
-    <campaign_name>/<backend>/<program>/*.json   and   *.csv
-```
-
-`plot_motivational_experiments.py` globs all JSON under `DATA_ROOT` recursively,
-so any arrangement of campaign directories works. `compare_vqe_n4_fez_vs_marrakesh.py`
-is stricter: it hardcodes the three campaign paths named at the top of the file.
-Both have `DATA_ROOT` / directory constants near the top — adjust them to point
-at your own `out/<timestamp>/` tree.
-
-### Hardware state collection
-
-The QPU calibration and queue statistics used for the drift analysis are
-collected independently, on a schedule:
-
-```bash
-python scripts/collecting_stats/collect_ibm_qpu_stats.py --output <dir> --apikey apikey.json
-python scripts/collecting_stats/generate_plots.py
-```
-
-This records pending job counts and the distribution (median, mean, std, p25–p99)
-of two-qubit, readout, and identity error across every IBM QPU. It is designed
-to run from cron — the paper's drift observations come from a long-running
-collection.
-
----
-
-## Programmatic usage
+## Usage
 
 The driver script is a thin loop over the library. Direct use is four objects:
 a **problem**, a **backend**, a **technique config**, and optionally a
