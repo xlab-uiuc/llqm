@@ -19,16 +19,14 @@ harness and profiling substrate that produced the paper's empirical results.
 ## Table of contents
 
 1. [What LLQM measures](#what-llqm-measures)
-3. [Capability matrix](#capability-matrix)
-4. [Repository layout](#repository-layout)
-5. [Installation](#installation)
-6. [Credentials](#credentials)
-7. [Running experiments](#running-experiments)
-8. [Output format](#output-format)
-10. [Programmatic usage](#programmatic-usage)
-11. [Extending the framework](#extending-the-framework)
-12. [Benchmarks and methodology](#benchmarks-and-methodology)
-13. [Known limitations](#known-limitations)
+2. [Capability matrix](#capability-matrix)
+3. [Repository layout](#repository-layout)
+4. [Installation](#installation)
+5. [Credentials](#credentials)
+6. [Running experiments](#running-experiments)
+7. [Output format](#output-format)
+8. [Usage](#programmatic-usage)
+9. [Extending the framework](#extending-the-framework)
 
 ---
 
@@ -529,30 +527,6 @@ this before interpreting a zero.
 Mirroring doubles circuit depth and gate count. The transpiled counts in the
 table above are for the original circuits; what actually executes is the mirrored
 version.
-
----
-
-## Known limitations
-
-- **The closed-loop optimizer is not implemented.** See the
-  [paper ↔ code map](#paper--code-map). This repository measures pipelines; it
-  does not yet optimize them.
-- **IBM is the only backend family.** The `BackendProvider` interface is
-  provider-agnostic, but only `IBMBackendProvider` exists.
-- **PNA is not implemented**, and Mitiq/CUDA-Q REM raise `ValueError`. The enums
-  are present because the interfaces anticipate them.
-- **IBM's ZNE and PEC only run on real hardware** — the closed-source server-side
-  implementations have no simulator path. Under `--real` they are silently
-  skipped, producing no output file rather than an error.
-- **SQD is IBM-only** and raises on circuits too wide for subspace
-  diagonalization; the driver catches this and skips the program. Its config
-  slot is currently filled with a `PECConfig`, which is a wart.
-- **Layout selection is not hardware-aware.** ESP is computed and recorded but
-  never acted on; physical qubits are whatever Qiskit's default layout chooses.
-- **Runs are sequential.** Backends × programs × techniques is a nested loop with
-  no interleaving, which is exactly the monolithic structure the paper argues
-  against — the harness measures the problem rather than solving it.
-- **There are no automated tests.** `test/` is empty.
 
 ---
 
