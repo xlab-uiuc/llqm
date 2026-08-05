@@ -10,4 +10,4 @@ echo -1 > /proc/sys/kernel/perf_event_paranoid
 
 # Next invoke the benchmark script
 
-python3 scripts/experiments/motivational_exp.py --output-dir /apps/out --path-file /apps/experiments/programs.txt --mitiq-runs --ibm-runs --zne-runs --pec-runs --sqd-runs --profiler-runs --unmitigated
+python3 scripts/experiments/motivational_exp.py --output-dir /app/out --path-file /app/experiments/programs.txt --mitiq-runs --ibm-runs --zne-runs --pec-runs --sqd-runs --profiler-runs --unmitigated
