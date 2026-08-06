@@ -16,10 +16,7 @@ executed, measured, and compared the same way as everything else.
 The objective is a system that closes the loop: profiling each stage of a
 running pipeline and using what it learns to select qubit layouts, mitigation
 techniques, and resource allocations automatically, instead of requiring a user
-to fix them in advance. Measurement is the foundation that decision-making rests
-on, so it was built first and is complete; the decision layers are built on the
-same interfaces and are where the project is actively heading. The profiling is
-not the end goal; it is the substrate the rest of the system is built on.
+to fix them in advance.
 
 - **Package:** `qem_profiler` (Python ≥ 3.12)
 - **Experiment sweep:** [scripts/experiments/](scripts/experiments/) — see its [README](scripts/experiments/README.md)
