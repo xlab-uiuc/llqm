@@ -290,11 +290,11 @@ def plot_pec_mitiq_divergence(df):
     ax.axhline(0, color="black", lw=0.8)
     ax.axhspan(0, 2, alpha=0.08, color="#10b981", label="Valid range [0, 2]")
     ax.set_xticks(range(len(circuits)))
-    ax.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=13)
-    ax.set_ylabel("Raw Mitigated Value (not clipped)", fontsize=13)
-    ax.set_title("PEC (Mitiq): Diverged Estimator Values\n(red = outside valid range)", fontsize=15)
+    ax.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=16)
+    ax.set_ylabel("Raw Mitigated Value (not clipped)", fontsize=16)
+    ax.set_title("PEC: Diverged Estimator Values\n(red = outside valid range)", fontsize=18)
     ax.set_ylim(-5, 5)
-    ax.legend(fontsize=13)
+    ax.legend(fontsize=16)
     ax.grid(axis="y", alpha=0.3)
     #for i, v in enumerate(mv_raw):
     #    if abs(v) > 5:
@@ -310,11 +310,11 @@ def plot_pec_mitiq_divergence(df):
     #    ax2.annotate(f"{int(ns)//1000}k shots", (i+w/2, fid+0.02), ha="center",
     #                 fontsize=9, rotation=45, color="#57606a")
     ax2.set_xticks(x)
-    ax2.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=13)
-    ax2.set_ylabel("Fidelity", fontsize=13)
-    ax2.set_title("PEC (Mitiq) Fidelity vs Unmitigated\nlarge sampling time (~3-4 hours) → hw drift risk)", fontsize=15)
+    ax2.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=16)
+    ax2.set_ylabel("Fidelity", fontsize=16)
+    ax2.set_title("PEC Fidelity vs Unmitigated\nlarge sampling time (~3-4 hours) → hw drift risk)", fontsize=18)
     ax2.set_ylim(0, 1.1)
-    ax2.legend(fontsize=13)
+    ax2.legend(fontsize=16)
     ax2.grid(axis="y", alpha=0.3)
 
     plt.tight_layout()
@@ -333,7 +333,7 @@ def plot_quantum_classical_breakdown(df):
     Note: extrapolation for ZNE is < 0.06 s everywhere and is omitted.
     """
     df = marrakesh(df)
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5), sharey=False)
+    fig, axes = plt.subplots(1, 2, figsize=(16, 5), sharey=False)
 
     # ── ZNE Mitiq ──
     ax = axes[0]
@@ -346,10 +346,10 @@ def plot_quantum_classical_breakdown(df):
     ax.bar(x, fold_t, color="#bae6fd", label="Circuit folding (classical)", edgecolor="white")
     ax.bar(x, exec_t, bottom=fold_t, color="#0891b2", label="QPU execution (quantum)", edgecolor="white")
     ax.set_xticks(x)
-    ax.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=13)
+    ax.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=16)
     ax.set_ylabel("Time (seconds)", fontsize=13)
-    ax.set_title("ZNE (Mitiq): Quantum vs Classical Breakdown\n(extrapolation < 0.06 s — omitted)", fontsize=15)
-    ax.legend(fontsize=13)
+    ax.set_title("ZNE: Quantum vs Classical Breakdown\n(extrapolation < 0.06 s — omitted)", fontsize=16)
+    ax.legend(fontsize=18)
     ax.grid(axis="y", alpha=0.3)
 
     # ── PEC Mitiq ──
@@ -367,13 +367,13 @@ def plot_quantum_classical_breakdown(df):
     ax2.bar(x2, sample_t, bottom=repr_t + gap_t, color="#a7f3d0", label="Circuit sampling (classical)", edgecolor="white")
     ax2.bar(x2, exec_t2,  bottom=repr_t + gap_t + sample_t, color="#059669", label="QPU execution (quantum)", edgecolor="white")
     ax2.set_xticks(x2)
-    ax2.set_xticklabels([c.replace("_", "\n") for c in circuits2], fontsize=13)
+    ax2.set_xticklabels([c.replace("_", "\n") for c in circuits2], fontsize=16)
     ax2.set_ylabel("Time (seconds)", fontsize=13)
-    ax2.set_title("PEC (Mitiq): Quantum vs Classical Breakdown\n(sampling dominates; estimation < 0.01 s — omitted)", fontsize=15)
-    ax2.legend(fontsize=13)
+    ax2.set_title("PEC: Quantum vs Classical Breakdown\n(sampling dominates; estimation < 0.01 s — omitted)", fontsize=16)
+    ax2.legend(fontsize=18)
     ax2.grid(axis="y", alpha=0.3)
 
-    plt.tight_layout()
+    plt.tight_layout(pad=0)
     savefig("03_quantum_classical_time_breakdown.pdf")
 
 
@@ -765,31 +765,36 @@ def plot_fidelity_improvement_heatmap(df):
     circuits   = [c for c in CIRCUIT_ORDER if c in df["circuit"].unique()]
 
     mat = np.full((len(circuits), len(techniques)), np.nan)
+    fid = np.full((len(circuits), len(techniques)), np.nan)
     for i, c in enumerate(circuits):
         base = unmit.get(c, np.nan)
         for j, t in enumerate(techniques):
             val = df[(df["circuit"] == c) & (df["technique"] == t)]["mitigated_fidelity_clipped"]
             if len(val) > 0 and not np.isnan(base):
                 mat[i, j] = val.mean() - base
+                fid[i, j] = val.mean()
 
-    fig, ax = plt.subplots(figsize=(9, 6))
+    fig, ax = plt.subplots(figsize=(9, 7))
     im = ax.imshow(mat, cmap="RdYlGn", vmin=-0.35, vmax=0.55, aspect="auto")
     ax.set_xticks(range(len(techniques)))
-    ax.set_xticklabels([tl(t) for t in techniques], fontsize=13)
+    ax.set_xticklabels([tl(t) for t in techniques], fontsize=16)
     ax.set_yticks(range(len(circuits)))
     ax.set_yticklabels(
-        [f"{c}  ({CIRCUIT_GATE_COUNTS.get(c,'?'):,}g)" for c in circuits],
+        [f"{c}\n({CIRCUIT_GATE_COUNTS.get(c,'?'):,}g)" for c in circuits],
         fontsize=13
     )
     ax.set_title("Fidelity Improvement over Unmitigated (Δ fidelity)\n"
-                 "Circuit labels show gate count (g)", fontsize=15)
-    plt.colorbar(im, ax=ax, label="Δ fidelity")
+                 "Circuit labels show gate count (g)", fontsize=16)
+    plt.colorbar(im, ax=ax).set_label("Δ fidelity", fontsize=16)
     for i in range(len(circuits)):
         for j in range(len(techniques)):
             v = mat[i, j]
             if not np.isnan(v):
-                ax.text(j, i, f"{v:+.2f}", ha="center", va="center",
-                        fontsize=10, color="black" if abs(v) < 0.4 else "white")
+                val = f"{v:+.2f}"
+                if v < -0.2:
+                    val += " => " + f"{fid[i,j]:.2f}"
+                ax.text(j, i, val, ha="center", va="center",
+                        fontsize=16, color="black" if abs(v) < 0.4 else "white")
     plt.tight_layout()
     savefig("13_fidelity_improvement_heatmap.pdf")
 
