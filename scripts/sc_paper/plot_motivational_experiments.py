@@ -43,11 +43,11 @@ TECHNIQUE_PALETTE = {
 
 TECHNIQUE_LABELS = {
     "unmitigated":             "Unmitigated",
-    "readout_error_mitigated": "Readout-EM",
+    "readout_error_mitigated": "REM",
 #    "zne_ibm":                 "ZNE (IBM)",
-    "zne_mitiq":               "ZNE (Mitiq)",
+    "zne_mitiq":               "ZNE",
 #    "pec_ibm":                 "PEC (IBM)",
-    "pec_mitiq":               "PEC (Mitiq)",
+    "pec_mitiq":               "PEC",
 }
 
 # Gate counts from QASMBench + transpiled operation counts extracted from results
@@ -245,25 +245,25 @@ def plot_fidelity_bar(df):
                            values="mitigated_fidelity_clipped", aggfunc="mean").reindex(circuits)
 
     n_c, n_t = len(circuits), len(techniques)
-    x = np.arange(n_c); w = 0.12
+    x = np.arange(n_c); w = 0.15
     offsets = np.linspace(-(n_t-1)/2*w, (n_t-1)/2*w, n_t)
 
-    fig, ax = plt.subplots(figsize=(5, 5))
+    fig, ax = plt.subplots(figsize=(5.3, 6.1))
     for i, t in enumerate(techniques):
         if t not in pivot.columns: continue
         ax.bar(x + offsets[i], pivot[t].values, width=w,
                color=tc(t), label=tl(t), edgecolor="white", linewidth=0.5)
 
     ax.set_xticks(x)
-    ax.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=13)
-    ax.set_ylabel("Mitigated Fidelity", fontsize=13)
-    ax.set_title("Fidelity by Technique and Circuit", fontsize=15)
-    ax.set_ylim(0, 1.15)
+    ax.set_xticklabels([c for c in circuits], fontsize=16)
+    ax.set_ylabel("Mitigated Fidelity", fontsize=16)
+    ax.set_title("Fidelity by Technique and Circuit", fontsize=18)
+    ax.set_ylim(0, 1.2)
     ax.axhline(1.0, color="black", lw=0.8, ls="--", alpha=0.35)
-    ax.legend(loc="upper right", fontsize=8, ncol=3)
+    ax.legend(loc="upper right", fontsize=15, ncol=2)
     ax.grid(axis="y", alpha=0.3)
-    plt.tight_layout()
-    savefig("01_fidelity_bar_by_circuit_technique.png")
+    plt.tight_layout(pad=0)
+    savefig("01_fidelity_bar_by_circuit_technique.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -285,10 +285,10 @@ def plot_pec_mitiq_divergence(df):
 
     # Left: raw mitigated value (shows blow-up)
     ax = axes[0]
-    colors = ["#ef4444" if abs(v) > 1.1 else "#10b981" for v in mv_raw]
+    colors = ["#ef4444" if (v < 0 or v > 2) else "#10b981" for v in mv_raw]
     bars = ax.bar(range(len(circuits)), mv_raw, color=colors, edgecolor="white")
     ax.axhline(0, color="black", lw=0.8)
-    ax.axhspan(-1, 1, alpha=0.08, color="#10b981", label="Valid range [–1, 1]")
+    ax.axhspan(0, 2, alpha=0.08, color="#10b981", label="Valid range [0, 2]")
     ax.set_xticks(range(len(circuits)))
     ax.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=13)
     ax.set_ylabel("Raw Mitigated Value (not clipped)", fontsize=13)
@@ -296,19 +296,19 @@ def plot_pec_mitiq_divergence(df):
     ax.set_ylim(-5, 5)
     ax.legend(fontsize=13)
     ax.grid(axis="y", alpha=0.3)
-    for i, v in enumerate(mv_raw):
-        if abs(v) > 5:
-            ax.annotate(f"{v:.0e}", (i, 4.5), ha="center", fontsize=10, color="#ef4444",
-                        rotation=45)
+    #for i, v in enumerate(mv_raw):
+    #    if abs(v) > 5:
+    #        ax.annotate(f"{v:.0e}", (i, 4.5), ha="center", fontsize=10, color="#ef4444",
+    #                    rotation=45)
 
     # Right: fidelity vs unmitigated + annotate shots
     ax2 = axes[1]
     x = np.arange(len(circuits)); w = 0.35
     ax2.bar(x - w/2, base, width=w, color=tc("unmitigated"), label="Unmitigated", edgecolor="white")
     ax2.bar(x + w/2, fid_clip, width=w, color=tc("pec_mitiq"), label="PEC Mitiq (clipped)", edgecolor="white")
-    for i, (ns, fid) in enumerate(zip(n_shots, fid_clip)):
-        ax2.annotate(f"{int(ns)//1000}k shots", (i+w/2, fid+0.02), ha="center",
-                     fontsize=9, rotation=45, color="#57606a")
+    #for i, (ns, fid) in enumerate(zip(n_shots, fid_clip)):
+    #    ax2.annotate(f"{int(ns)//1000}k shots", (i+w/2, fid+0.02), ha="center",
+    #                 fontsize=9, rotation=45, color="#57606a")
     ax2.set_xticks(x)
     ax2.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=13)
     ax2.set_ylabel("Fidelity", fontsize=13)

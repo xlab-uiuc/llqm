@@ -51,11 +51,11 @@ TECHNIQUE_PALETTE = {
 
 TECHNIQUE_LABELS = {
     "unmitigated":             "Unmitigated",
-    "readout_error_mitigated": "Readout-EM",
+    "readout_error_mitigated": "REM",
 #    "zne_ibm":                 "ZNE (IBM)",
-    "zne_mitiq":               "ZNE (Mitiq)",
+    "zne_mitiq":               "ZNE",
 #    "pec_ibm":                 "PEC (IBM)",
-    "pec_mitiq":               "PEC (Mitiq)",
+    "pec_mitiq":               "PEC",
 }
 
 TECHNIQUES = list(TECHNIQUE_LABELS.keys())
@@ -171,7 +171,7 @@ def plot_fidelity_comparison():
     x = np.arange(len(techs))
     w = 0.35
 
-    fig, ax = plt.subplots(figsize=(5, 5))
+    fig, ax = plt.subplots(figsize=(5.3, 6.2))
 
     bars_fez = ax.bar(x - w/2, fez_fids, w, color=HARDWARE_COLORS["ibm_fez"],
                       alpha=0.85, label=HARDWARE_LABELS["ibm_fez"])
@@ -183,24 +183,24 @@ def plot_fidelity_comparison():
     for bar, val in zip(bars_fez, fez_fids):
         if val is not None:
             ax.text(bar.get_x() + bar.get_width()/2, val + 0.008, f"{val:.3f}",
-                    ha="center", va="bottom", fontsize=8, color=HARDWARE_COLORS["ibm_fez"], fontweight="bold")
+                    ha="center", va="bottom", fontsize=10, color=HARDWARE_COLORS["ibm_fez"], fontweight="bold")
 
     for bar, val in zip(bars_mrk, mrk_fids):
         if val is not None:
             ax.text(bar.get_x() + bar.get_width()/2, val + 0.008, f"{val:.3f}",
-                    ha="center", va="bottom", fontsize=8, color=HARDWARE_COLORS["ibm_marrakesh"], fontweight="bold")
+                    ha="center", va="bottom", fontsize=10, color=HARDWARE_COLORS["ibm_marrakesh"], fontweight="bold")
         else:
             ax.text(bar.get_x() + bar.get_width()/2, 0.02, "N/A",
-                    ha="center", va="bottom", fontsize=8, color="#9ca3af")
+                    ha="center", va="bottom", fontsize=10, color="#9ca3af")
 
     # Mark pec_mitiq < readout-EM on fez
     pec_mitiq_idx = techs.index("pec_mitiq")
     pec_mitiq_fez = fez_fids[pec_mitiq_idx]
-    ax.annotate("worse than\nreadout-EM!",
+    ax.annotate("worse than\nREM!",
                 xy=(x[pec_mitiq_idx] - w/2, pec_mitiq_fez),
                 xytext=(x[pec_mitiq_idx] - w/2 - 0.6, pec_mitiq_fez - 0.15),
                 arrowprops=dict(arrowstyle="->", color="#000000"),
-                fontsize=8, color="#000000")
+                fontsize=15, color="#000000")
 
     # Mark zne_ibm < readout-EM on fez
     #zne_ibm_idx = techs.index("zne_ibm")
@@ -211,15 +211,15 @@ def plot_fidelity_comparison():
     #            arrowprops=dict(arrowstyle="->", color="#000000"),
     #            fontsize=8, color="#000000")
 
-    ax.axhline(1.0, color="#9ca3af", linestyle="--", linewidth=0.8, label="Ideal fidelity = 1.0")
+    ax.axhline(1.0, color="#9ca3af", linestyle="--", linewidth=0.8)
     ax.set_xticks(x)
-    ax.set_xticklabels([TECHNIQUE_LABELS[t] for t in techs], rotation=20, ha="right", fontsize=13)
-    ax.set_ylabel("Mitigated Fidelity", fontsize=13)
-    ax.set_title("Fidelity by Technique: good vs bad hardware (vqe_n4)", fontsize=15)
-    ax.set_ylim(0, 1.18)
-    ax.legend(fontsize=8)
+    ax.set_xticklabels([TECHNIQUE_LABELS[t] for t in techs], ha="center", fontsize=16)
+    ax.set_ylabel("Mitigated Fidelity", fontsize=16)
+    ax.set_title("Fidelity by Technique: good vs bad h/w (vqe_n4)", fontsize=16)
+    ax.set_ylim(0, 1.22)
+    ax.legend(fontsize=15)
     ax.grid(axis="y", alpha=0.3)
-    fig.tight_layout()
+    fig.tight_layout(pad=0)
     savefig("fidelity_comparison")
 
 
