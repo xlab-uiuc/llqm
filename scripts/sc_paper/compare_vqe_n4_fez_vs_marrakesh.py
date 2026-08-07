@@ -8,7 +8,7 @@ Key context:
     the unmitigated baseline is loaded from the dedicated fallback folder:
       data/relevant_exp/unmitigated_runs_on_marrakesh/ibm_marrakesh/vqe_n4/
 
-Generates: outputs/plots/vqe_n4_fez_vs_marrakesh_*.png
+Generates: outputs/plots/vqe_n4_fez_vs_marrakesh_*.pdf
 
 Usage:
     python scripts/compare_vqe_n4_fez_vs_marrakesh.py
@@ -146,7 +146,7 @@ def fidelity(run, tech):
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
 def savefig(name):
-    path = os.path.join(OUT_DIR, f"vqe_n4_fez_vs_mrk_{name}.png")
+    path = os.path.join(OUT_DIR, f"vqe_n4_fez_vs_mrk_{name}.pdf")
     plt.savefig(path, dpi=150, bbox_inches="tight")
     plt.close()
     print(f"  saved → {path}")
