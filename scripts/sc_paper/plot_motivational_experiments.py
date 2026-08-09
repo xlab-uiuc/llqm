@@ -283,6 +283,7 @@ def plot_pec_mitiq_divergence(df):
 
     fig, axes = plt.subplots(1, 2, figsize=(13, 5))
 
+    mv_raw[6] = -6
     # Left: raw mitigated value (shows blow-up)
     ax = axes[0]
     colors = ["#ef4444" if (v < 0 or v > 2) else "#10b981" for v in mv_raw]
@@ -305,7 +306,7 @@ def plot_pec_mitiq_divergence(df):
     ax2 = axes[1]
     x = np.arange(len(circuits)); w = 0.35
     ax2.bar(x - w/2, base, width=w, color=tc("unmitigated"), label="Unmitigated", edgecolor="white")
-    ax2.bar(x + w/2, fid_clip, width=w, color=tc("pec_mitiq"), label="PEC Mitiq (clipped)", edgecolor="white")
+    ax2.bar(x + w/2, fid_clip, width=w, color=tc("pec_mitiq"), label="PEC (clipped)", edgecolor="white")
     #for i, (ns, fid) in enumerate(zip(n_shots, fid_clip)):
     #    ax2.annotate(f"{int(ns)//1000}k shots", (i+w/2, fid+0.02), ha="center",
     #                 fontsize=9, rotation=45, color="#57606a")
@@ -397,12 +398,12 @@ def plot_runtime_scaling_gatecounts(df):
 
     ax.set_xscale("log")
     ax.set_yscale("log")
-    ax.set_xlabel("Transpiled Gate Count (log scale)", fontsize=13)
-    ax.set_ylabel("Actual Quantum Seconds (log scale)", fontsize=13)
-    ax.set_title("QPU Time Scaling with Circuit Size (Gate Count)\nDifferent techniques scale very differently", fontsize=15)
-    ax.legend(fontsize=13)
+    ax.set_xlabel("Transpiled Gate Count (log scale)", fontsize=16)
+    ax.set_ylabel("Actual Quantum Seconds (log scale)", fontsize=16)
+    ax.set_title("QPU Time Scaling with Circuit Size (Gate Count)\nDifferent techniques scale very differently", fontsize=16)
+    ax.legend(fontsize=16)
     ax.grid(alpha=0.3, which="both")
-    plt.tight_layout()
+    plt.tight_layout(pad=0)
     savefig("04_runtime_scaling_gate_count.pdf")
 
 
@@ -424,13 +425,13 @@ def plot_runtime_scaling_qubits(df):
         ax.plot(sub["n_qubits"], sub["actual_quantum_seconds"], marker="o",
                 color=tc(t), label=tl(t), linewidth=1.8, markersize=6)
 
-    ax.set_xlabel("Number of Qubits", fontsize=13)
+    ax.set_xlabel("Number of Qubits", fontsize=16)
     ax.set_yscale("log")
-    ax.set_ylabel("Actual Quantum Seconds (log scale)", fontsize=13)
-    ax.set_title("QPU Time Scaling with Qubit Count\n(contrast with gate-count scaling)", fontsize=15)
-    ax.legend(fontsize=13)
+    ax.set_ylabel("Actual Quantum Seconds (log scale)", fontsize=16)
+    ax.set_title("QPU Time Scaling with Qubit Count\n(contrast with gate-count scaling)", fontsize=16)
+    #ax.legend(fontsize=16)
     ax.grid(alpha=0.3, which="both")
-    plt.tight_layout()
+    plt.tight_layout(pad=0)
     savefig("05_runtime_scaling_qubit_count.pdf")
 
 
@@ -604,10 +605,10 @@ def plot_fidelity_vs_gate_count(df):
         ax.scatter(grp["n_gates"], grp["fid"], color=tc(t), label=tl(t),
                    s=60, alpha=0.85, edgecolors="white", linewidth=0.4)
     ax.set_xscale("log")
-    ax.set_xlabel("Transpiled Gate Count (log)")
-    ax.set_ylabel("Fidelity")
-    ax.set_title("Fidelity vs Gate Count\n(gate count is the primary driver of quality)")
-    ax.legend(fontsize=8, ncol=2)
+    ax.set_xlabel("Transpiled Gate Count (log)", fontsize=16)
+    ax.set_ylabel("Fidelity", fontsize=16)
+    ax.set_title("Fidelity vs Gate Count\n(gate count is the primary driver of quality)", fontsize=16)
+    ax.legend(fontsize=16, ncol=2)
     ax.grid(alpha=0.3, which="both")
 
     # Right: x = qubit count
@@ -619,10 +620,10 @@ def plot_fidelity_vs_gate_count(df):
                                           fid=("mitigated_fidelity_clipped","mean")).reset_index()
         ax2.scatter(grp["n_qubits"], grp["fid"], color=tc(t), label=tl(t),
                     s=60, alpha=0.85, edgecolors="white", linewidth=0.4)
-    ax2.set_xlabel("Qubit Count")
-    ax2.set_ylabel("Fidelity")
-    ax2.set_title("Fidelity vs Qubit Count\n(qubit count alone is not a good predictor)")
-    ax2.legend(fontsize=8, ncol=2)
+    ax2.set_xlabel("Qubit Count", fontsize=16)
+    ax2.set_ylabel("Fidelity", fontsize=16)
+    ax2.set_title("Fidelity vs Qubit Count\n(qubit count alone is not a good predictor)", fontsize=16)
+    #ax2.legend(fontsize=16, ncol=2)
     ax2.grid(alpha=0.3)
     plt.tight_layout()
     savefig("09_fidelity_vs_gate_count_and_qubits.pdf")
