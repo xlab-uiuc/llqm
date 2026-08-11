@@ -262,7 +262,7 @@ def plot_fidelity_bar(df):
     ax.legend(loc="upper right", fontsize=8, ncol=3)
     ax.grid(axis="y", alpha=0.3)
     plt.tight_layout()
-    savefig("01_fidelity_bar_by_circuit_technique.png")
+    savefig("01_fidelity_bar_by_circuit_technique.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -317,7 +317,7 @@ def plot_pec_mitiq_divergence(df):
     ax2.grid(axis="y", alpha=0.3)
 
     plt.tight_layout()
-    savefig("02_pec_mitiq_divergence_and_hw_drift.png")
+    savefig("02_pec_mitiq_divergence_and_hw_drift.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -373,7 +373,7 @@ def plot_quantum_classical_breakdown(df):
     ax2.grid(axis="y", alpha=0.3)
 
     plt.tight_layout()
-    savefig("03_quantum_classical_time_breakdown.png")
+    savefig("03_quantum_classical_time_breakdown.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -402,7 +402,7 @@ def plot_runtime_scaling_gatecounts(df):
     ax.legend(fontsize=9)
     ax.grid(alpha=0.3, which="both")
     plt.tight_layout()
-    savefig("04_runtime_scaling_gate_count.png")
+    savefig("04_runtime_scaling_gate_count.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -430,7 +430,7 @@ def plot_runtime_scaling_qubits(df):
     ax.legend(fontsize=9)
     ax.grid(alpha=0.3, which="both")
     plt.tight_layout()
-    savefig("05_runtime_scaling_qubit_count.png")
+    savefig("05_runtime_scaling_qubit_count.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -483,7 +483,7 @@ def plot_zne_mitiq_time_scaling(df):
     ax2.grid(alpha=0.3, which="both")
 
     plt.tight_layout()
-    savefig("06_zne_mitiq_time_scaling.png")
+    savefig("06_zne_mitiq_time_scaling.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -536,7 +536,7 @@ def plot_zne_ibm_vs_mitiq_fidelity(df):
     ax2.legend(fontsize=8)
     ax2.grid(alpha=0.3)
     plt.tight_layout()
-    savefig("07_zne_ibm_vs_mitiq_fidelity.png")
+    savefig("07_zne_ibm_vs_mitiq_fidelity.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -581,7 +581,7 @@ def plot_pec_plateau(df):
     ax2.set_title("PEC IBM: More Shots ≠ Better Fidelity\n(hitting 409 600 shot cap → overhead not recoverable)")
     ax2.grid(alpha=0.3)
     plt.tight_layout()
-    savefig("08_pec_ibm_fidelity_plateau.png")
+    savefig("08_pec_ibm_fidelity_plateau.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -624,7 +624,7 @@ def plot_fidelity_vs_gate_count(df):
     ax2.legend(fontsize=8, ncol=2)
     ax2.grid(alpha=0.3)
     plt.tight_layout()
-    savefig("09_fidelity_vs_gate_count_and_qubits.png")
+    savefig("09_fidelity_vs_gate_count_and_qubits.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -675,7 +675,7 @@ def plot_quantum_time_estimation_discrepancy(df):
     ax2.legend(fontsize=8, ncol=2)
     ax2.grid(alpha=0.3, which="both")
     plt.tight_layout()
-    savefig("10_quantum_time_estimation_vs_actual.png")
+    savefig("10_quantum_time_estimation_vs_actual.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -720,7 +720,7 @@ def plot_rem_vs_unmitigated(df):
         ax2.annotate(f"{d:+.3f}", (i, d + (0.002 if d >= 0 else -0.006)),
                      ha="center", fontsize=8)
     plt.tight_layout()
-    savefig("11_readout_em_vs_unmitigated.png")
+    savefig("11_readout_em_vs_unmitigated.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -751,7 +751,7 @@ def plot_pec_noise_overhead(df):
     ax.legend(fontsize=9)
     ax.grid(alpha=0.3, which="both")
     plt.tight_layout()
-    savefig("12_pec_noise_overhead_vs_gate_count.png")
+    savefig("12_pec_noise_overhead_vs_gate_count.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -790,7 +790,7 @@ def plot_fidelity_improvement_heatmap(df):
                 ax.text(j, i, f"{v:+.2f}", ha="center", va="center",
                         fontsize=7.5, color="black" if abs(v) < 0.4 else "white")
     plt.tight_layout()
-    savefig("13_fidelity_improvement_heatmap.png")
+    savefig("13_fidelity_improvement_heatmap.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -815,7 +815,7 @@ def plot_cost_quality_pareto(df):
     ax.legend(fontsize=9, ncol=2)
     ax.grid(alpha=0.3)
     plt.tight_layout()
-    savefig("14_cost_quality_pareto.png")
+    savefig("14_cost_quality_pareto.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -853,7 +853,7 @@ def plot_technique_radar(df):
     ax.set_title("Average Fidelity by Circuit Family and Technique", pad=20)
     ax.legend(loc="upper right", bbox_to_anchor=(1.4, 1.1), fontsize=9)
     plt.tight_layout()
-    savefig("15_radar_fidelity_by_circuit_family.png")
+    savefig("15_radar_fidelity_by_circuit_family.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1011,7 +1011,7 @@ def plot_sampling_postprocessing_breakdown(df):
     ax_pec_sc.legend(lines_c + lines_d, lbl_c + lbl_d, fontsize=8, loc="upper left")
 
     plt.tight_layout()
-    savefig("16_sampling_postprocessing_breakdown.png")
+    savefig("16_sampling_postprocessing_breakdown.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1077,7 +1077,7 @@ def plot_hardware_resource_comparison(df):
         ax.grid(axis="y", alpha=0.3)
 
     plt.tight_layout()
-    savefig("17_hardware_resource_comparison_vqe_n4.png")
+    savefig("17_hardware_resource_comparison_vqe_n4.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1147,7 +1147,7 @@ def plot_hardware_fidelity_comparison(df):
     ax2.legend(handles=[h_mrk, h_fez], fontsize=8)
 
     plt.tight_layout()
-    savefig("18_hardware_fidelity_comparison.png")
+    savefig("18_hardware_fidelity_comparison.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1227,7 +1227,7 @@ def plot_qpu_seconds_per_technique(df):
     ax2.grid(axis="y", alpha=0.3, which="both")
 
     plt.tight_layout()
-    savefig("19_qpu_seconds_per_technique.png")
+    savefig("19_qpu_seconds_per_technique.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1267,7 +1267,7 @@ def plot_hardware_error_vs_fidelity(df):
             ax.plot([0, 1], [0, 1], "k--", lw=1, alpha=0.3, label="y = x")
 
     plt.tight_layout()
-    savefig("20_hardware_error_vs_fidelity.png")
+    savefig("20_hardware_error_vs_fidelity.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1341,7 +1341,7 @@ def plot_workload_technique_resource_heatmap(df):
     ax2.grid(alpha=0.3, which="both")
 
     plt.tight_layout()
-    savefig("21_workload_technique_resource_heatmap.png")
+    savefig("21_workload_technique_resource_heatmap.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1403,7 +1403,7 @@ def plot_shots_per_technique(df):
     ax2.grid(alpha=0.3, which="both")
 
     plt.tight_layout()
-    savefig("22_shots_per_technique.png")
+    savefig("22_shots_per_technique.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1528,7 +1528,7 @@ def plot_hardware_qpu_vs_classical(df):
     ax3.legend(handles=[h1, h2], fontsize=8)
 
     plt.tight_layout()
-    savefig("23_hardware_qpu_vs_classical_time.png")
+    savefig("23_hardware_qpu_vs_classical_time.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1678,7 +1678,7 @@ def plot_classical_resource_utilisation():
         fontsize=10, fontweight="bold",
     )
     fig.tight_layout(rect=[0, 0.08, 1, 0.95])
-    savefig("24_classical_resource_utilisation.png")
+    savefig("24_classical_resource_utilisation.pdf")
 
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
