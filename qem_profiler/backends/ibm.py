@@ -393,7 +393,8 @@ class IBMBackendProvider(BackendProvider):
             basis_gates=backend.operation_names if hasattr(backend, "operation_names") else [],
             supported_qem_techniques={QEMTechnique.ZNE: [QEMProvider.Mitiq.ZNE],
                                       QEMTechnique.PEC: [QEMProvider.Mitiq.PEC],
-                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA]},
+                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA],
+                                      QEMTechnique.SQD: [QEMProvider.Qiskit.SQD]},
             metadata={"fake": True},
         )
     
