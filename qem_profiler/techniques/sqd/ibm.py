@@ -107,9 +107,18 @@ class SQD_IBM(QEMTechniqueBase):
         # state (the default k=6 would fail on small subspaces). eigsh itself
         # cannot run when too few unique bitstrings were sampled (it requires
         # k < N-1), so for a degenerate subspace fall back to a dense solve.
+        #
+        # which="SA" (smallest algebraic) is required: solve_qubit forwards
+        # kwargs straight to scipy's eigsh, whose default is "LM" (largest
+        # *magnitude*). On a small, clean subspace the ground state happens to
+        # also be the largest-magnitude eigenvalue, so the default silently
+        # looks correct; on a noisy subspace containing high-energy
+        # configurations it returns a large positive eigenvalue instead.
         num_unique = np.unique(bitstring_matrix, axis=0).shape[0]
         if num_unique > 2:
-            values, vectors = solve_qubit(bitstring_matrix, problem.observable, k=1)
+            values, vectors = solve_qubit(
+                bitstring_matrix, problem.observable, k=1, which="SA"
+            )
         else:
             print(f"Only {num_unique} unique bitstrings sampled; using dense solver fallback.")
             unique_bitstrings = sort_and_remove_duplicates(bitstring_matrix)
