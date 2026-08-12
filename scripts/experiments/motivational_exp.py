@@ -29,6 +29,7 @@ from qem_profiler.techniques.zne.mitiq import ZNE_Mitiq
 from qem_profiler.techniques.pec.mitiq import PEC_Mitiq
 from qem_profiler.utils.helpers import consolidate_execution_results
 from qem_profiler.workloads.benchmarks.qasm_bench import QASMBenchmark
+from qem_profiler.workloads.applications.sqd import SQDGenerator, discover
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,11 @@ logger = logging.getLogger(__name__)
 
 # Path to QASM programs to load
 qasm_programs_list = "experiments/programs.txt"
+
+# Directory of SQD instances. SQD needs a Hamiltonian alongside the circuit, so
+# its problems are (.qasm, .ham.json) pairs rather than bare QASM files and are
+# loaded from here instead of from `qasm_programs_list`.
+sqd_problems_dir = "experiments/sqd"
 
 ###
 # CPU Pinning Parameters
@@ -149,30 +155,30 @@ def start_profile_pec():
 
 
 def start_profile_sqd():
-   """
-   Starts a profiler operation in the background
-   """
+    """
+    Starts a profiler operation in the background
+    """
 
-   global profiler, working_dir, temp_time
+    global profiler, working_dir
 
-   # Define the CSV file to store results
+    # Define the CSV file to store results
 
-   final_csv_name = "pna_exp_sqd.csv"
+    final_csv_name = "motivational_exp_sqd.csv"
 
-   # Create the profiler directory if it doesn't exist
+    # Create the profiler directory if it doesn't exist
 
-   profiler = ResourceProfiler(
-       interval_s=profiler_interval_s,
-       output=final_csv_name,
-       output_dir=working_dir,
-       pid=os.getpid(),
-       include_children=True,
-   )
-   load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
+    profiler = ResourceProfiler(
+        interval_s=profiler_interval_s,
+        output=final_csv_name,
+        output_dir=working_dir,
+        pid=os.getpid(),
+        include_children=True,
+    )
+    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
 
-   logger.info("Starting SQD profiler in background...")
+    logger.info("Starting SQD profiler in background...")
 
-   profiler.start_background()
+    profiler.start_background()
 
 
 def parse_args():
@@ -181,7 +187,10 @@ def parse_args():
     parser.add_argument("--output-dir", type=str, default=profiler_output_dir_base, help="Directory to store profiling CSV files.")
     parser.add_argument("--qasm-path", type=str, help="Path to QASM files directory.")
     parser.add_argument("--path-file", type=str, default=qasm_programs_list, help="Path to a text file containing paths to QASM files, one per line.")
+    parser.add_argument("--sqd-path", type=str, default=sqd_problems_dir, help="Directory of SQD instances (.ham.json sidecars with their .qasm circuits).")
+    parser.add_argument("--sqd-shots", type=int, default=8192, help="Shots per SQD run; this is the sampling budget that determines the subspace size.")
     parser.add_argument("--real", action="store_true", default=False, help="Running on real QPUs instead of simulation.")
+    parser.add_argument("--fake", action="store_true", default=False, help="Run on a local FakeBackend. Noisy, needs no IBM account or API key, and consumes no queue time.")
     parser.add_argument("--backend-name", type=str, default="", help="Name of the backend to execute on.")
     parser.add_argument("--verbose", action="store_true", help="Enable verbose logging.")
     parser.add_argument("--mitiq-runs", action="store_true", default=False, help="Enable the mitiq (open source) error mitigation runs without the profiler")
@@ -201,11 +210,17 @@ if __name__ == "__main__":
 
     # Load the API key
 
-    with open(args.api_file, "r") as f:
-        data = json.load(f)
+    # A FakeBackend is built entirely from local calibration snapshots, so no
+    # credentials are needed (and none should be required to run offline).
+    if args.fake:
+        token = None
+        logger.info("Fake backend mode; skipping API key.")
+    else:
+        with open(args.api_file, "r") as f:
+            data = json.load(f)
 
-    token = data["apikey"]
-    logger.info("API Key fetched successfully.")
+        token = data["apikey"]
+        logger.info("API Key fetched successfully.")
 
     # Create profile directory first, it will contain the different programs and methods we run
 
@@ -269,7 +284,10 @@ if __name__ == "__main__":
         backends = [args.backend_name]
 
     for backend_name in backends:
-        if not args.real:
+        if args.fake:
+            logger.warning("Fake backend mode enabled. Circuits will be executed on a local FakeBackend with no IBM account.")
+            backend_type = BackendType.IBM.FAKE_IBM
+        elif not args.real:
             logger.warning("Simulation mode enabled. Circuits will be executed on a local simulator instead of real QPUs.")
             backend_type = BackendType.IBM.AER_FROM_NOISE
         else:
@@ -727,51 +745,145 @@ if __name__ == "__main__":
                     }
                     f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
 
+        ################################################################################################################
+        ################################################################################################################
+        ################################################################################################################
 
-            ################################################################################################################
-            ################################################################################################################
-            ################################################################################################################
 
-            if args.sqd_runs and args.ibm_runs:
+        ##
+        # SQD Mitigation with IBM (closed source)
+        #
+        # SQD runs over its own instance set rather than the QASM programs above.
+        # It does not measure a fixed observable: it samples computational-basis
+        # configurations and diagonalizes a Hamiltonian in the subspace they span,
+        # so each problem is a (circuit, Hamiltonian) pair that a bare .qasm file
+        # cannot express. Instances come from `scripts/gen_sqd_problems.py`.
+        ##
 
-                print("\nRunning SQD mitigation with IBM...")
+        if args.sqd_runs and args.ibm_runs:
+
+            sqd_instances = discover(args.sqd_path)
+
+            if not sqd_instances:
+                logger.warning(
+                    f"No SQD instances found in {args.sqd_path}. "
+                    "Generate them with: python scripts/gen_sqd_problems.py"
+                )
+
+            for sidecar in sqd_instances:
+
+                instance_name = sidecar.name.replace(".ham.json", "")
+
+                logger.info(f"\n\n=== Running SQD for instance: {instance_name} ===")
+
+                working_dir = os.path.join(
+                    output_base_dir, os.path.basename(backend_name), instance_name
+                )
+
+                if not os.path.exists(working_dir):
+                    os.makedirs(working_dir, exist_ok=True)
+
+                ###
+                # Circuit Generation
+                ###
+
+                # SQDGenerator reads num_qubits from the sidecar, and sets
+                # ideal_measurement_value to the exact ground-state energy in the
+                # correct electron-number sector. No mirroring: a mirrored circuit
+                # prepares |0..0>, whose sampled subspace holds no chemistry.
+                sqd_problem_config = ProblemConfig(
+                    problem_type=WorkloadType.Application.SQD,
+                    shots=args.sqd_shots,
+                    generate_mirror=False,
+                )
+                sqd_problem = SQDGenerator(
+                    config=sqd_problem_config, problem_file=str(sidecar)
+                ).generate()
+
+                logging.warning(
+                    f"Running SQD mitigation with IBM on {instance_name} "
+                    f"({sqd_problem.circuit.num_qubits} qubits, "
+                    f"{args.sqd_shots} shots)..."
+                )
 
                 technique_config = TechniqueConfig(
                     technique=QEMTechnique.SQD,
                     provider=QEMProvider.Qiskit.SQD,
-                    technique_config=PECConfig(
-                        max_num_samples=100
+                    technique_config=None,
+                    rem_config=REMConfig(
+                        enabled=False,
+                        technique=None
                     )
                 )
 
                 start_profile_sqd()
 
-                start_time = time.time()
+                baseline_time = time.perf_counter()
 
                 try:
-
-                    mitigated_result = SQD_IBM(backend_info, technique_config).run(problem)
-
+                    mitigated_result = SQD_IBM(backend_info, technique_config).run(sqd_problem)
                 except ValueError as e:
-                    print("Program has too many qubits for SQD mitigation. Skipping...")
+                    logger.warning(f"Skipping {instance_name}: {e}")
                     continue
-
                 finally:
-
-                    stop_time = time.time()
-
+                    stop_time = time.perf_counter() - baseline_time
                     stop_profile()
 
-                # Add the start and stop time to the milestones
+                # `time_milestones` is a list of perf_counter stamps, rebased onto
+                # the start of the run so phases are comparable across instances.
+                milestones = mitigated_result.metadata.get("time_milestones", [])
+                execution_time_milestones = {"start": 0.0}
+                for i, stamp in enumerate(milestones):
+                    execution_time_milestones[f"phase_{i}"] = stamp - baseline_time
+                execution_time_milestones["end"] = stop_time
+                execution_time_milestones["total"] = stop_time
 
-                if hasattr(mitigated_result.metadata, 'time_milestones'):
-                    mitigated_result.metadata['time_milestones'].insert(0, start_time)
-                    mitigated_result.metadata['time_milestones'].append(stop_time)
+                result = mitigated_result.results[0]
 
-                with open(f"{working_dir}/sqd_mitigated_result.json", "w") as f:
-                    json.dump({
-                        "result": mitigated_result.results[0].metadata,
+                # SQD_IBM leaves measurement_value at 0 and reports the spectrum in
+                # metadata, so the ground-state energy is pulled out here. Surfacing
+                # it as mitigated_value belongs in the technique itself.
+                eigenvalues = result.metadata.get("eigenvalues", {}).get("real", [])
+                sqd_energy = float(eigenvalues[0]) if eigenvalues else None
+
+                reference = sqd_problem.extra_params["reference"]
+                fci_energy = sqd_problem.ideal_measurement_value
+
+                energy_error = None
+                below_reference = None
+                if sqd_energy is not None and fci_energy is not None:
+                    energy_error = sqd_energy - fci_energy
+                    # SQD is variational *within the correct electron sector*, so a
+                    # result below the reference means samples leaked into another
+                    # sector and the fidelity number is not trustworthy. See
+                    # experiments/sqd/README.md.
+                    below_reference = bool(energy_error < -1e-9)
+                    if below_reference:
+                        logger.warning(
+                            f"{instance_name}: SQD energy {sqd_energy:.6f} is below the "
+                            f"reference {fci_energy:.6f}; samples likely leaked out of "
+                            "the correct electron-number sector."
+                        )
+
+                with open(f"{working_dir}/sqd_ibm_result.json", "w") as f:
+                    data = {
+                        "instance": instance_name,
+                        "num_qubits": sqd_problem.circuit.num_qubits,
+                        "shots": args.sqd_shots,
+                        "sqd_energy": sqd_energy,
+                        "reference_energy": fci_energy,
+                        "energy_error": energy_error,
+                        "below_reference": below_reference,
+                        "reference": reference,
+                        "state": sqd_problem.extra_params.get("state"),
+                        "chemistry": sqd_problem.extra_params.get("chemistry"),
+                        "ansatz": sqd_problem.extra_params.get("ansatz"),
+                        "job_id": result.job_id,
+                        "quantum_usage_data": result.quantum_usage_data,
+                        "backend_data": result.backend_data,
                         "num_circuits_executed": mitigated_result.num_circuits_executed,
-                        "execution_time": stop_time - start_time,
-                        "time_milestones": mitigated_result.metadata.get("time_milestones", []),
-                    }, f, indent=4)
+                        "total_shots": mitigated_result.total_shots,
+                        "metadata": mitigated_result.metadata,
+                        "execution_time_milestones": execution_time_milestones,
+                    }
+                    f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
