@@ -91,3 +91,7 @@ wcwidth==0.6.0
 wrapt==2.1.2
 qiskit-addon-sqd
 qiskit-nature
+qiskit-algorithms
+pyscf
+ffsim
+threadpoolctl
