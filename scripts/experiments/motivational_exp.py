@@ -852,6 +852,19 @@ if __name__ == "__main__":
 
                 sqd_energy = result.measurement_value
 
+                # The SCIState is a live object holding the full solution
+                # vector, which is indexed by (alpha, beta) determinant pairs
+                # and so grows as the *square* of the unique strings sampled -
+                # 88,804 amplitudes on a 28-qubit run. It is popped out of the
+                # metadata before serializing (jsonpickle would inline all of
+                # it) and written beside the result, where SCIState.load reads
+                # it straight back.
+                sci_state = result.metadata.pop("sci_state", None)
+                sci_state_file = None
+                if sci_state is not None:
+                    sci_state_file = f"{working_dir}/sci_state.npz"
+                    sci_state.save(sci_state_file)
+
                 # Leakage, measured directly rather than inferred from the energy.
                 # `below_reference` below only fires when the correct sector's
                 # ground state is *not* the global one, which is true for exactly
@@ -897,6 +910,7 @@ if __name__ == "__main__":
                         "energy_error": energy_error,
                         "below_reference": below_reference,
                         "postselection": postselection,
+                        "sci_state_file": sci_state_file,
                         "reference": reference,
                         "state": sqd_problem.extra_params.get("state"),
                         "chemistry": sqd_problem.extra_params.get("chemistry"),

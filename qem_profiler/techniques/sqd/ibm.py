@@ -44,6 +44,69 @@ from qem_profiler.utils.config import QEMTechnique, QEMProvider, ResultType
 from qem_profiler.workloads.base import GeneratedProblem
 
 
+# How many determinants to record inline. The solution vector is indexed by
+# (alpha string, beta string) pairs, so its size is the *product* of the unique
+# strings sampled, not the shot count: 160 surviving samples on a 28-qubit
+# instance produced a 298 x 298 = 88,804-amplitude state. Dumping that into
+# JSON costs megabytes per instance and is unreadable, so the full state goes
+# to a companion .npz and only the dominant determinants are kept inline.
+NUM_DOMINANT_CONFIGURATIONS = 32
+
+# Below this many amplitudes the whole vector is small enough to sit in the
+# result JSON, which keeps the small catalogue instances self-contained.
+MAX_INLINE_AMPLITUDES = 4096
+
+
+def _sci_state_summary(sci_state, norb: int) -> dict:
+    """JSON-safe view of the SQD solution vector.
+
+    ``solve_fermion`` returns an ``SCIState``, whose ``amplitudes`` is a 2D
+    array over (alpha string, beta string) pairs rather than a flat vector over
+    qubit basis states. Flattening it alone would be meaningless -- the
+    determinant labels in ``ci_strs_a``/``ci_strs_b`` are what make an
+    amplitude interpretable -- so both are recorded here.
+    """
+    amps = np.asarray(sci_state.amplitudes)
+    probs = np.abs(amps) ** 2
+    strs_a = np.asarray(sci_state.ci_strs_a)
+    strs_b = np.asarray(sci_state.ci_strs_b)
+
+    order = np.argsort(probs.ravel())[::-1][:NUM_DOMINANT_CONFIGURATIONS]
+    rows, cols = np.unravel_index(order, probs.shape)
+    dominant = [
+        {
+            # Occupation of the norb spatial orbitals, one bit per orbital.
+            "alpha": format(int(strs_a[r]), f"0{norb}b"),
+            "beta": format(int(strs_b[c]), f"0{norb}b"),
+            "amplitude_real": float(amps[r, c].real),
+            "amplitude_imag": float(amps[r, c].imag),
+            "probability": float(probs[r, c]),
+        }
+        for r, c in zip(rows, cols)
+        if probs[r, c] > 0
+    ]
+
+    occ_a, occ_b = sci_state.orbital_occupancies()
+    summary = {
+        "shape": [int(amps.shape[0]), int(amps.shape[1])],
+        "num_amplitudes": int(amps.size),
+        "ci_strs_a": [int(x) for x in strs_a],
+        "ci_strs_b": [int(x) for x in strs_b],
+        "dominant_configurations": dominant,
+        # Average occupancy per spatial orbital. Small, and the quantity
+        # `recover_configurations` needs if leakage ever has to be repaired
+        # rather than discarded.
+        "orbital_occupancies": {
+            "alpha": [float(x) for x in np.asarray(occ_a).ravel()],
+            "beta": [float(x) for x in np.asarray(occ_b).ravel()],
+        },
+        "amplitudes_inline": bool(amps.size <= MAX_INLINE_AMPLITUDES),
+    }
+    if summary["amplitudes_inline"]:
+        summary["amplitudes"] = _complex_array_to_dict(amps)
+    return summary
+
+
 def _complex_array_to_dict(arr: np.ndarray) -> dict:
     """Split a (possibly complex) numpy array into JSON-serializable parts.
 
@@ -202,6 +265,9 @@ class SQD_IBM(QEMTechniqueBase):
         # back for a total comparable to the FCI reference.
         total_energy = float(energy) + core_energy
 
+        sci_state_summary = _sci_state_summary(
+            sci_state, int(params["num_spatial_orbitals"]))
+
         time_milestones.append(time.perf_counter())
 
         post_function() if post_function else None
@@ -216,7 +282,24 @@ class SQD_IBM(QEMTechniqueBase):
                 # Kept as a one-element spectrum so readers that pull
                 # metadata["eigenvalues"]["real"][0] keep working.
                 "eigenvalues": _complex_array_to_dict(np.array([total_energy])),
-                "eigenvectors": {"real": [], "imag": []},
+                # The solution vector, as determinant amplitudes. Inline only
+                # when small; `sci_state_summary` always carries the dominant
+                # determinants and the string labels that make them readable,
+                # and `sci_state` below carries the whole thing.
+                "eigenvectors": (
+                    sci_state_summary["amplitudes"]
+                    if sci_state_summary["amplitudes_inline"]
+                    else {"real": [], "imag": [],
+                          "note": f"{sci_state_summary['num_amplitudes']} "
+                                  "amplitudes; too large to inline. See "
+                                  "sci_state_summary.dominant_configurations, "
+                                  "or the saved .npz for the full vector."}
+                ),
+                "sci_state_summary": sci_state_summary,
+                # The live SCIState. Not JSON-serializable: callers that write
+                # metadata to disk must pop it first, saving it with
+                # `.save(path)` if the full vector is wanted.
+                "sci_state": sci_state,
                 "active_space_energy": float(energy),
                 "core_energy": core_energy,
                 # Leakage, measured rather than inferred from the energy. This
