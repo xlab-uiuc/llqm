@@ -15,4 +15,6 @@ data
 outputs*
 dist
 sc_paper_outputs
-!*.ham.json
+*.ham.json
+experiments/sqd/*.qasm
+*.npz
