@@ -26,7 +26,7 @@ class GeneratedProblem:
     """Container returned by every generator."""
     config: ProblemConfig
     circuit: QuantumCircuit
-    observable: SparsePauliOp
+    observable: SparsePauliOp | None
     ideal_bitstring: str | None = None                 # For calculating exp value and accuracy (if using sampler)
     ideal_measurement_value: float | None = None       # For accuracy benchmarking; None if not known (if using estimator)   
 
