@@ -19,7 +19,16 @@ Two things it deliberately does *not* do, both of which differ from
 
 Accuracy is measured against ``ideal_measurement_value``, the exact
 ground-state energy within the correct electron-number sector (CASCI/FCI).
-Instances are produced by ``scripts/gen_sqd_problems.py``.
+Instances are produced by ``scripts/gen_sqd_programs.py``.
+
+The Hamiltonian is loaded from the ``.integrals.npz`` companion as
+``(hcore, eri, constant)`` rather than from the sidecar's Pauli list. That is
+what ``qiskit_addon_sqd.fermion`` consumes, and it is the only form that allows
+postselecting on ``(n_alpha, n_beta)`` -- the qubit path applies no symmetry
+projection at all, so noisy samples from other electron-number sectors enter
+the subspace and the solve can return an eigenvalue *below* the reference. The
+Pauli list is still read when present, but only as a legacy observable for
+tools that expect one; it is not what the SQD technique diagonalizes.
 """
 
 from __future__ import annotations
@@ -66,7 +75,7 @@ class SQDGenerator(ProblemGenerator):
         if not self.sidecar_path.exists():
             raise FileNotFoundError(
                 f"SQD Hamiltonian sidecar not found: {self.sidecar_path}. "
-                "Generate instances with scripts/gen_sqd_problems.py."
+                "Generate instances with scripts/gen_sqd_programs.py."
             )
 
         spec = json.loads(self.sidecar_path.read_text())
@@ -87,10 +96,34 @@ class SQDGenerator(ProblemGenerator):
         # num_qubits is fixed by the instance on disk, not by the caller.
         self.config.num_qubits = n
 
-        ham = spec["hamiltonian"]
-        coeffs = np.array(ham["coeffs_real"], dtype=complex)
-        coeffs += 1j * np.array(ham["coeffs_imag"], dtype=complex)
-        observable = SparsePauliOp(ham["paulis"], coeffs)
+        # The integrals are the Hamiltonian the technique actually
+        # diagonalizes. Missing means the instance predates the fermionic path.
+        if "integrals_file" not in spec:
+            raise ValueError(
+                f"{spec['name']}: sidecar has no 'integrals_file'. It was "
+                "written by the old Pauli-only generator, which cannot drive "
+                "solve_fermion or postselect on (n_alpha, n_beta). Regenerate "
+                "with scripts/gen_sqd_programs.py."
+            )
+        integrals_path = self.sidecar_path.parent / spec["integrals_file"]
+        if not integrals_path.exists():
+            raise FileNotFoundError(f"Integrals not found: {integrals_path}")
+        with np.load(integrals_path) as data:
+            hcore = data["one_body_tensor"]
+            eri = data["two_body_tensor"]
+            # The core energy is *not* included in what solve_fermion returns,
+            # so it has to be added back to get a total energy comparable to
+            # the FCI reference.
+            core_energy = float(data["constant"])
+
+        # Legacy Pauli list, kept only so tools expecting an observable still
+        # work. Absent when the instance was generated with --no-paulis.
+        observable = None
+        if "hamiltonian" in spec:
+            ham = spec["hamiltonian"]
+            coeffs = np.array(ham["coeffs_real"], dtype=complex)
+            coeffs += 1j * np.array(ham["coeffs_imag"], dtype=complex)
+            observable = SparsePauliOp(ham["paulis"], coeffs)
 
         reference = spec["reference"]
 
@@ -107,11 +140,28 @@ class SQDGenerator(ProblemGenerator):
                 "sidecar_file": str(self.sidecar_path),
                 "num_qubits": n,
                 "name": spec["name"],
-                # Carried through for the technique's symmetry postselection:
-                # without it a subspace solve can return an eigenvalue from a
-                # different electron-number sector, which lies *below*
-                # fci_energy and makes fidelity meaningless.
+                # The Hamiltonian solve_fermion diagonalizes.
+                "hcore": hcore,
+                "eri": eri,
+                "core_energy": core_energy,
+                # Carried through for the technique's symmetry postselection.
+                # Both spin counts, not just the total: recovering the right
+                # answer needs the (alpha, beta) pair, and the total alone
+                # cannot distinguish a correctly prepared state from one that
+                # drifted into a different Sz sector.
                 "num_electrons": spec["num_electrons"],
+                "num_alpha": spec["num_alpha"],
+                "num_beta": spec["num_beta"],
+                "num_spatial_orbitals": spec["num_spatial_orbitals"],
+                # Target <S^2> = S(S+1), from PySCF's 2S convention. Occupation
+                # postselection pins Sz but not S, and the Sz sector holds every
+                # multiplicity with that Sz -- so on a system with near-degenerate
+                # frontier orbitals the subspace solve can converge to a triplet
+                # root sitting above the singlet ground state. h4_square does
+                # exactly this, returning +14.33 mHa with <S^2> = 2 until the
+                # solver is told which multiplicity to look for.
+                "spin_squared_target": (spec["metadata"]["spin"] / 2)
+                                       * (spec["metadata"]["spin"] / 2 + 1),
                 "occupied_qubits": spec["occupied_qubits"],
                 "reference": reference,
                 # How spread the prepared state is (support, max_amplitude).
