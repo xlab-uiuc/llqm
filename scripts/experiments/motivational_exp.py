@@ -69,6 +69,7 @@ profiler_output_dir_base = "out"
 # Enable/disable specific collectors
 profiler_use_perf = True
 profiler_use_pcm = True
+profiler_use_gpu = True
 
 ###
 # Backend Configuration
@@ -120,7 +121,7 @@ def start_profile_zne():
         pid=os.getpid(),
         include_children=True,
     )
-    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
+    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm, use_gpu=profiler_use_gpu)
 
     logger.warning("Starting profiler in background...")
 
@@ -147,7 +148,7 @@ def start_profile_pec():
         pid=os.getpid(),
         include_children=True,
     )
-    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
+    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm, use_gpu=profiler_use_gpu)
 
     logger.info("Starting profiler in background...")
 
@@ -174,7 +175,7 @@ def start_profile_sqd():
         pid=os.getpid(),
         include_children=True,
     )
-    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
+    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm, use_gpu=profiler_use_gpu)
 
     logger.info("Starting SQD profiler in background...")
 
@@ -833,6 +834,15 @@ if __name__ == "__main__":
                 # the start of the run so phases are comparable across instances.
                 milestones = mitigated_result.metadata.get("time_milestones", [])
                 execution_time_milestones = {"start": 0.0}
+
+                # Compute the quantum execution time
+
+                execution_time_milestones["quantum_execution_time"] = milestones[1] - milestones[0]
+
+                # Get the diagonalization time
+
+                execution_time_milestones["diagonalization_time"] = milestones[3] - milestones[2]
+
                 for i, stamp in enumerate(milestones):
                     execution_time_milestones[f"phase_{i}"] = stamp - baseline_time
                 execution_time_milestones["end"] = stop_time
@@ -840,11 +850,22 @@ if __name__ == "__main__":
 
                 result = mitigated_result.results[0]
 
-                # SQD_IBM leaves measurement_value at 0 and reports the spectrum in
-                # metadata, so the ground-state energy is pulled out here. Surfacing
-                # it as mitigated_value belongs in the technique itself.
-                eigenvalues = result.metadata.get("eigenvalues", {}).get("real", [])
-                sqd_energy = float(eigenvalues[0]) if eigenvalues else None
+                sqd_energy = result.measurement_value
+
+                # Leakage, measured directly rather than inferred from the energy.
+                # `below_reference` below only fires when the correct sector's
+                # ground state is *not* the global one, which is true for exactly
+                # one catalogue instance (h3plus, a cation, 33 mHa). Everywhere
+                # else a leaked solve lands above the reference and is invisible.
+                postselection = result.metadata.get("postselection", {})
+                survival = postselection.get("survival_fraction")
+                if survival is not None and survival < 0.999:
+                    logger.warning(
+                        f"{instance_name}: only {survival:.1%} of "
+                        f"{postselection.get('shots')} shots survived "
+                        f"(n_alpha, n_beta) postselection; "
+                        f"{postselection.get('kept')} kept."
+                    )
 
                 reference = sqd_problem.extra_params["reference"]
                 fci_energy = sqd_problem.ideal_measurement_value
@@ -868,12 +889,14 @@ if __name__ == "__main__":
                 with open(f"{working_dir}/sqd_ibm_result.json", "w") as f:
                     data = {
                         "instance": instance_name,
+                        "eigen": result.metadata,
                         "num_qubits": sqd_problem.circuit.num_qubits,
                         "shots": args.sqd_shots,
                         "sqd_energy": sqd_energy,
                         "reference_energy": fci_energy,
                         "energy_error": energy_error,
                         "below_reference": below_reference,
+                        "postselection": postselection,
                         "reference": reference,
                         "state": sqd_problem.extra_params.get("state"),
                         "chemistry": sqd_problem.extra_params.get("chemistry"),
