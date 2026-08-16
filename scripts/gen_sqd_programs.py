@@ -224,6 +224,17 @@ class Spec:
     maxiter: int = DEFAULT_MAXITER
     extra: dict = field(default_factory=dict)
 
+    # An externally supplied ground-state energy, in Hartree, for instances
+    # whose sector is too large to diagonalize here. Required above
+    # `MAX_SECTOR_DIM`, ignored below it (where the exact FCI is cheap and
+    # always preferable). `reference_method` and `reference_source` are
+    # recorded beside it so a sidecar never carries an unattributed number -
+    # a DMRG energy and an AFQMC energy with a stochastic error bar are not
+    # interchangeable, and a reader cannot tell them apart from the value.
+    reference_energy: float | None = None
+    reference_method: str | None = None
+    reference_source: str | None = None
+
 
 @dataclass
 class Problem:
@@ -263,6 +274,18 @@ class Problem:
         """
         na, nb = self.nelec
         return list(range(na)) + [self.norb + i for i in range(nb)]
+
+    @property
+    def sector_dimension(self) -> int:
+        """Determinants in the ``(n_alpha, n_beta)`` sector.
+
+        The size of every dense object this script would otherwise build: the
+        FCI solve, the prepared state vector, the polish. Instances above
+        ``MAX_SECTOR_DIM`` skip all three and take an external reference
+        instead - see ``Spec.reference_energy``.
+        """
+        na, nb = self.nelec
+        return comb(self.norb, na) * comb(self.norb, nb)
 
 
 def _active_orbitals(mol, spec: Spec) -> tuple[range, int, tuple[int, int] | int]:
@@ -380,6 +403,16 @@ def _build(spec: Spec) -> Problem:
     # is wrong, and every one of those produces a plausible-looking instance
     # for the wrong system. The old script claimed this was verified once by
     # hand; here it runs every time and costs a single sector-space matvec.
+    #
+    # "A single sector-space matvec" is the catch: it allocates a vector of
+    # `sector_dimension` amplitudes, which for H30 in a minimal basis is 2.4e16
+    # of them. Above the cutoff the check is skipped and the instance goes
+    # through the reduced path in `generate` - no FCI, no prepared state, no
+    # circuit verification. Everything skipped here is a check or a diagnostic;
+    # the integrals and the circuit, which are the instance, are unaffected.
+    if problem.sector_dimension > MAX_SECTOR_DIM:
+        return problem
+
     hf_vec = ffsim.hartree_fock_state(problem.norb, problem.nelec)
     ham = ffsim.linear_operator(data.hamiltonian, norb=problem.norb,
                                 nelec=problem.nelec)
@@ -467,6 +500,48 @@ def _check_energy_ordering(name: str, hf: float, ccsd: float | None,
     return gap
 
 
+def external_reference_energies(problem: Problem, spec: Spec) -> dict:
+    """References for an instance whose sector is too large to diagonalize.
+
+    Same keys as `reference_energies`, so every consumer keeps working, but
+    ``fci_energy`` is the value the catalogue supplied rather than one solved
+    here, and the fields that need a sector-space solve are null:
+    ``global_ground_energy`` (which would cost (norb+1)^2 more solves) and
+    ``casci_energy`` (which would be the same solve again).
+
+    ``reference_method`` and ``reference_source`` travel with the number. A
+    DMRG energy converged to sub-mHa and an AFQMC energy with a stochastic
+    error bar are both legitimate targets and are not interchangeable; an
+    accuracy claim that does not say which one it was measured against is not
+    checkable.
+    """
+    e_hf = float(problem.data.hf_energy)
+    e_ccsd = (float(problem.data.ccsd_energy)
+              if problem.data.ccsd_energy is not None else None)
+    e_ref = float(spec.reference_energy)
+    ccsd_gap = _check_energy_ordering(
+        problem.name, e_hf, e_ccsd, e_ref,
+        expect_bad=bool(problem.metadata.get("ccsd_seed_below_fci")))
+
+    num_alpha, num_beta = problem.nelec
+    return {
+        "fci_energy": e_ref,
+        "casci_energy": None,
+        "global_ground_energy": None,
+        "hartree_fock_energy": e_hf,
+        "ccsd_energy": e_ccsd,
+        "ccsd_fci_gap_mha": ccsd_gap,
+        "sector_dimension": problem.sector_dimension,
+        "particle_sector_dimension": comb(2 * problem.norb,
+                                          num_alpha + num_beta),
+        # Set only on this path. Their presence is how a consumer tells a
+        # solved reference from a quoted one.
+        "reference_method": spec.reference_method,
+        "reference_source": spec.reference_source,
+        "reference_is_external": True,
+    }
+
+
 def reference_energies(problem: Problem,
                        global_scan: bool = True) -> dict:
     """Exact references, solved in the determinant basis by PySCF.
@@ -530,6 +605,12 @@ def reference_energies(problem: Problem,
         # The N-electron sector across every Sz, which is the space a solve
         # with particle-number-only postselection would see.
         "particle_sector_dimension": comb(2 * norb, num_alpha + num_beta),
+        # Solved here, so no attribution is needed and none is given. The key
+        # exists on both paths so a consumer can branch on it without having
+        # to test for a missing field.
+        "reference_method": "fci",
+        "reference_source": None,
+        "reference_is_external": False,
     }
 
 
@@ -740,8 +821,15 @@ def write_problem(problem: Problem, circuit: QuantumCircuit, qasm: str, op,
                   spec: Spec, out_dir: Path = OUT_DIR,
                   emit_paulis: bool = True,
                   fidelity: float | None = None) -> dict:
-    """Write ``<name>.qasm``, ``<name>.integrals.npz`` and ``<name>.ham.json``."""
-    if stats["support"] <= 1:
+    """Write ``<name>.qasm``, ``<name>.integrals.npz`` and ``<name>.ham.json``.
+
+    ``energy``, ``vec`` and ``stats`` are None for an instance above
+    ``MAX_SECTOR_DIM``, where no sector-space state vector can be formed. The
+    sidecar then carries nulls in ``reference.ansatz_energy`` and ``state``
+    rather than omitting the keys, so a reader can tell "not measurable at this
+    size" from "not present in this schema version".
+    """
+    if stats is not None and stats["support"] <= 1:
         raise ValueError(
             f"{problem.name}: prepared state has support 1 (collapsed onto a "
             "single configuration); SQD would get a one-state subspace and "
@@ -777,6 +865,9 @@ def write_problem(problem: Problem, circuit: QuantumCircuit, qasm: str, op,
         "qasm_file": qasm_path.name,
         "integrals_file": npz_path.name,
         "reference": {**refs, "ansatz_energy": energy},
+        # Null above MAX_SECTOR_DIM: support and max_amplitude are read off the
+        # prepared state vector, which cannot be formed at that size. Estimate
+        # them by sampling the circuit if they are needed there.
         "state": stats,
         "ansatz": {
             "type": ("lucj_spin_balanced" if problem.metadata["spin"] == 0
@@ -823,6 +914,7 @@ _PROBLEM_KEYS = {
     "name", "note", "atom", "geometry", "sweep", "basis", "active",
     "charge", "spin", "restarts", "maxiter", "extra",
     "n_reps", "interaction_pairs", "polish",
+    "reference_energy", "reference_method", "reference_source",
 }
 _DEFAULT_KEYS = {"basis", "charge", "spin", "restarts", "maxiter",
                  "n_reps", "interaction_pairs", "polish"}
@@ -963,6 +1055,22 @@ def load_catalogue(path: Path = CATALOGUE) -> list[Spec]:
                 raise SystemExit(
                     f"{path}: {name}: 'interaction_pairs' must be one of "
                     f"{sorted(_INTERACTION_PAIRS)}, got {pairs!r}")
+            # A quoted energy without its provenance is not checkable later,
+            # and the two available sources differ in kind - DMRG converged to
+            # sub-mHa versus AFQMC with a stochastic error bar - so the
+            # attribution is required rather than optional.
+            ref_e = resolved.get("reference_energy")
+            if ref_e is not None and not resolved.get("reference_method"):
+                raise SystemExit(
+                    f"{path}: {name}: 'reference_energy' needs a "
+                    "'reference_method' (e.g. \"dmrg\", \"afqmc\", \"shci\") "
+                    "so the sidecar records what the number is.")
+            if ref_e is None and (resolved.get("reference_method")
+                                  or resolved.get("reference_source")):
+                raise SystemExit(
+                    f"{path}: {name}: 'reference_method'/'reference_source' "
+                    "given without a 'reference_energy'.")
+
             try:
                 spec = Spec(
                     name=resolved["name"],
@@ -976,6 +1084,10 @@ def load_catalogue(path: Path = CATALOGUE) -> list[Spec]:
                     polish=pick("polish", False),
                     maxiter=pick("maxiter", DEFAULT_MAXITER),
                     extra=resolved.get("extra", {}),
+                    reference_energy=(float(ref_e) if ref_e is not None
+                                      else None),
+                    reference_method=resolved.get("reference_method"),
+                    reference_source=resolved.get("reference_source"),
                 )
             except ValueError as exc:
                 raise SystemExit(f"{path}: {exc}") from None
@@ -1014,46 +1126,97 @@ def generate(specs: list[Spec], out_dir: Path = OUT_DIR,
     for spec in specs:
         try:
             problem = _build(spec)
-            refs = reference_energies(problem)
-            dim = refs["sector_dimension"]
-            if dim > max_sector_dim:
+            dim = problem.sector_dimension
+
+            # Above the cutoff nothing that needs a sector-space vector can
+            # run: not the FCI reference, not the prepared state, not the
+            # polish, not the QASM verification. The instance is still fully
+            # defined - integrals plus circuit - so it is built on a reduced
+            # path and takes its target energy from the catalogue instead.
+            # Refusing outright would rule out exactly the sizes where SQD's
+            # resource profile becomes interesting; H30 in a minimal basis is
+            # 2.4e16 determinants, against the 4e6 of the largest instance
+            # that can be solved here.
+            external = dim > max_sector_dim
+            if external and spec.reference_energy is None:
                 raise ValueError(
                     f"sector dimension {dim:,} exceeds the --max-sector-dim "
-                    f"limit of {max_sector_dim:,}. The FCI reference and the "
-                    "polish both work in this space. Shrink the active space "
-                    "or raise the limit."
+                    f"limit of {max_sector_dim:,}, so no FCI reference can be "
+                    "computed and the instance would have nothing to be "
+                    "scored against. Either shrink the active space, or give "
+                    "the entry a \"reference_energy\" (with "
+                    "\"reference_method\" and \"reference_source\") from DMRG, "
+                    "AFQMC, SHCI or the literature."
+                )
+            if spec.polish and external:
+                raise ValueError(
+                    f"{spec.name}: 'polish' optimizes against a sector-space "
+                    f"state vector, which is {dim:,} amplitudes here. It is "
+                    "only available below --max-sector-dim."
                 )
 
+            refs = (external_reference_energies(problem, spec) if external
+                    else reference_energies(problem))
+
             op = build_ansatz(problem, spec.n_reps, spec.interaction_pairs)
-            energy, vec = ansatz_energy(problem, op)
-            seeded = energy
-            if spec.polish:
-                op, energy = polish_ansatz(problem, op, spec.n_reps,
-                                           spec.interaction_pairs, spec.maxiter)
+
+            if external:
+                # Every diagnostic below is read off the prepared state vector,
+                # so all of them are unavailable here. `support` and
+                # `max_amplitude` in particular are the concentration measures
+                # the suite uses to predict SQD sampling behaviour - at these
+                # sizes they have to be estimated by sampling the circuit
+                # rather than computed.
+                energy = seeded = vec = stats = fidelity = None
+            else:
                 energy, vec = ansatz_energy(problem, op)
+                seeded = energy
+                if spec.polish:
+                    op, energy = polish_ansatz(problem, op, spec.n_reps,
+                                               spec.interaction_pairs,
+                                               spec.maxiter)
+                    energy, vec = ansatz_energy(problem, op)
 
             circuit = build_circuit(problem, op)
             circuit.name = problem.name
             qasm = qasm2.dumps(circuit)
-            fidelity = (verify_circuit(problem, qasm, vec)
-                        if problem.num_qubits <= verify_below else None)
-            if fidelity is not None and fidelity < 1 - 1e-6:
-                raise ValueError(
-                    f"emitted QASM does not reproduce the ffsim state "
-                    f"(overlap {fidelity:.9f}); the lowering is lossy."
-                )
+            if not external:
+                fidelity = (verify_circuit(problem, qasm, vec)
+                            if problem.num_qubits <= verify_below else None)
+                if fidelity is not None and fidelity < 1 - 1e-6:
+                    raise ValueError(
+                        f"emitted QASM does not reproduce the ffsim state "
+                        f"(overlap {fidelity:.9f}); the lowering is lossy."
+                    )
 
-            stats = state_statistics(problem, vec)
+                stats = state_statistics(problem, vec)
+            # The Pauli list is a convenience for the legacy `solve_qubit`
+            # consumer, and it costs O(norb^4) strings of 2*norb characters -
+            # 234k terms at norb=22, 810k at norb=30, tens of megabytes of
+            # JSON. `solve_qubit` cannot run at those widths anyway (it
+            # projects a dense operator and applies no symmetry
+            # postselection), so above the cutoff it is dead weight and is
+            # skipped. The integrals, which are the canonical form, are always
+            # written.
             entry = write_problem(problem, circuit, qasm, op, energy, vec, refs,
-                                  stats, spec, out_dir, emit_paulis, fidelity)
+                                  stats, spec, out_dir,
+                                  emit_paulis and not external, fidelity)
 
-            err = energy - refs["fci_energy"]
-            print(f"{spec.name:>22}  n={problem.num_qubits:2d}  "
-                  f"FCI={refs['fci_energy']:+.6f}  E={energy:+.6f}  "
-                  f"err={err * 1000:+8.2f} mHa  "
-                  f"(seed {(seeded - refs['fci_energy']) * 1000:+8.2f})  "
-                  f"support={stats['support']:4d}/{stats['sector_dimension']:<5d}  "
-                  f"2q={entry['ansatz']['two_qubit_gates']:4d}", flush=True)
+            if external:
+                print(f"{spec.name:>22}  n={problem.num_qubits:2d}  "
+                      f"ref={refs['fci_energy']:+.6f} "
+                      f"({refs['reference_method']})  "
+                      f"E=n/a  sector={dim:.3e}  "
+                      f"2q={entry['ansatz']['two_qubit_gates']:4d}  "
+                      f"[no state vector at this size]", flush=True)
+            else:
+                err = energy - refs["fci_energy"]
+                print(f"{spec.name:>22}  n={problem.num_qubits:2d}  "
+                      f"FCI={refs['fci_energy']:+.6f}  E={energy:+.6f}  "
+                      f"err={err * 1000:+8.2f} mHa  "
+                      f"(seed {(seeded - refs['fci_energy']) * 1000:+8.2f})  "
+                      f"support={stats['support']:4d}/{stats['sector_dimension']:<5d}  "
+                      f"2q={entry['ansatz']['two_qubit_gates']:4d}", flush=True)
         except Exception as exc:  # noqa: BLE001 - reported and re-raised below
             failures.append((spec.name, exc))
             print(f"{spec.name:>22}  FAILED: {exc}", flush=True)
