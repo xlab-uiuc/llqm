@@ -43,10 +43,12 @@ import time
 from datetime import datetime
 
 import jsonpickle
+import numpy as np
 
 from qem_profiler.backends.ibm import IBMBackendProvider
 from qem_profiler.profiler.profile import ResourceProfiler, load_defaults
 from qem_profiler.techniques.sqd.ibm import SQD_IBM
+from qem_profiler.techniques.sqd.uniform import SQD_Uniform
 from qem_profiler.utils.config import (
     BackendConfig,
     BackendType,
@@ -81,7 +83,19 @@ sqd_problems_dir = "experiments/sqd"
 # Which patches of the device to run each instance on. "default" is the
 # control: no initial_layout, the transpiler's own choice - i.e. exactly what
 # motivational_exp.py does today.
-default_layout_strategies = ["best", "worst", "default"]
+#
+# "uniform" is not a patch at all: it runs no circuit and draws bitstrings from
+# a uniform distribution, then pushes them through the identical postselection
+# and solver. It is the null, run as an arm. Without it a sweep's headline
+# numbers - survival, subspace dimension, energy - have no scale: a 9.4%
+# survival and an exact FCI energy both look like the method working until the
+# same table shows random bitstrings doing as well. See
+# qem_profiler.techniques.sqd.uniform.
+UNIFORM_STRATEGY = "uniform"
+
+all_layout_strategies = ["best", "worst", "default", UNIFORM_STRATEGY]
+
+default_layout_strategies = ["best", "worst", "default", UNIFORM_STRATEGY]
 
 # Weight on the two-qubit (coupling) term when scoring a candidate patch,
 # relative to the per-qubit readout + single-qubit terms. 1.0 counts each
@@ -167,7 +181,9 @@ def parse_args():
     parser.add_argument("--sqd-path", type=str, default=sqd_problems_dir, help="Directory of SQD instances (.ham.json sidecars with their .qasm circuits).")
     parser.add_argument("--sqd-shots", type=int, default=8192, help="Shots per SQD run; this is the sampling budget that determines the subspace size.")
     parser.add_argument("--instances", type=str, nargs="*", default=None, help="Only run instances whose name contains one of these substrings (default: all discovered).")
-    parser.add_argument("--layouts", type=str, nargs="+", default=default_layout_strategies, choices=["best", "worst", "default"], help="Which qubit patches to run each instance on.")
+    parser.add_argument("--layouts", type=str, nargs="+", default=default_layout_strategies, choices=all_layout_strategies, help="Which qubit patches to run each instance on. 'uniform' is not a patch: it is the classical null, drawing bitstrings uniformly and running no circuit, and it costs no QPU time.")
+    parser.add_argument("--uniform-mode", type=str, default="full", choices=["full", "sector"], help="Distribution for the 'uniform' control arm. 'full' draws over all 2^n bitstrings and so reproduces the survival fraction too; 'sector' draws only in-sector strings, isolating subspace growth from leakage.")
+    parser.add_argument("--uniform-seed", type=int, default=0, help="Base RNG seed for the 'uniform' control arm. The repeat index is added to it, so repeats differ and the sweep as a whole reproduces.")
     parser.add_argument("--two-qubit-weight", type=float, default=default_two_qubit_weight, help="Weight of the coupling error term when scoring candidate qubit patches.")
     parser.add_argument("--max-edge-error", type=float, default=None, help="Exclude couplings whose 2q error exceeds this from qubit selection. Devices carry a few effectively dead couplings that otherwise dominate the 'worst' patch; try 0.1 to keep that arm to plausible hardware.")
     parser.add_argument("--optimization-level", type=int, default=0, choices=[0, 1, 2, 3], help="Qiskit transpiler optimization level. The default of 0 matches motivational_exp.py, where the 'default' arm is the trivial layout (physical qubits 0..n-1); levels 2 and 3 bring in Qiskit's own noise-aware layout, which makes the control arm a real competitor rather than a fixed choice.")
@@ -194,6 +210,22 @@ def summary_row(
     metrics = ((data.get("layout") or {}).get("metrics")) or {}
     realized = data.get("realized_patch") or {}
     times = data.get("execution_time_milestones") or {}
+    overlap = data.get("reference_overlap") or {}
+
+    # Survival against the only baseline that makes it readable.
+    #
+    # Postselection keeps the sector's share of *any* distribution, so a raw
+    # survival fraction is a statement about |sector| / 2^n before it is a
+    # statement about the device. On h6 that baseline is 400/4096 = 9.77%,
+    # and a measured 9.449% - which reads like a weak signal - is an
+    # enrichment of 0.97x, i.e. very slightly worse than random. Every
+    # instance has its own baseline, so normalising costs nothing and the
+    # null becomes visible in the column itself.
+    survival = postselection.get("survival_fraction")
+    baseline = postselection.get("random_baseline")
+    enrichment = None
+    if survival is not None and baseline:
+        enrichment = survival / baseline
 
     # How much of the electron-number sector the sampled subspace spans. This
     # is what decides whether the energy can say anything about the layout at
@@ -221,6 +253,21 @@ def summary_row(
         # summary from one batch stays comparable when it is concatenated with
         # summaries taken at other optimization levels.
         "optimization_level": data.get("optimization_level"),
+        # The ansatz depth axis. An n_reps ladder is the lever for getting
+        # circuit ESP off the floor, so the rung has to travel in the row
+        # rather than being recoverable only by parsing the instance name.
+        "n_reps": (data.get("ansatz") or {}).get("n_reps"),
+        "interaction_pairs": (data.get("ansatz") or {}).get("interaction_pairs"),
+        "ansatz_two_qubit_gates": (data.get("ansatz") or {}).get("two_qubit_gates"),
+        # When the run happened. Shot budget was fully confounded with
+        # wall-clock time in the 19 Aug sweep - batches ran in ascending order
+        # over 20 minutes - so any apparent shot effect was equally consistent
+        # with calibration drift. Randomising the batch order breaks the
+        # confound; recording the timestamp is what lets it be *tested*.
+        "started_at": data.get("started_at"),
+        # Null on the hardware arms; set on the classical control.
+        "uniform_mode": (data.get("uniform_control") or {}).get("mode"),
+        "uniform_seed": (data.get("uniform_control") or {}).get("seed"),
         # The patch that was asked for, and how the calibration data scored it.
         "requested_qubits": (
             " ".join(str(q) for q in layout.qubits) if layout else ""
@@ -249,12 +296,43 @@ def summary_row(
         "circuit_weighted_avg_error": metrics.get("circuit_weighted_avg_error"),
         "circuit_depth": (data.get("layout") or {}).get("depth"),
         # What we came for.
-        "survival_fraction": postselection.get("survival_fraction"),
+        "survival_fraction": survival,
+        # |sector| / 2^n: what a uniformly random bitstring achieves, and the
+        # scale `survival_fraction` has to be read on.
+        "random_baseline": baseline,
+        # survival / baseline. 1.0 is "indistinguishable from random"; this is
+        # the number to plot and the number to report.
+        "survival_enrichment": enrichment,
         "kept": postselection.get("kept"),
         "unique_kept": postselection.get("unique_kept"),
         "subspace_dimension": subspace_dimension,
         "sector_dimension": sector_dimension,
+        # Dimensional coverage. Retained for continuity with earlier sweeps,
+        # but it is the *wrong* diagnostic and `captured_weight` below is the
+        # right one: on h6 this called a 361-dimensional subspace "90% covered"
+        # while it was missing 92% of the ground state, because one determinant
+        # carries 90.3% of the wavefunction and 390 of them share 2.5%.
+        # Measured across the 19 Aug sweep it barely correlated with energy
+        # error (Spearman -0.36, p = 0.11) where captured weight correlated at
+        # -0.99 over two decades.
         "subspace_coverage": subspace_coverage,
+        # The share of the exact ground state the sampled subspace spans. None
+        # when the instance ships no reference CI vector.
+        "captured_weight": overlap.get("captured_weight"),
+        "unspanned_weight": overlap.get("unspanned_weight"),
+        # Losing the dominant determinant is the single largest failure mode a
+        # run has - on h6 it is a 0.54 Ha error by itself, and it accounted for
+        # the entire spread of the 19 Aug sweep - so it gets its own column
+        # rather than being left implicit in the weight.
+        "dominant_determinant_captured": overlap.get("dominant_determinant_captured"),
+        "dominant_determinant_weight": overlap.get("dominant_determinant_weight"),
+        # |<FCI|ansatz>|^2: the ceiling `captured_weight` is measured against.
+        # A subspace sampled from the prepared state cannot span more of the
+        # true ground state than the prepared state overlaps with it, so a low
+        # captured weight means nothing until it is compared against this.
+        # Cutting n_reps to raise circuit fidelity lowers this ceiling, which
+        # is precisely why an n_reps ladder needs it recorded per run.
+        "ansatz_fci_overlap": (data.get("state") or {}).get("fci_overlap"),
         # True when the samples spanned the entire sector, i.e. the energy is
         # exact FCI regardless of the layout and carries no signal here.
         "subspace_saturated": (
@@ -294,16 +372,58 @@ def log_comparison(instance_name: str, rows: list[dict]) -> None:
     for row in rows:
         survival = row["survival_fraction"]
         esp = row["circuit_esp"]
-        coverage = row["subspace_coverage"]
+        enrichment = row["survival_enrichment"]
+        captured = row["captured_weight"]
         logger.warning(
-            "  %-8s run %d  survival=%s  kept=%-6s circuit ESP=%-10s coverage=%-8s qubits=%s",
+            "  %-8s run %d  survival=%-9s enrich=%-7s kept=%-6s "
+            "circuit ESP=%-10s captured=%-9s qubits=%s",
             row["strategy"], row["repeat"],
             f"{survival:.4%}" if survival is not None else f"n/a ({row['status']})",
+            # The headline. 1.00x is "no better than random bitstrings", and
+            # seeing it here means the rest of the row cannot be read as a
+            # property of the device.
+            f"{enrichment:.3f}x" if enrichment is not None else "n/a",
             row["kept"] if row["kept"] is not None else "-",
             f"{esp:.4g}" if esp is not None else "n/a",
-            f"{coverage:.3%}" if coverage is not None else "n/a",
-            row["requested_qubits"] or row["final_qubits"] or "(transpiler)",
+            f"{captured:.4%}" if captured is not None else "n/a",
+            row["requested_qubits"] or row["final_qubits"] or "(no circuit)",
         )
+
+    # The comparison the control exists to make, stated rather than left to be
+    # noticed. If the hardware arms are not clear of the null there is nothing
+    # in the rest of the sweep to interpret, and that should be visible while
+    # the sweep is still running.
+    control = [r for r in rows if r["strategy"] == UNIFORM_STRATEGY
+               and r["survival_enrichment"] is not None]
+    hardware = [r for r in rows if r["strategy"] != UNIFORM_STRATEGY
+                and r["survival_enrichment"] is not None]
+
+    if control and hardware:
+        control_mean = sum(r["survival_enrichment"] for r in control) / len(control)
+        hardware_mean = sum(r["survival_enrichment"] for r in hardware) / len(hardware)
+        logger.warning(
+            "  NULL: uniform control enrichment %.3fx vs hardware %.3fx. %s",
+            control_mean, hardware_mean,
+            "Hardware is not distinguishable from random bitstrings at this "
+            "budget; survival, subspace dimension and energy below are "
+            "properties of the sector, not of the device."
+            if abs(hardware_mean - control_mean) < 0.1
+            else "Hardware is clear of the null - the sweep has signal to "
+                 "compare arms with.",
+        )
+
+        # The other half of the null: an energy that matches the control is a
+        # statement about the sector being enumerable, not about the ansatz.
+        control_exact = [r for r in control if r["subspace_saturated"]]
+        if control_exact:
+            logger.warning(
+                "  NULL: the uniform control spanned the full %s-dimensional "
+                "sector in %d/%d draws, so exact energies in *any* arm at this "
+                "budget are a coupon-collection result. Lower --sqd-shots, or "
+                "move to an instance with more alpha strings.",
+                control_exact[0]["sector_dimension"],
+                len(control_exact), len(control),
+            )
 
     # Energy error is only a measurement of the layout while the subspace is
     # still incomplete. Once every arm spans the whole sector they all return
@@ -313,13 +433,30 @@ def log_comparison(instance_name: str, rows: list[dict]) -> None:
     # noticed in the summary.
     saturated = [row for row in rows if row["subspace_saturated"]]
     if saturated and len(saturated) == len([r for r in rows if r["status"] == "ok"]):
+        # What makes a sector hard to exhaust is *not* its dimension. The
+        # subspace is spin-symmetrised: every kept sample donates one alpha and
+        # one beta string to a shared pool, and the dimension is the square of
+        # how many distinct strings have been seen. So the coupon problem runs
+        # over C(norb, n_alpha) strings, not over |sector| determinants, and
+        # the budget that exhausts it grows with the square root of the
+        # dimension. h6 has 400 determinants and 20 strings (~72 draws); h10
+        # has 63,504 determinants and only 252 strings, which uniform sampling
+        # exhausts in ~1,540 draws - about 10k shots at a 6% survival rate.
+        # Picking an instance by sector dimension therefore overestimates its
+        # resistance badly, and h10 is *not* the escape it looks like.
+        num_strings = round((saturated[0]["sector_dimension"] or 0) ** 0.5)
         logger.warning(
             "  NOTE: every run spanned the full %s-dimensional sector, so the "
             "energy is exact FCI in all arms and cannot separate them. The "
-            "layout signal is in survival/kept above. To make the energy "
-            "responsive, use a wider instance (h10/h12/cr2: sectors of 6e4 to "
-            "8e5) or drop --sqd-shots until coverage falls below 1.",
-            saturated[0]["sector_dimension"],
+            "layout signal is in survival/enrichment above. This sector is "
+            "spanned by ~%d alpha strings, so uniform sampling collects it in "
+            "roughly %d kept samples - pick an instance by its *string* count "
+            "C(norb, n_alpha), not by sector dimension, or drop --sqd-shots "
+            "below that threshold.",
+            saturated[0]["sector_dimension"], num_strings,
+            # Coupon collection over m strings takes m*H_m draws, and each kept
+            # sample donates two.
+            round(num_strings * sum(1 / i for i in range(1, num_strings + 1)) / 2),
         )
 
 
@@ -528,19 +665,29 @@ if __name__ == "__main__":
             # The patches are chosen once per instance and reused across
             # repeats, so every run of an instance on a given strategy sits on
             # exactly the same physical qubits.
+            #
+            # The uniform control never touches the device, so it is held out
+            # of qubit selection entirely and re-inserted afterwards - asking
+            # for a patch for it would either fail or, worse, quietly succeed
+            # and record a layout the run did not use.
+            device_strategies = [s for s in args.layouts if s != UNIFORM_STRATEGY]
+
             if device_errors is None:
-                layouts = {strategy: None for strategy in args.layouts}
+                layouts = {strategy: None for strategy in device_strategies}
             else:
                 try:
                     layouts = select_layouts(
                         device_errors,
                         instance_num_qubits,
-                        args.layouts,
+                        device_strategies,
                         two_qubit_weight=args.two_qubit_weight,
-                    )
+                    ) if device_strategies else {}
                 except ValueError as exc:
                     logger.warning(f"Skipping {instance_name}: {exc}")
                     continue
+
+            if UNIFORM_STRATEGY in args.layouts:
+                layouts[UNIFORM_STRATEGY] = None
 
             for strategy, layout in layouts.items():
                 if layout is not None:
@@ -580,9 +727,24 @@ if __name__ == "__main__":
                     if layout is not None:
                         sqd_problem.extra_params["initial_layout"] = layout.qubits
 
+                    is_control = strategy == UNIFORM_STRATEGY
+
+                    if is_control:
+                        # Offset by the repeat so the three repeats of the
+                        # control are three different draws rather than the
+                        # same one three times - which would report a
+                        # standard deviation of zero and look like a
+                        # suspiciously stable arm.
+                        sqd_problem.extra_params["uniform_mode"] = args.uniform_mode
+                        sqd_problem.extra_params["uniform_seed"] = (
+                            args.uniform_seed + repeat)
+
                     logging.warning(
-                        f"Running SQD with IBM on {instance_name} "
-                        f"[{strategy} qubits, repeat {repeat}] "
+                        f"Running SQD with "
+                        f"{'the uniform control' if is_control else 'IBM'} on "
+                        f"{instance_name} "
+                        f"[{strategy}{'' if is_control else ' qubits'}, "
+                        f"repeat {repeat}] "
                         f"({sqd_problem.circuit.num_qubits} qubits, "
                         f"{args.sqd_shots} shots)..."
                     )
@@ -601,12 +763,19 @@ if __name__ == "__main__":
                         start_profile_sqd(strategy, args.sqd_shots)
 
                     baseline_time = time.perf_counter()
+                    started_at = datetime.now().isoformat(timespec="seconds")
 
                     failure = None
                     mitigated_result = None
 
+                    # The control shares the postselection, the solver, the
+                    # spin constraint and every metric with the hardware arm;
+                    # only the source of the bitstrings differs. See
+                    # qem_profiler.techniques.sqd.uniform.
+                    runner = SQD_Uniform if is_control else SQD_IBM
+
                     try:
-                        mitigated_result = SQD_IBM(backend_info, technique_config).run(sqd_problem)
+                        mitigated_result = runner(backend_info, technique_config).run(sqd_problem)
                     except ValueError as e:
                         # Every shot leaking out of the sector is a result, not
                         # an error to be skipped over: on the worst patch it is
@@ -634,10 +803,21 @@ if __name__ == "__main__":
                                 "metrics": None,
                             },
                             "patch": layout.to_dict() if layout else None,
+                            "started_at": started_at,
+                            "ansatz": sqd_problem.extra_params.get("ansatz"),
                             "postselection": {
                                 "shots": args.sqd_shots,
                                 "kept": 0,
                                 "survival_fraction": 0.0,
+                                # Carried even here, so a total wipeout reports
+                                # an enrichment of 0.0 against a real baseline
+                                # rather than a blank cell that reads as
+                                # missing data.
+                                "random_baseline": (
+                                    (sqd_problem.extra_params["reference"]
+                                     .get("sector_dimension") or 0)
+                                    / 2 ** instance_num_qubits
+                                ),
                             },
                             "execution_time_milestones": {
                                 "start": 0, "end": stop_time, "total": stop_time,
@@ -684,6 +864,32 @@ if __name__ == "__main__":
                     if sci_state is not None:
                         sci_state_file = f"{working_dir}/sci_state.npz"
                         sci_state.save(sci_state_file)
+
+                    # Every shot, one bit per qubit, packed.
+                    #
+                    # The 19 Aug sweep retained no per-shot data, so whether
+                    # the samples were uniform could only be argued
+                    # *indirectly* - through kept, unique_kept and the
+                    # determinant labels recovered from the solution vector.
+                    # Those supported the conclusion but could not deliver a
+                    # goodness-of-fit test against the uniform distribution,
+                    # and could not say anything about which bit positions were
+                    # flipping. This costs a few kilobytes per run and settles
+                    # both directly.
+                    raw_samples = result.metadata.pop("raw_samples", None)
+                    raw_samples_file = None
+                    if raw_samples is not None:
+                        raw_samples_file = f"{working_dir}/samples.npz"
+                        np.savez_compressed(
+                            raw_samples_file,
+                            packed_bits=raw_samples,
+                            # np.packbits pads the last byte, so the width is
+                            # needed to unpack: np.unpackbits(packed_bits,
+                            # axis=1, count=num_qubits).astype(bool)
+                            num_qubits=np.array(
+                                result.metadata.pop("raw_samples_num_qubits",
+                                                    instance_num_qubits)),
+                        )
 
                     # Leakage, measured directly rather than inferred from the
                     # energy - and the quantity this whole experiment turns on.
@@ -760,7 +966,11 @@ if __name__ == "__main__":
                         "energy_error": energy_error,
                         "below_reference": below_reference,
                         "postselection": postselection,
+                        "reference_overlap": result.metadata.get("reference_overlap"),
+                        "uniform_control": result.metadata.get("uniform_control"),
+                        "started_at": started_at,
                         "sci_state_file": sci_state_file,
+                        "raw_samples_file": raw_samples_file,
                         "reference": reference,
                         "state": sqd_problem.extra_params.get("state"),
                         "chemistry": sqd_problem.extra_params.get("chemistry"),
