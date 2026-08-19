@@ -12,6 +12,7 @@ import time
 
 from datetime import datetime
 
+import numpy as np
 import qiskit
 
 from qem_profiler.techniques.sqd.ibm import SQD_IBM
@@ -865,6 +866,26 @@ if __name__ == "__main__":
                     sci_state_file = f"{working_dir}/sci_state.npz"
                     sci_state.save(sci_state_file)
 
+                # Every shot, one bit per qubit, packed. Popped for the same
+                # reason as the SCIState: jsonpickle would inline the whole
+                # array as decimal text. Retained rather than dropped because
+                # without per-shot data the sampled distribution can only be
+                # tested for uniformity *indirectly*, through kept/unique_kept
+                # and the recovered determinant labels. Unpack with
+                # np.unpackbits(packed_bits, axis=1, count=num_qubits).
+                raw_samples = result.metadata.pop("raw_samples", None)
+                raw_samples_file = None
+                if raw_samples is not None:
+                    raw_samples_file = f"{working_dir}/samples.npz"
+                    np.savez_compressed(
+                        raw_samples_file,
+                        packed_bits=raw_samples,
+                        num_qubits=np.array(
+                            result.metadata.pop(
+                                "raw_samples_num_qubits",
+                                sqd_problem.circuit.num_qubits)),
+                    )
+
                 # Leakage, measured directly rather than inferred from the energy.
                 # `below_reference` below only fires when the correct sector's
                 # ground state is *not* the global one, which is true for exactly
@@ -911,6 +932,8 @@ if __name__ == "__main__":
                         "below_reference": below_reference,
                         "postselection": postselection,
                         "sci_state_file": sci_state_file,
+                        "raw_samples_file": raw_samples_file,
+                        "reference_overlap": result.metadata.get("reference_overlap"),
                         "reference": reference,
                         "state": sqd_problem.extra_params.get("state"),
                         "chemistry": sqd_problem.extra_params.get("chemistry"),
