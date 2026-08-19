@@ -27,6 +27,7 @@ sidecars carry the integrals and both spin occupations.
 
 from __future__ import annotations
 
+import logging
 import time
 
 from typing import Callable
@@ -41,7 +42,11 @@ from qiskit_addon_sqd.fermion import solve_fermion
 from qem_profiler.backends.base import ExecutionResult
 from qem_profiler.techniques.base import QEMTechniqueBase, MitigatedResult
 from qem_profiler.utils.config import QEMTechnique, QEMProvider, ResultType
+from qem_profiler.utils.helpers import compute_layout_error_metrics
 from qem_profiler.workloads.base import GeneratedProblem
+
+
+logger = logging.getLogger(__name__)
 
 
 # How many determinants to record inline. The solution vector is indexed by
@@ -162,9 +167,26 @@ class SQD_IBM(QEMTechniqueBase):
                 "scripts/gen_sqd_programs.py."
             ) from None
 
+        # An explicit choice of physical qubits, when the caller wants the
+        # circuit pinned rather than laid out by the transpiler's own heuristic
+        # (see qem_profiler.utils.qubit_selection). Index i is the physical
+        # qubit logical qubit i is mapped to; None keeps the default behaviour.
+        initial_layout = params.get("initial_layout")
+
+        # A layout only means something against a device with a coupling map.
+        # An AerSimulator built from a noise model has none - but the noise
+        # model it carries is indexed by the *source* device's physical qubits,
+        # so transpiling against that device and executing the physically
+        # mapped circuit on Aer applies exactly the chosen qubits' noise. Aer
+        # truncates the untouched qubits, so the wide circuit costs nothing.
+        transpile_backend = self.backend_info.backend
+        if initial_layout is not None and self.backend_info.source_backend is not None:
+            transpile_backend = self.backend_info.source_backend
+
         pm = generate_preset_pass_manager(
-            backend=self.backend_info.backend,
+            backend=transpile_backend,
             optimization_level=self.backend_info.config.optimization_level,
+            initial_layout=initial_layout,
         )
         isa_circuit = pm.run(problem.circuit.copy())
 
@@ -176,6 +198,20 @@ class SQD_IBM(QEMTechniqueBase):
             final_layout = isa_circuit.layout.final_index_layout()
         else:
             final_layout = list(range(num_qubits))
+
+        # Score the layout that was actually used, against the calibration data
+        # of the device whose noise the run is subject to. `final_layout` says
+        # *where* the circuit ended up; this says how good that place is, swaps
+        # the router inserted included.
+        calibration_backend = (
+            self.backend_info.source_backend or self.backend_info.backend
+        )
+        try:
+            layout_metrics = compute_layout_error_metrics(
+                calibration_backend, isa_circuit)
+        except Exception as exc:    # no calibration data on this backend
+            logger.debug("Could not score the layout: %s", exc)
+            layout_metrics = None
 
         creg = ClassicalRegister(num_qubits, "meas")
         isa_circuit.add_register(creg)
@@ -315,6 +351,25 @@ class SQD_IBM(QEMTechniqueBase):
                     "unique_kept": int(
                         np.unique(bitstring_matrix[in_sector], axis=0).shape[0]
                     ),
+                },
+                # Which physical qubits the run actually used, and how noisy
+                # they are. `requested` is what the caller pinned (None when
+                # the transpiler chose); `final` is where the circuit ended up
+                # after routing, which can differ when SWAPs move state onto
+                # qubits outside the requested patch.
+                "layout": {
+                    "requested": (
+                        [int(q) for q in initial_layout]
+                        if initial_layout is not None else None
+                    ),
+                    "final": [int(q) for q in final_layout],
+                    "transpiled_against": getattr(transpile_backend, "name", None),
+                    "scored_against": getattr(calibration_backend, "name", None),
+                    "metrics": layout_metrics.to_dict() if layout_metrics else None,
+                    "operation_counts": {
+                        str(k): int(v) for k, v in isa_circuit.count_ops().items()
+                    },
+                    "depth": int(isa_circuit.depth()),
                 },
                 "subspace_dimension": int(sci_state.amplitudes.size),
                 "spin_squared": float(spin_sq),
