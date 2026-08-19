@@ -30,6 +30,7 @@ from __future__ import annotations
 import logging
 import time
 
+from math import comb
 from typing import Callable
 
 import numpy as np
@@ -122,6 +123,198 @@ def _complex_array_to_dict(arr: np.ndarray) -> dict:
     return {"real": arr.real.tolist(), "imag": arr.imag.tolist()}
 
 
+def reference_overlap(sci_state, reference_ci: dict | None) -> dict | None:
+    """How much of the *exact* ground state the sampled subspace spans.
+
+    The natural-looking measure of a subspace - its dimension over the
+    sector's - is close to useless here, because the ground state is not spread
+    evenly across the sector. On h6 a single determinant carries 90.3% of it
+    and the remaining 399 split the last 9.7%, so a 361-dimensional subspace is
+    "90% covered" while missing 92% of the wavefunction, and a run that drops
+    the dominant determinant lands 0.54 Ha out while still scoring 90%.
+
+    ``captured_weight`` is the quantity that behaves: the sum of |c|^2 over the
+    determinant pairs the subspace actually contains. It bounds the achievable
+    energy from above and, measured across a sweep, tracks the error over two
+    decades where dimensional coverage does not correlate at all.
+
+    Returns None when the instance ships no reference vector (too large, or an
+    externally quoted reference energy), which is a normal state of affairs and
+    not an error - it simply means this run cannot be scored this way.
+    """
+    if reference_ci is None:
+        return None
+
+    amps = np.asarray(reference_ci["ci_vector"])
+    ref_a = np.asarray(reference_ci["ci_strs_a"])
+    ref_b = np.asarray(reference_ci["ci_strs_b"])
+
+    # Determinants are matched by *value*, not by position: the run reports
+    # occupation bitmasks in whatever order sampling produced, and the
+    # reference is in PySCF address order. Anything positional here would be a
+    # silent mislabelling rather than a crash.
+    rows = np.flatnonzero(np.isin(ref_a, np.asarray(sci_state.ci_strs_a)))
+    cols = np.flatnonzero(np.isin(ref_b, np.asarray(sci_state.ci_strs_b)))
+
+    probs = np.abs(amps) ** 2
+    captured = float(probs[np.ix_(rows, cols)].sum())
+    total = float(probs.sum())
+
+    # The dominant determinant is singled out because losing it is the single
+    # largest failure mode a run has: on h6 it is a 0.54 Ha error on its own.
+    top = np.unravel_index(int(probs.argmax()), probs.shape)
+    has_dominant = bool(top[0] in set(rows.tolist())
+                        and top[1] in set(cols.tolist()))
+
+    return {
+        # Normalised, so a reference vector that is not exactly unit-norm
+        # cannot make this exceed 1.
+        "captured_weight": captured / total if total else None,
+        "unspanned_weight": 1.0 - captured / total if total else None,
+        "reference_alpha_strings_spanned": int(rows.size),
+        "reference_beta_strings_spanned": int(cols.size),
+        "dominant_determinant_captured": has_dominant,
+        "dominant_determinant_weight": float(probs[top] / total) if total else None,
+    }
+
+
+def postselect_and_solve(bitstring_matrix: np.ndarray, params: dict) -> dict:
+    """Postselect a batch of sampled bitstrings and diagonalize what survives.
+
+    Everything from raw shots to an energy, with no reference to *where* the
+    shots came from. That separation is deliberate: the classical control arm
+    (`qem_profiler.techniques.sqd.uniform`) draws bitstrings from a uniform
+    distribution instead of a device, and a null result is only worth anything
+    if the control went through byte-for-byte the same postselection, solver,
+    spin constraint and metric code as the hardware arms. Anything reimplemented
+    on the control path would be a difference between the arms that is not the
+    device.
+
+    ``bitstring_matrix`` is MSB-first, one row per shot, as
+    ``BitArray.to_bool_array()`` produces.
+    """
+    hcore = params["hcore"]
+    eri = params["eri"]
+    core_energy = float(params["core_energy"])
+    num_alpha = int(params["num_alpha"])
+    num_beta = int(params["num_beta"])
+    spin_sq_target = params["spin_squared_target"]
+    num_qubits = bitstring_matrix.shape[1]
+
+    # Postselect on BOTH spin-orbital occupations before diagonalizing.
+    #
+    # This is the step the old solve_qubit path had no way to perform. The
+    # prepared state is exactly sector-pure, but hardware bit flips move
+    # samples into other electron-number sectors, and a subspace containing
+    # them has eigenvectors there too. The solve is variational over the
+    # whole projected operator, so it happily returns one: for a cation
+    # like h3plus that lands 33 mHa *below* the reference, and for a
+    # neutral molecule at equilibrium it lands somewhere above it and looks
+    # like ordinary noise. Only the first case is visible in the energy,
+    # which is why leakage has to be measured here rather than inferred.
+    #
+    # Layout: `to_bool_array()` is MSB-first, and the generator's
+    # Jordan-Wigner ordering puts alpha on qubits [0, norb) and beta on
+    # [norb, 2*norb). Reversing the bit order therefore puts alpha in the
+    # right-hand columns and beta in the left-hand ones, which is also the
+    # |beta>|alpha> convention solve_fermion expects.
+    alpha_bits = bitstring_matrix[:, num_qubits // 2:]
+    beta_bits = bitstring_matrix[:, :num_qubits // 2]
+    in_sector = (
+        (alpha_bits.sum(axis=1) == num_alpha)
+        & (beta_bits.sum(axis=1) == num_beta)
+    )
+    num_kept = int(in_sector.sum())
+    survival = num_kept / len(bitstring_matrix) if len(bitstring_matrix) else 0.0
+
+    if num_kept == 0:
+        raise ValueError(
+            f"no sampled bitstring has (n_alpha, n_beta) = "
+            f"({num_alpha}, {num_beta}); every one of "
+            f"{len(bitstring_matrix)} shots leaked out of the sector. "
+            "Nothing can be diagonalized. Consider configuration recovery "
+            "(qiskit_addon_sqd.configuration_recovery)."
+        )
+
+    # solve_fermion works in the determinant basis, so it needs no 2^n
+    # object and no `which=` guard: the returned energy is the ground state
+    # of the projected Hamiltonian by construction, not whichever
+    # eigenvalue an iterative solver happened to converge on first.
+    #
+    # `open_shell=False` lets it exploit alpha/beta symmetry, which only
+    # holds when the two occupations match.
+    #
+    # `spin_sq` pins the multiplicity. Occupation postselection fixes Sz,
+    # but the Sz sector contains every multiplicity compatible with it, and
+    # the iterative solver returns whichever root it converges to. On
+    # h4_square - degenerate frontier orbitals, which is why it is in the
+    # catalogue - that was a triplet 14.33 mHa above the singlet ground
+    # state, even with the full sector spanned. Constraining it recovers
+    # the exact reference.
+    energy, sci_state, _, spin_sq = solve_fermion(
+        bitstring_matrix[in_sector],
+        hcore,
+        eri,
+        open_shell=(num_alpha != num_beta),
+        spin_sq=spin_sq_target,
+    )
+
+    # solve_fermion returns the active-space energy; the core energy (the
+    # nuclear repulsion plus any frozen-core contribution) has to be added
+    # back for a total comparable to the FCI reference.
+    total_energy = float(energy) + core_energy
+
+    return {
+        "total_energy": total_energy,
+        "active_space_energy": float(energy),
+        "core_energy": core_energy,
+        "sci_state": sci_state,
+        "sci_state_summary": _sci_state_summary(
+            sci_state, int(params["num_spatial_orbitals"])),
+        "spin_squared": float(spin_sq),
+        "spin_squared_target": spin_sq_target,
+        "subspace_dimension": int(sci_state.amplitudes.size),
+        # Leakage, measured rather than inferred from the energy. This is
+        # meaningful on every instance, including the ones where a leaked solve
+        # cannot dip below the reference and so leaves no trace in the energy.
+        "postselection": {
+            "num_alpha": num_alpha,
+            "num_beta": num_beta,
+            "shots": len(bitstring_matrix),
+            "kept": num_kept,
+            "survival_fraction": survival,
+            "unique_kept": int(
+                np.unique(bitstring_matrix[in_sector], axis=0).shape[0]
+            ),
+            # What a uniformly random n-bit string would achieve, and the
+            # number a raw survival fraction has to be read against. The
+            # sector occupies |sector| of 2^n basis states, so postselection
+            # keeps that fraction of *any* distribution, signal or not; on h6
+            # it is 400/4096 = 9.77%, which a 9.4% measured survival looks
+            # respectable against only until the baseline is written down.
+            "random_baseline": _random_baseline(
+                num_qubits, int(params["num_spatial_orbitals"]),
+                num_alpha, num_beta),
+        },
+        # None unless the instance ships a reference CI vector.
+        "reference_overlap": reference_overlap(
+            sci_state, params.get("reference_ci")),
+        # Every shot, packed one bit per qubit. Kept because uniformity could
+        # previously only be tested *indirectly*, through `kept`, `unique_kept`
+        # and the recovered determinant labels - never as a goodness-of-fit
+        # against the uniform distribution over the sector. At one bit per
+        # qubit per shot this is a few kilobytes a run.
+        "raw_samples": np.packbits(bitstring_matrix, axis=1),
+        "raw_samples_num_qubits": num_qubits,
+    }
+
+
+def _random_baseline(num_qubits: int, norb: int,
+                     num_alpha: int, num_beta: int) -> float:
+    """P(a uniformly random n-bit string lands in the sector) = |sector|/2^n."""
+    return float(comb(norb, num_alpha) * comb(norb, num_beta)) / float(2 ** num_qubits)
+
+
 class SQD_IBM(QEMTechniqueBase):
     """SQD via IBM Runtime Estimator.
     """
@@ -152,20 +345,21 @@ class SQD_IBM(QEMTechniqueBase):
         # The Hamiltonian comes from the instance's integrals, not from
         # problem.observable: solve_fermion works in the determinant basis, and
         # only that form supports postselecting on (n_alpha, n_beta).
+        #
+        # `postselect_and_solve` reads these; they are checked here so an
+        # instance from the old Pauli-only generator fails before the circuit
+        # is transpiled and queued, rather than after the shots are spent.
         params = problem.extra_params
-        try:
-            hcore = params["hcore"]
-            eri = params["eri"]
-            core_energy = float(params["core_energy"])
-            num_alpha = int(params["num_alpha"])
-            num_beta = int(params["num_beta"])
-            spin_sq_target = params["spin_squared_target"]
-        except KeyError as exc:
+        missing = [key for key in ("hcore", "eri", "core_energy", "num_alpha",
+                                   "num_beta", "spin_squared_target",
+                                   "num_spatial_orbitals")
+                   if key not in params]
+        if missing:
             raise ValueError(
-                f"SQD problem is missing {exc} - it was loaded from a sidecar "
-                "written by the old Pauli-only generator. Regenerate with "
-                "scripts/gen_sqd_programs.py."
-            ) from None
+                f"SQD problem is missing {missing} - it was loaded from a "
+                "sidecar written by the old Pauli-only generator. Regenerate "
+                "with scripts/gen_sqd_programs.py."
+            )
 
         # An explicit choice of physical qubits, when the caller wants the
         # circuit pinned rather than laid out by the transpiler's own heuristic
@@ -238,71 +432,14 @@ class SQD_IBM(QEMTechniqueBase):
 
         time_milestones.append(time.perf_counter())
 
-        # Postselect on BOTH spin-orbital occupations before diagonalizing.
-        #
-        # This is the step the old solve_qubit path had no way to perform. The
-        # prepared state is exactly sector-pure, but hardware bit flips move
-        # samples into other electron-number sectors, and a subspace containing
-        # them has eigenvectors there too. The solve is variational over the
-        # whole projected operator, so it happily returns one: for a cation
-        # like h3plus that lands 33 mHa *below* the reference, and for a
-        # neutral molecule at equilibrium it lands somewhere above it and looks
-        # like ordinary noise. Only the first case is visible in the energy,
-        # which is why leakage has to be measured here rather than inferred.
-        #
-        # Layout: `to_bool_array()` is MSB-first, and the generator's
-        # Jordan-Wigner ordering puts alpha on qubits [0, norb) and beta on
-        # [norb, 2*norb). Reversing the bit order therefore puts alpha in the
-        # right-hand columns and beta in the left-hand ones, which is also the
-        # |beta>|alpha> convention solve_fermion expects.
-        alpha_bits = bitstring_matrix[:, num_qubits // 2:]
-        beta_bits = bitstring_matrix[:, :num_qubits // 2]
-        in_sector = (
-            (alpha_bits.sum(axis=1) == num_alpha)
-            & (beta_bits.sum(axis=1) == num_beta)
-        )
-        num_kept = int(in_sector.sum())
-        survival = num_kept / len(bitstring_matrix) if len(bitstring_matrix) else 0.0
+        # Postselection, the solve, and every metric derived from them. Shared
+        # verbatim with the classical control arm so the two are comparable by
+        # construction rather than by inspection.
+        solved = postselect_and_solve(bitstring_matrix, params)
 
-        if num_kept == 0:
-            raise ValueError(
-                f"no sampled bitstring has (n_alpha, n_beta) = "
-                f"({num_alpha}, {num_beta}); every one of "
-                f"{len(bitstring_matrix)} shots leaked out of the sector. "
-                "Nothing can be diagonalized. Consider configuration recovery "
-                "(qiskit_addon_sqd.configuration_recovery)."
-            )
-
-        # solve_fermion works in the determinant basis, so it needs no 2^n
-        # object and no `which=` guard: the returned energy is the ground state
-        # of the projected Hamiltonian by construction, not whichever
-        # eigenvalue an iterative solver happened to converge on first.
-        #
-        # `open_shell=False` lets it exploit alpha/beta symmetry, which only
-        # holds when the two occupations match.
-        #
-        # `spin_sq` pins the multiplicity. Occupation postselection fixes Sz,
-        # but the Sz sector contains every multiplicity compatible with it, and
-        # the iterative solver returns whichever root it converges to. On
-        # h4_square - degenerate frontier orbitals, which is why it is in the
-        # catalogue - that was a triplet 14.33 mHa above the singlet ground
-        # state, even with the full sector spanned. Constraining it recovers
-        # the exact reference.
-        energy, sci_state, _, spin_sq = solve_fermion(
-            bitstring_matrix[in_sector],
-            hcore,
-            eri,
-            open_shell=(num_alpha != num_beta),
-            spin_sq=spin_sq_target,
-        )
-
-        # solve_fermion returns the active-space energy; the core energy (the
-        # nuclear repulsion plus any frozen-core contribution) has to be added
-        # back for a total comparable to the FCI reference.
-        total_energy = float(energy) + core_energy
-
-        sci_state_summary = _sci_state_summary(
-            sci_state, int(params["num_spatial_orbitals"]))
+        total_energy = solved["total_energy"]
+        sci_state = solved["sci_state"]
+        sci_state_summary = solved["sci_state_summary"]
 
         time_milestones.append(time.perf_counter())
 
@@ -331,27 +468,12 @@ class SQD_IBM(QEMTechniqueBase):
                                   "sci_state_summary.dominant_configurations, "
                                   "or the saved .npz for the full vector."}
                 ),
-                "sci_state_summary": sci_state_summary,
-                # The live SCIState. Not JSON-serializable: callers that write
-                # metadata to disk must pop it first, saving it with
-                # `.save(path)` if the full vector is wanted.
-                "sci_state": sci_state,
-                "active_space_energy": float(energy),
-                "core_energy": core_energy,
-                # Leakage, measured rather than inferred from the energy. This
-                # is meaningful on every instance, including the ones where a
-                # leaked solve cannot dip below the reference and so leaves no
-                # trace in the energy at all.
-                "postselection": {
-                    "num_alpha": num_alpha,
-                    "num_beta": num_beta,
-                    "shots": len(bitstring_matrix),
-                    "kept": num_kept,
-                    "survival_fraction": survival,
-                    "unique_kept": int(
-                        np.unique(bitstring_matrix[in_sector], axis=0).shape[0]
-                    ),
-                },
+                # Everything the shared solver produced: the SCIState summary,
+                # postselection counts with their random baseline, the spanned
+                # reference weight, the spin diagnostics and the packed raw
+                # samples. Spread in rather than restated so this path and the
+                # control arm cannot drift apart.
+                **solved,
                 # Which physical qubits the run actually used, and how noisy
                 # they are. `requested` is what the caller pinned (None when
                 # the transpiler chose); `final` is where the circuit ended up
@@ -371,9 +493,6 @@ class SQD_IBM(QEMTechniqueBase):
                     },
                     "depth": int(isa_circuit.depth()),
                 },
-                "subspace_dimension": int(sci_state.amplitudes.size),
-                "spin_squared": float(spin_sq),
-                "spin_squared_target": spin_sq_target,
             },
         )
 
