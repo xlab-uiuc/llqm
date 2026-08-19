@@ -52,15 +52,21 @@ from plot_sqd_layout import (   # noqa: E402
     _series_style, find_results, load_results,
 )
 
+# The runs record their layout arms as "worst" and "best"; the figures call
+# them "bad" and "good". Renamed once, on the strategy categorical itself, so
+# the legend, the per-budget x ticks and the stats table all agree.
+
+STRATEGY_LABELS = {"worst": "bad", "best": "good"}
+
 # Fixed colours for the three arms, so a strategy is the same colour in every
 # figure of every sweep. Slots are the validated categorical palette; the
-# assignment is semantic (the arm we expect to be worst wears the warm hue) and
+# assignment is semantic (the arm we expect to be bad wears the warm hue) and
 # marker shape carries the same identity for anyone who cannot use the hue.
 
 STRATEGY_STYLE = {
     "default": (SERIES[0], MARKERS[0]),
-    "worst": (SERIES[1], MARKERS[1]),
-    "best": (SERIES[2], MARKERS[2]),
+    "bad": (SERIES[1], MARKERS[1]),
+    "good": (SERIES[2], MARKERS[2]),
 }
 
 # The three quantities the sweep is about, in the order they explain each
@@ -75,6 +81,23 @@ SWEEP_METRICS = [
     ("plot_error", "|energy error|  (Ha)",
      "Energy error", "log"),
 ]
+
+
+def relabel_strategies(df: pd.DataFrame) -> pd.DataFrame:
+    """Rename the layout arms to their figure labels, keeping the ordering.
+
+    ``rename_categories`` rather than a plain replace: the column is an ordered
+    categorical (worst -> default -> best), and renaming in place keeps that
+    order, so the axes still read bad -> default -> good.
+    """
+
+    present = {k: v for k, v in STRATEGY_LABELS.items()
+               if k in df["strategy"].cat.categories}
+
+    if present:
+        df = df.assign(strategy=df["strategy"].cat.rename_categories(present))
+
+    return df
 
 
 def strategy_style(strategies: list[str]) -> dict[str, tuple[str, str]]:
@@ -456,6 +479,7 @@ def main():
         df = df[df["status"] == "ok"]
 
     df = df[df["shots"].notna()]
+    df = relabel_strategies(df)
 
     if df.empty:
         print("Error: every run was filtered out", file=sys.stderr)
