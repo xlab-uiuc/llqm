@@ -181,7 +181,7 @@ class PerfStatCollector(BaseProfiler):
         else:
             scope_args = ["-a"]
         cmd = [
-            "/usr/lib/linux-tools/6.8.0-124-generic/perf", "stat",
+            "perf", "stat",
             "-I", str(self._interval_ms),
             *scope_args,
             "-e", ",".join(self.EVENTS),
