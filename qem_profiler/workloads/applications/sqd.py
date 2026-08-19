@@ -116,6 +116,38 @@ class SQDGenerator(ProblemGenerator):
             # the FCI reference.
             core_energy = float(data["constant"])
 
+        # The exact ground state of the sector, when the instance ships one.
+        # Its consumer is `captured_weight`: the share of the true ground state
+        # a run's sampled subspace spans. That is the measure that predicts
+        # energy error, where the dimensional `subspace_coverage` does not -
+        # the ground state is concentrated, so a subspace can hold 90% of the
+        # determinants and 8% of the wavefunction.
+        #
+        # Absent on instances generated before v3, and null on ones whose
+        # sector is too large to ship a vector for. Both are ordinary: the run
+        # proceeds and only weight-based scoring is unavailable.
+        reference_ci = None
+        ci_file = spec.get("reference_ci_file")
+        if ci_file:
+            ci_path = self.sidecar_path.parent / ci_file
+            if ci_path.exists():
+                with np.load(ci_path) as data:
+                    reference_ci = {
+                        "ci_vector": data["ci_vector"],
+                        # Occupation bitmasks, so a run's sampled determinants
+                        # are matched to the reference by value rather than by
+                        # trusting two libraries to order determinants alike.
+                        "ci_strs_a": data["ci_strs_a"],
+                        "ci_strs_b": data["ci_strs_b"],
+                    }
+            else:
+                raise FileNotFoundError(
+                    f"{spec['name']}: sidecar names reference_ci_file "
+                    f"{ci_file!r} but {ci_path} is missing. Regenerate the "
+                    "instance with scripts/gen_sqd_programs.py, or clear the "
+                    "field to run without captured-weight scoring."
+                )
+
         # Legacy Pauli list, kept only so tools expecting an observable still
         # work. Absent when the instance was generated with --no-paulis.
         observable = None
@@ -164,6 +196,9 @@ class SQDGenerator(ProblemGenerator):
                                        * (spec["metadata"]["spin"] / 2 + 1),
                 "occupied_qubits": spec["occupied_qubits"],
                 "reference": reference,
+                # The exact ground-state amplitudes, for captured-weight
+                # scoring. None when the instance ships no vector.
+                "reference_ci": reference_ci,
                 # How spread the prepared state is (support, max_amplitude).
                 # max_amplitude near 1 means SQD keeps re-sampling the same
                 # configuration and the subspace barely grows with shots.
