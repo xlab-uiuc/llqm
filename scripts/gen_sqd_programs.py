@@ -117,7 +117,7 @@ OUT_DIR = Path(__file__).resolve().parents[1] / "experiments" / "sqd"
 # sidecar: the previous generator stamped nothing, so instances on disk could
 # not be told apart from ones the current code would produce, and stale files
 # silently entered the manifest.
-GENERATOR_VERSION = 2
+GENERATOR_VERSION = 3
 
 # LUCJ repetitions. The ansatz interpolates towards exactness with n_reps, and
 # measured on this suite the knee is at 4: n_reps 1-2 sit near 50 mHa, 4 drops
@@ -139,6 +139,20 @@ MAX_SECTOR_DIM = 5_000_000
 # norb<=6 and minutes by norb=10, so it is skipped above this and the sidecar
 # records null rather than silently reporting a different quantity.
 MAX_NORB_FOR_GLOBAL_SCAN = 8
+
+# The FCI ground-state *vector*, written to `<name>.fciref.npz`, is what lets a
+# consumer score a sampled subspace by the ground-state weight it spans rather
+# than by its dimension. That distinction is the whole point of the file: on
+# h6 a 361-determinant subspace out of 400 is "90% covered" dimensionally while
+# missing 92% of the wavefunction, because one determinant carries 90.3% of it.
+#
+# It costs 8 bytes per determinant - 500 KB at h10's 63,504, 6.8 MB at the
+# 853,776 of h12/cr2 - so it is written below this bound and skipped above,
+# where the sidecar records a null `reference_ci_file` and captured weight is
+# simply unavailable. This is deliberately well below MAX_SECTOR_DIM: an FCI
+# *energy* is affordable at sizes where shipping the vector beside every
+# instance is not.
+MAX_REF_VECTOR_DIM = 2_000_000
 
 # Slack for the hf >= ccsd >= fci ordering check. CCSD lands a hair below FCI
 # from numerical noise in a small active space - oh_doublet agrees to 1e-14 -
@@ -436,15 +450,25 @@ def _active_to_json(active) -> list | None:
 
 # -- Reference energies --
 
-def _fci_in_sector(problem: Problem, num_alpha: int, num_beta: int) -> float:
-    """Lowest total energy with exactly ``(num_alpha, num_beta)`` electrons."""
+def _fci_in_sector(problem: Problem, num_alpha: int, num_beta: int
+                   ) -> tuple[float, np.ndarray | None]:
+    """Lowest total energy with exactly ``(num_alpha, num_beta)`` electrons.
+
+    Returns the energy and the CI vector that achieves it, shaped
+    ``(C(norb, num_alpha), C(norb, num_beta))``. The vector is what
+    ``captured_weight`` is measured against downstream, and PySCF has already
+    computed it by the time the energy is available - discarding it here and
+    re-solving later would be the same work twice.
+
+    The vector is None only for the empty sector, which has no determinants.
+    """
     ham = problem.data.hamiltonian
     if num_alpha + num_beta == 0:
-        return float(ham.constant)
-    energy, _ = fci.direct_spin1.kernel(
+        return float(ham.constant), None
+    energy, civec = fci.direct_spin1.kernel(
         ham.one_body_tensor, ham.two_body_tensor, problem.norb,
         (num_alpha, num_beta))
-    return float(energy) + float(ham.constant)
+    return float(energy) + float(ham.constant), np.asarray(civec)
 
 
 def _check_energy_ordering(name: str, hf: float, ccsd: float | None,
@@ -500,8 +524,13 @@ def _check_energy_ordering(name: str, hf: float, ccsd: float | None,
     return gap
 
 
-def external_reference_energies(problem: Problem, spec: Spec) -> dict:
+def external_reference_energies(problem: Problem,
+                                spec: Spec) -> tuple[dict, None]:
     """References for an instance whose sector is too large to diagonalize.
+
+    Returns the same ``(references, ci_vector)`` pair as `reference_energies`,
+    with the vector always None: nothing was diagonalized here, so there is no
+    eigenvector to hand back and `captured_weight` is unavailable downstream.
 
     Same keys as `reference_energies`, so every consumer keeps working, but
     ``fci_energy`` is the value the catalogue supplied rather than one solved
@@ -527,6 +556,7 @@ def external_reference_energies(problem: Problem, spec: Spec) -> dict:
     return {
         "fci_energy": e_ref,
         "casci_energy": None,
+        # -- keep in step with `reference_energies` --
         "global_ground_energy": None,
         "hartree_fock_energy": e_hf,
         "ccsd_energy": e_ccsd,
@@ -539,12 +569,17 @@ def external_reference_energies(problem: Problem, spec: Spec) -> dict:
         "reference_method": spec.reference_method,
         "reference_source": spec.reference_source,
         "reference_is_external": True,
-    }
+    }, None
 
 
 def reference_energies(problem: Problem,
-                       global_scan: bool = True) -> dict:
+                       global_scan: bool = True) -> tuple[dict, np.ndarray]:
     """Exact references, solved in the determinant basis by PySCF.
+
+    Returns ``(references, ci_vector)``. The vector is the ground state of the
+    ``(n_alpha, n_beta)`` sector, shaped ``(n_alpha_strings, n_beta_strings)``;
+    `write_problem` ships it beside the instance so a sampled subspace can be
+    scored by the ground-state weight it spans.
 
     ``fci_energy`` is the ground state of the ``(n_alpha, n_beta)`` sector -
     the textbook CASCI number, and the value fidelity is measured against.
@@ -568,11 +603,11 @@ def reference_energies(problem: Problem,
     """
     norb = problem.norb
     num_alpha, num_beta = problem.nelec
-    e_sector = _fci_in_sector(problem, num_alpha, num_beta)
+    e_sector, civec = _fci_in_sector(problem, num_alpha, num_beta)
 
     e_global = None
     if global_scan and norb <= MAX_NORB_FOR_GLOBAL_SCAN:
-        e_global = min(_fci_in_sector(problem, a, b)
+        e_global = min(_fci_in_sector(problem, a, b)[0]
                        for a in range(norb + 1) for b in range(norb + 1))
 
     e_hf = float(problem.data.hf_energy)
@@ -611,7 +646,7 @@ def reference_energies(problem: Problem,
         "reference_method": "fci",
         "reference_source": None,
         "reference_is_external": False,
-    }
+    }, civec
 
 
 # -- Ansatz --
@@ -746,18 +781,41 @@ def build_circuit(problem: Problem, op) -> QuantumCircuit:
 
 # -- State statistics --
 
-def state_statistics(problem: Problem, vec: np.ndarray) -> dict:
+def state_statistics(problem: Problem, vec: np.ndarray,
+                     civec: np.ndarray | None = None) -> dict:
     """How spread the prepared state is, computed in the sector.
 
     The old generator formed a 2^n statevector to get these. The LUCJ state
     already lives in the sector, so ``support`` and ``max_amplitude`` are read
     straight off it - which is why nothing here scales as 2^n.
+
+    ``civec`` is the exact ground state of the same sector, when one was
+    solved. It buys ``fci_overlap``, which is the ceiling on any weight-based
+    score of a run: a subspace sampled from this state cannot span more of the
+    true ground state than the state itself overlaps with it. Without that
+    number, a low ``captured_weight`` on hardware cannot be told apart from an
+    ansatz that never carried the weight to begin with - and cutting ``n_reps``
+    to raise circuit fidelity lowers exactly this ceiling, so on an n_reps
+    ladder the two effects move together and have to be separated.
     """
     probs = np.abs(vec.reshape(-1)) ** 2
     support = int((probs > 1e-6).sum())
+
+    fci_overlap = None
+    if civec is not None:
+        # Both vectors are indexed by PySCF's determinant addressing - ffsim
+        # builds on `pyscf.fci.cistring`, so the two orderings agree exactly
+        # and the inner product needs no relabelling.
+        fci_overlap = float(
+            abs(np.vdot(np.asarray(civec).reshape(-1), vec.reshape(-1))) ** 2
+        )
+
     return {
         "support": support,
         "max_amplitude": float(probs.max()),
+        # |<FCI | ansatz>|^2 in the sector. None above MAX_REF_VECTOR_DIM or on
+        # an externally referenced instance, where no exact vector exists here.
+        "fci_overlap": fci_overlap,
         # Characterizes how multi-reference the state is: max_amplitude near 1
         # is the concentrated-distribution regime of arXiv:2501.07231, where
         # extra shots keep re-finding configurations already in the subspace.
@@ -816,12 +874,48 @@ def _qubit_hamiltonian(problem: Problem) -> dict:
     }
 
 
+def _write_reference_vector(problem: Problem, civec: np.ndarray,
+                            out_dir: Path) -> Path:
+    """Write ``<name>.fciref.npz``: the exact ground state, with its labels.
+
+    The amplitudes alone are not usable by a consumer. A run reports which
+    determinants it sampled as *occupation bitmasks* (``SCIState.ci_strs_a``),
+    while ``civec`` is indexed by PySCF address, so scoring a subspace means
+    matching strings by value. Both label arrays are therefore written next to
+    the vector and the alignment never depends on two libraries agreeing about
+    determinant ordering at some later date.
+    """
+    num_alpha, num_beta = problem.nelec
+    civec = np.asarray(civec)
+
+    strs_a = fci.cistring.addrs2str(problem.norb, num_alpha,
+                                    np.arange(civec.shape[0]))
+    strs_b = fci.cistring.addrs2str(problem.norb, num_beta,
+                                    np.arange(civec.shape[1]))
+
+    path = out_dir / f"{problem.name}.fciref.npz"
+    np.savez_compressed(
+        path,
+        ci_vector=civec,
+        ci_strs_a=np.asarray(strs_a, dtype=np.int64),
+        ci_strs_b=np.asarray(strs_b, dtype=np.int64),
+        norb=np.array(problem.norb),
+        nelec=np.array([num_alpha, num_beta]),
+    )
+    return path
+
+
 def write_problem(problem: Problem, circuit: QuantumCircuit, qasm: str, op,
                   energy: float, vec: np.ndarray, refs: dict, stats: dict,
                   spec: Spec, out_dir: Path = OUT_DIR,
                   emit_paulis: bool = True,
-                  fidelity: float | None = None) -> dict:
+                  fidelity: float | None = None,
+                  civec: np.ndarray | None = None) -> dict:
     """Write ``<name>.qasm``, ``<name>.integrals.npz`` and ``<name>.ham.json``.
+
+    With ``civec``, also ``<name>.fciref.npz`` - the exact ground state of the
+    sector, which is what lets a consumer score a sampled subspace by the
+    ground-state weight it spans instead of by its dimension.
 
     ``energy``, ``vec`` and ``stats`` are None for an instance above
     ``MAX_SECTOR_DIM``, where no sector-space state vector can be formed. The
@@ -849,6 +943,13 @@ def write_problem(problem: Problem, circuit: QuantumCircuit, qasm: str, op,
                         two_body_tensor=ham.two_body_tensor,
                         constant=np.array(ham.constant))
 
+    # The exact ground state, when one was solved and is small enough to ship.
+    # Null in the sidecar rather than absent, so a consumer can tell "this
+    # instance is too big for weight-based scoring" from "this sidecar predates
+    # the field".
+    ref_ci_path = (_write_reference_vector(problem, civec, out_dir)
+                   if civec is not None else None)
+
     num_alpha, num_beta = problem.nelec
     entry = {
         "name": problem.name,
@@ -864,6 +965,11 @@ def write_problem(problem: Problem, circuit: QuantumCircuit, qasm: str, op,
         "occupied_qubits": problem.occupied,
         "qasm_file": qasm_path.name,
         "integrals_file": npz_path.name,
+        # The exact ground-state vector of the sector. Its consumer is
+        # `captured_weight`: the share of the true ground state a run's sampled
+        # subspace spans, which predicts energy error where the dimensional
+        # `subspace_coverage` does not.
+        "reference_ci_file": ref_ci_path.name if ref_ci_path else None,
         "reference": {**refs, "ansatz_energy": energy},
         # Null above MAX_SECTOR_DIM: support and max_amplitude are read off the
         # prepared state vector, which cannot be formed at that size. Estimate
@@ -1155,8 +1261,17 @@ def generate(specs: list[Spec], out_dir: Path = OUT_DIR,
                     "only available below --max-sector-dim."
                 )
 
-            refs = (external_reference_energies(problem, spec) if external
-                    else reference_energies(problem))
+            refs, civec = (external_reference_energies(problem, spec) if external
+                           else reference_energies(problem))
+
+            # Solved but too large to ship beside the instance. The energy
+            # reference stands; only weight-based scoring is given up.
+            if civec is not None and dim > MAX_REF_VECTOR_DIM:
+                print(f"note: {spec.name}: sector is {dim:,} determinants, "
+                      f"above the {MAX_REF_VECTOR_DIM:,} limit for shipping a "
+                      "reference CI vector; captured_weight will be "
+                      "unavailable for this instance.", file=sys.stderr)
+                civec = None
 
             op = build_ansatz(problem, spec.n_reps, spec.interaction_pairs)
 
@@ -1189,7 +1304,7 @@ def generate(specs: list[Spec], out_dir: Path = OUT_DIR,
                         f"(overlap {fidelity:.9f}); the lowering is lossy."
                     )
 
-                stats = state_statistics(problem, vec)
+                stats = state_statistics(problem, vec, civec)
             # The Pauli list is a convenience for the legacy `solve_qubit`
             # consumer, and it costs O(norb^4) strings of 2*norb characters -
             # 234k terms at norb=22, 810k at norb=30, tens of megabytes of
@@ -1200,7 +1315,8 @@ def generate(specs: list[Spec], out_dir: Path = OUT_DIR,
             # written.
             entry = write_problem(problem, circuit, qasm, op, energy, vec, refs,
                                   stats, spec, out_dir,
-                                  emit_paulis and not external, fidelity)
+                                  emit_paulis and not external, fidelity,
+                                  civec)
 
             if external:
                 print(f"{spec.name:>22}  n={problem.num_qubits:2d}  "
@@ -1211,12 +1327,20 @@ def generate(specs: list[Spec], out_dir: Path = OUT_DIR,
                       f"[no state vector at this size]", flush=True)
             else:
                 err = energy - refs["fci_energy"]
+                # The ceiling on any weight-based score of a run on this
+                # instance, and the quantity an n_reps ladder trades against
+                # circuit fidelity - so it belongs in the generation log next
+                # to the gate count it was traded for.
+                overlap = stats.get("fci_overlap")
+                overlap_text = ("" if overlap is None
+                                else f"  overlap={overlap:.4f}")
                 print(f"{spec.name:>22}  n={problem.num_qubits:2d}  "
                       f"FCI={refs['fci_energy']:+.6f}  E={energy:+.6f}  "
                       f"err={err * 1000:+8.2f} mHa  "
                       f"(seed {(seeded - refs['fci_energy']) * 1000:+8.2f})  "
                       f"support={stats['support']:4d}/{stats['sector_dimension']:<5d}  "
-                      f"2q={entry['ansatz']['two_qubit_gates']:4d}", flush=True)
+                      f"2q={entry['ansatz']['two_qubit_gates']:4d}"
+                      f"{overlap_text}", flush=True)
         except Exception as exc:  # noqa: BLE001 - reported and re-raised below
             failures.append((spec.name, exc))
             print(f"{spec.name:>22}  FAILED: {exc}", flush=True)
