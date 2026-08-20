@@ -67,6 +67,7 @@ STRATEGY_STYLE = {
     "default": (SERIES[0], MARKERS[0]),
     "bad": (SERIES[1], MARKERS[1]),
     "good": (SERIES[2], MARKERS[2]),
+    "uniform": (SERIES[3], MARKERS[3]),
 }
 
 # The three quantities the sweep is about, in the order they explain each

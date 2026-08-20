@@ -63,13 +63,13 @@ MUTED = "#898781"
 GRID = "#e1e0d9"
 AXIS = "#c3c2b7"
 
-SERIES = ["#2a78d6", "#eb6834", "#1baf7a"]
+SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#f2c500"]
 OTHER = "#898781"
 
 # Marker shape doubles as secondary encoding, so identity never rests on hue
 # alone (slot 3 sits below 3:1 contrast on the light surface).
 
-MARKERS = ["o", "s", "^", "D"]
+MARKERS = ["o", "s", "^", "D", "v"]
 
 # Chemical accuracy, in Hartree
 
