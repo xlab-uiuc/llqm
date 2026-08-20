@@ -326,13 +326,26 @@ def summary_row(
         # rather than being left implicit in the weight.
         "dominant_determinant_captured": overlap.get("dominant_determinant_captured"),
         "dominant_determinant_weight": overlap.get("dominant_determinant_weight"),
-        # |<FCI|ansatz>|^2: the ceiling `captured_weight` is measured against.
-        # A subspace sampled from the prepared state cannot span more of the
-        # true ground state than the prepared state overlaps with it, so a low
-        # captured weight means nothing until it is compared against this.
-        # Cutting n_reps to raise circuit fidelity lowers this ceiling, which
-        # is precisely why an n_reps ladder needs it recorded per run.
+        # Two different things, kept apart because conflating them is easy and
+        # wrong. `ansatz_fci_overlap` is |<FCI|ansatz>|^2, ansatz quality as a
+        # wavefunction; `ansatz_support_captured_weight` is roughly the
+        # reference weight a run sampling the *ideal* state reaches.
+        #
+        # Neither bounds `captured_weight` above. Spanning a determinant is a
+        # yes/no question, so an ansatz with 0.87 overlap yields a subspace
+        # holding 0.997 of the ground-state weight - measured on
+        # h10_local_nr1, which also exceeded its own 0.970 reach estimate
+        # because noise broadens the sampled support. Read captured weight
+        # against these as a scale, not as a limit, and do not treat it as a
+        # quality score: the uniform control reaches ~1.0 on these instances
+        # whenever it catches the dominant determinant.
+        #
+        # Both are properties of the instance, not of the run, and are constant
+        # down a repeat group. They travel per row so a concatenated sweep over
+        # several n_reps rungs stays self-describing.
         "ansatz_fci_overlap": (data.get("state") or {}).get("fci_overlap"),
+        "ansatz_support_captured_weight": (
+            (data.get("state") or {}).get("support_captured_weight")),
         # True when the samples spanned the entire sector, i.e. the energy is
         # exact FCI regardless of the layout and carries no signal here.
         "subspace_saturated": (

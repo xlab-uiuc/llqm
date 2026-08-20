@@ -154,6 +154,14 @@ MAX_NORB_FOR_GLOBAL_SCAN = 8
 # instance is not.
 MAX_REF_VECTOR_DIM = 2_000_000
 
+# Amplitude-squared below which a determinant counts as absent from the
+# prepared state. Used for `state.support` and, with it, for the ceiling on
+# what a run sampling this state can span. It is a practical cutoff rather than
+# a mathematical one: LUCJ puts a nonzero amplitude on nearly every determinant
+# in the sector, so an exact "support" would be the whole sector and would say
+# nothing about what a finite shot budget can reach.
+SUPPORT_THRESHOLD = 1e-6
+
 # Slack for the hf >= ccsd >= fci ordering check. CCSD lands a hair below FCI
 # from numerical noise in a small active space - oh_doublet agrees to 1e-14 -
 # so the check needs some. The failures it exists to catch are 17-171 mHa,
@@ -790,32 +798,77 @@ def state_statistics(problem: Problem, vec: np.ndarray,
     straight off it - which is why nothing here scales as 2^n.
 
     ``civec`` is the exact ground state of the same sector, when one was
-    solved. It buys ``fci_overlap``, which is the ceiling on any weight-based
-    score of a run: a subspace sampled from this state cannot span more of the
-    true ground state than the state itself overlaps with it. Without that
-    number, a low ``captured_weight`` on hardware cannot be told apart from an
-    ansatz that never carried the weight to begin with - and cutting ``n_reps``
-    to raise circuit fidelity lowers exactly this ceiling, so on an n_reps
-    ladder the two effects move together and have to be separated.
+    solved. It buys two distinct numbers, which are easy to confuse:
+
+    ``fci_overlap``
+        |<FCI | ansatz>|^2 - how well the prepared state reproduces the true
+        ground state *as a wavefunction*, amplitudes included. This is the
+        usual measure of ansatz quality and it is what ``ansatz_energy``
+        tracks.
+
+    ``support_captured_weight``
+        Roughly how much FCI weight a run sampling this *ideal* state reaches:
+        the reference weight inside the outer product of the alpha and beta
+        strings the ansatz emits above ``SUPPORT_THRESHOLD``.
+
+        The outer product, not the set of determinant pairs the ansatz has
+        amplitude on, because that is what SQD builds. The subspace is
+        spin-symmetrised - sampled alpha and beta strings go into two pools and
+        every (a, b) combination joins the subspace - so 206 kept samples on
+        h10 spanned 186 x 186 = 20,736 determinant pairs, the vast majority
+        never drawn.
+
+        Treat it as a scale, **not as a bound**. Two things let a real run
+        exceed it, and h10_local_nr1 does (0.970 here against 0.997 measured on
+        `fake_fez`): noise scatters samples onto determinants the ideal state
+        would never emit, and the threshold discards strings whose marginal is
+        tiny but which one lucky draw recruits into the pool for good. So
+        ``captured_weight`` above this is a sign of *broadened support* - which
+        on a small sector helps coverage while saying nothing good about
+        fidelity - rather than of a better run.
+
+    Neither number is a quality score on its own. The uniform control reaches
+    ``captured_weight`` near 1.0 on these instances whenever it happens to
+    catch the dominant determinant; what separates a working arm from the null
+    is ``survival_enrichment`` and the energy.
     """
     probs = np.abs(vec.reshape(-1)) ** 2
-    support = int((probs > 1e-6).sum())
+    support = int((probs > SUPPORT_THRESHOLD).sum())
 
     fci_overlap = None
+    support_captured = None
     if civec is not None:
         # Both vectors are indexed by PySCF's determinant addressing - ffsim
         # builds on `pyscf.fci.cistring`, so the two orderings agree exactly
-        # and the inner product needs no relabelling.
-        fci_overlap = float(
-            abs(np.vdot(np.asarray(civec).reshape(-1), vec.reshape(-1))) ** 2
+        # and neither the inner product nor the index masks need relabelling.
+        ref = np.asarray(civec)
+        fci_overlap = float(abs(np.vdot(ref.reshape(-1), vec.reshape(-1))) ** 2)
+
+        # Marginals: a string is reachable if the ansatz puts weight anywhere
+        # on a determinant containing it, since one draw of that determinant
+        # puts the string into the pool for good.
+        ansatz = probs.reshape(ref.shape)
+        rows = ansatz.sum(axis=1) > SUPPORT_THRESHOLD
+        cols = ansatz.sum(axis=0) > SUPPORT_THRESHOLD
+
+        ref_probs = np.abs(ref) ** 2
+        total = float(ref_probs.sum())
+        support_captured = (
+            float(ref_probs[np.ix_(rows, cols)].sum() / total) if total else None
         )
 
     return {
         "support": support,
         "max_amplitude": float(probs.max()),
-        # |<FCI | ansatz>|^2 in the sector. None above MAX_REF_VECTOR_DIM or on
-        # an externally referenced instance, where no exact vector exists here.
+        # |<FCI | ansatz>|^2 in the sector: ansatz quality as a wavefunction.
+        # None above MAX_REF_VECTOR_DIM or on an externally referenced
+        # instance, where no exact vector exists here.
         "fci_overlap": fci_overlap,
+        # The ceiling on a run's `captured_weight`: the share of the exact
+        # ground state carried by determinants this ansatz can emit at all.
+        # Compare a run against this, not against `fci_overlap`.
+        "support_captured_weight": support_captured,
+        "support_threshold": SUPPORT_THRESHOLD,
         # Characterizes how multi-reference the state is: max_amplitude near 1
         # is the concentrated-distribution regime of arXiv:2501.07231, where
         # extra shots keep re-finding configurations already in the subspace.
@@ -1332,8 +1385,10 @@ def generate(specs: list[Spec], out_dir: Path = OUT_DIR,
                 # circuit fidelity - so it belongs in the generation log next
                 # to the gate count it was traded for.
                 overlap = stats.get("fci_overlap")
+                reachable = stats.get("support_captured_weight")
                 overlap_text = ("" if overlap is None
-                                else f"  overlap={overlap:.4f}")
+                                else f"  overlap={overlap:.4f}"
+                                     f"  reachable={reachable:.4f}")
                 print(f"{spec.name:>22}  n={problem.num_qubits:2d}  "
                       f"FCI={refs['fci_energy']:+.6f}  E={energy:+.6f}  "
                       f"err={err * 1000:+8.2f} mHa  "
