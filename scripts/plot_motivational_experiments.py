@@ -1681,6 +1681,158 @@ def plot_classical_resource_utilisation():
     savefig("24_classical_resource_utilisation.pdf")
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 25 — ZNE Mitiq vs ZNE IBM vs Unmitigated: fidelity & quantum cost
+#            Left:  fidelity per workload (grouped bar)
+#            Right: actual quantum seconds per workload (grouped bar, log scale)
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_zne_comparison(df):
+    """
+    Two-panel comparison of ZNE_IBM, ZNE_Mitiq, and Unmitigated across workloads.
+
+    Left panel  — fidelity (mitigated_fidelity_clipped): shows which ZNE variant
+                  produces better output quality per circuit.
+    Right panel — actual quantum time (actual_quantum_seconds): shows the QPU cost
+                  incurred by each approach on the same circuits.  Log scale is
+                  used because QPU time spans multiple orders of magnitude.
+    """
+    df = marrakesh(df)
+
+    techs = ["unmitigated", "zne_ibm", "zne_mitiq"]
+
+    # Build per-circuit mean for each technique
+    fid  = {t: df[df["technique"] == t].groupby("circuit")["mitigated_fidelity_clipped"].mean()
+            for t in techs}
+    qtime = {t: df[df["technique"] == t].groupby("circuit")["actual_quantum_seconds"].mean()
+             for t in techs}
+
+    # Circuits where all three techniques have fidelity data
+    fid_circuits = sorted(
+        fid["zne_ibm"].index
+        .intersection(fid["zne_mitiq"].index)
+        .intersection(fid["unmitigated"].index),
+        key=lambda c: CIRCUIT_GATE_COUNTS.get(c, 0),
+    )
+    # Circuits where at least ZNE_IBM and ZNE_Mitiq have quantum time data
+    qtime_circuits = sorted(
+        qtime["zne_ibm"].index.intersection(qtime["zne_mitiq"].index),
+        key=lambda c: CIRCUIT_GATE_COUNTS.get(c, 0),
+    )
+
+    fig, axes = plt.subplots(1, 2, figsize=(16, 6))
+    fig.suptitle(
+        "ZNE (IBM) vs ZNE (Mitiq) vs Unmitigated — Fidelity & Quantum Cost",
+        fontsize=12, fontweight="bold",
+    )
+
+    # ── Left: fidelity grouped bar ────────────────────────────────────────────
+    ax = axes[0]
+    n_t = len(techs); w = 0.25
+    x = np.arange(len(fid_circuits))
+    offsets = np.linspace(-(n_t - 1) / 2 * w, (n_t - 1) / 2 * w, n_t)
+    for i, t in enumerate(techs):
+        vals = [float(fid[t].get(c, np.nan)) for c in fid_circuits]
+        ax.bar(x + offsets[i], vals, width=w,
+               color=tc(t), label=tl(t), edgecolor="white", linewidth=0.5)
+
+    ax.set_xticks(x)
+    ax.set_xticklabels([c.replace("_", "\n") for c in fid_circuits], fontsize=8)
+    ax.set_ylabel("Fidelity")
+    ax.set_ylim(0, 1.15)
+    ax.set_title("Fidelity per Workload\n(ZNE Mitiq consistently higher than ZNE IBM)")
+    ax.axhline(1.0, color="black", lw=0.8, ls="--", alpha=0.3)
+    ax.legend(fontsize=9)
+    ax.grid(axis="y", alpha=0.3)
+
+    # ── Right: quantum time grouped bar (log scale) ───────────────────────────
+    ax2 = axes[1]
+    # Include unmitigated only where data exists
+    qtime_techs = [t for t in techs if not qtime[t].empty]
+    n_qt = len(qtime_techs)
+    offsets2 = np.linspace(-(n_qt - 1) / 2 * w, (n_qt - 1) / 2 * w, n_qt)
+    x2 = np.arange(len(qtime_circuits))
+    for i, t in enumerate(qtime_techs):
+        vals = [float(qtime[t].get(c, np.nan)) for c in qtime_circuits]
+        # Replace NaN / non-positive with a small sentinel so log bars render
+        bar_vals = [v if (v == v and v > 0) else np.nan for v in vals]
+        ax2.bar(x2 + offsets2[i], bar_vals, width=w,
+                color=tc(t), label=tl(t), edgecolor="white", linewidth=0.5)
+
+    ax2.set_xticks(x2)
+    ax2.set_xticklabels([c.replace("_", "\n") for c in qtime_circuits], fontsize=8)
+    ax2.set_ylabel("Actual Quantum Seconds (log scale)")
+    ax2.set_yscale("log")
+    ax2.set_title("Quantum Time (Cost) per Workload\n(log scale — ZNE IBM vs ZNE Mitiq QPU usage)")
+    ax2.legend(fontsize=9)
+    ax2.grid(axis="y", alpha=0.3, which="both")
+
+    plt.tight_layout()
+    savefig("25_zne_comparison_fidelity_and_cost.pdf")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 26 — Shots per unit QPU time: all techniques × all circuits
+#            X-axis: circuits (ordered by gate count)
+#            Y-axis: num_shots / actual_quantum_seconds  (shots s⁻¹)
+#            One bar group per circuit, one bar per technique.
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_shots_per_unit_time(df):
+    """
+    Grouped bar chart of shot throughput (num_shots / actual_quantum_seconds) for
+    every circuit × technique combination on ibm_marrakesh.
+
+    QPU time is taken from actual_quantum_seconds; rows where either field is
+    missing or QPU time ≤ 0 are silently skipped so the ratio is always valid.
+    Log scale on Y because throughput varies by several orders of magnitude
+    across techniques (unmitigated ≫ PEC).
+    """
+    df = marrakesh(df)
+
+    techniques = ["unmitigated", "readout_error_mitigated", "zne_ibm",
+                  "zne_mitiq", "pec_ibm", "pec_mitiq"]
+    circuits   = [c for c in CIRCUIT_ORDER if c in df["circuit"].unique()]
+
+    # Compute shots-per-second for every (circuit, technique) row
+    df = df.copy()
+    mask = df["actual_quantum_seconds"].notna() & (df["actual_quantum_seconds"] > 0) & df["num_shots"].notna()
+    df.loc[mask, "shots_per_qpu_s"] = df.loc[mask, "num_shots"] / df.loc[mask, "actual_quantum_seconds"]
+
+    fig, ax = plt.subplots(figsize=(16, 6))
+    fig.suptitle(
+        "Shot Throughput per Workload & Technique  (shots / QPU second, ibm_marrakesh)",
+        fontsize=12, fontweight="bold",
+    )
+
+    n_t = len(techniques)
+    w   = 0.13
+    x   = np.arange(len(circuits))
+    offsets = np.linspace(-(n_t - 1) / 2 * w, (n_t - 1) / 2 * w, n_t)
+
+    for i, t in enumerate(techniques):
+        vals = []
+        for c in circuits:
+            row = df[(df["circuit"] == c) & (df["technique"] == t) & df["shots_per_qpu_s"].notna()]
+            v = float(row["shots_per_qpu_s"].iloc[0]) if len(row) > 0 else np.nan
+            print(t,c,v)
+            vals.append(v)
+        ax.bar(x + offsets[i], vals, width=w,
+               color=tc(t), label=tl(t), edgecolor="white", linewidth=0.5)
+
+    ax.set_xticks(x)
+    ax.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=8)
+    ax.set_ylabel("Shots / QPU Second (log scale)")
+    ax.set_yscale("log")
+    ax.set_title(
+        "Higher = more shots executed per second of QPU time\n"
+        "(unmitigated & REM most efficient; PEC uses orders-of-magnitude more QPU per shot)"
+    )
+    ax.legend(fontsize=9, ncol=3)
+    ax.grid(axis="y", alpha=0.3, which="both")
+
+    plt.tight_layout()
+    savefig("26_shots_per_unit_qpu_time.pdf")
+
+
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
 def main():
@@ -1714,6 +1866,8 @@ def main():
     plot_shots_per_technique(df)                 # 22 — shots analysis
     plot_hardware_qpu_vs_classical(df)           # 23 — QPU+classical on fez vs marrakesh
     plot_classical_resource_utilisation()        # 24 — perf/PCM host resource: ZNE vs PEC
+    plot_zne_comparison(df)                      # 25 — ZNE IBM vs Mitiq vs Unmitigated: fidelity + cost
+    plot_shots_per_unit_time(df)                 # 26 — shots per QPU second per technique × circuit
 
     print(f"\nDone. All plots written to {OUT_DIR}/")
 
