@@ -192,6 +192,14 @@ def postselect_and_solve(bitstring_matrix: np.ndarray, params: dict) -> dict:
 
     ``bitstring_matrix`` is MSB-first, one row per shot, as
     ``BitArray.to_bool_array()`` produces.
+
+    ``params["configuration_recovery"]``, when set, replaces the discard with
+    self-consistent configuration recovery: out-of-sector shots are repaired
+    into the sector rather than thrown away (see
+    ``qem_profiler.techniques.sqd.recovery``). The postselection block is still
+    reported from the *raw* samples, because that is a measurement of the
+    device and does not stop being true when the postprocessing changes; what
+    recovery alters is which configurations reach the solver.
     """
     hcore = params["hcore"]
     eri = params["eri"]
@@ -227,7 +235,9 @@ def postselect_and_solve(bitstring_matrix: np.ndarray, params: dict) -> dict:
     num_kept = int(in_sector.sum())
     survival = num_kept / len(bitstring_matrix) if len(bitstring_matrix) else 0.0
 
-    if num_kept == 0:
+    recovery_config = params.get("configuration_recovery")
+
+    if num_kept == 0 and not recovery_config:
         raise ValueError(
             f"no sampled bitstring has (n_alpha, n_beta) = "
             f"({num_alpha}, {num_beta}); every one of "
@@ -236,28 +246,53 @@ def postselect_and_solve(bitstring_matrix: np.ndarray, params: dict) -> dict:
             "(qiskit_addon_sqd.configuration_recovery)."
         )
 
-    # solve_fermion works in the determinant basis, so it needs no 2^n
-    # object and no `which=` guard: the returned energy is the ground state
-    # of the projected Hamiltonian by construction, not whichever
-    # eigenvalue an iterative solver happened to converge on first.
-    #
-    # `open_shell=False` lets it exploit alpha/beta symmetry, which only
-    # holds when the two occupations match.
-    #
-    # `spin_sq` pins the multiplicity. Occupation postselection fixes Sz,
-    # but the Sz sector contains every multiplicity compatible with it, and
-    # the iterative solver returns whichever root it converges to. On
-    # h4_square - degenerate frontier orbitals, which is why it is in the
-    # catalogue - that was a triplet 14.33 mHa above the singlet ground
-    # state, even with the full sector spanned. Constraining it recovers
-    # the exact reference.
-    energy, sci_state, _, spin_sq = solve_fermion(
-        bitstring_matrix[in_sector],
-        hcore,
-        eri,
-        open_shell=(num_alpha != num_beta),
-        spin_sq=spin_sq_target,
-    )
+    recovery = None
+
+    if recovery_config:
+        # Repair rather than discard. The loop's iteration 0 is byte-for-byte
+        # the plain postselection below, so `recovery["trace"][0]` is the
+        # unrecovered control for this very run and the A/B needs no second
+        # execution.
+        from qem_profiler.techniques.sqd.recovery import (
+            DEFAULT_ITERATIONS,
+            run_configuration_recovery,
+        )
+
+        recovery = run_configuration_recovery(
+            bitstring_matrix,
+            params,
+            iterations=int(recovery_config.get("iterations", DEFAULT_ITERATIONS)),
+            seed=recovery_config.get("seed"),
+            num_batches=int(recovery_config.get("num_batches", 1)),
+            samples_per_batch=recovery_config.get("samples_per_batch"),
+            repair_mode=recovery_config.get("repair_mode", "occupancy"),
+        )
+        energy = recovery["active_space_energy"]
+        sci_state = recovery["sci_state"]
+        spin_sq = recovery["spin_squared"]
+    else:
+        # solve_fermion works in the determinant basis, so it needs no 2^n
+        # object and no `which=` guard: the returned energy is the ground state
+        # of the projected Hamiltonian by construction, not whichever
+        # eigenvalue an iterative solver happened to converge on first.
+        #
+        # `open_shell=False` lets it exploit alpha/beta symmetry, which only
+        # holds when the two occupations match.
+        #
+        # `spin_sq` pins the multiplicity. Occupation postselection fixes Sz,
+        # but the Sz sector contains every multiplicity compatible with it, and
+        # the iterative solver returns whichever root it converges to. On
+        # h4_square - degenerate frontier orbitals, which is why it is in the
+        # catalogue - that was a triplet 14.33 mHa above the singlet ground
+        # state, even with the full sector spanned. Constraining it recovers
+        # the exact reference.
+        energy, sci_state, _, spin_sq = solve_fermion(
+            bitstring_matrix[in_sector],
+            hcore,
+            eri,
+            open_shell=(num_alpha != num_beta),
+            spin_sq=spin_sq_target,
+        )
 
     # solve_fermion returns the active-space energy; the core energy (the
     # nuclear repulsion plus any frozen-core contribution) has to be added
@@ -296,6 +331,23 @@ def postselect_and_solve(bitstring_matrix: np.ndarray, params: dict) -> dict:
                 num_qubits, int(params["num_spatial_orbitals"]),
                 num_alpha, num_beta),
         },
+        # Null unless configuration recovery ran. The trace is the point: its
+        # iteration 0 is the unrecovered solve on the same shots, so every
+        # recovered run carries its own control.
+        "configuration_recovery": {
+            "iterations_run": len(recovery["trace"]),
+            "best_iteration": recovery["iteration"],
+            # Share of the sampled distribution the solver saw. Plain
+            # postselection gives `survival_fraction`; this is what recovery
+            # turned that into, and 1.0 means nothing was discarded.
+            "recovered_weight": recovery["recovered_weight"],
+            "trace": recovery["trace"],
+            "occupancies": {
+                "alpha": [float(x) for x in np.asarray(recovery["occupancies"][0])],
+                "beta": [float(x) for x in np.asarray(recovery["occupancies"][1])],
+            },
+            "config": {k: v for k, v in recovery_config.items()},
+        } if recovery is not None else None,
         # None unless the instance ships a reference CI vector.
         "reference_overlap": reference_overlap(
             sci_state, params.get("reference_ci")),
