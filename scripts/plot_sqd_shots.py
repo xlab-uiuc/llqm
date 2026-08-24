@@ -63,12 +63,24 @@ STRATEGY_LABELS = {"worst": "bad", "best": "good"}
 # assignment is semantic (the arm we expect to be bad wears the warm hue) and
 # marker shape carries the same identity for anyone who cannot use the hue.
 
+# The two reference arms take the last two slots, and both are drawn dashed by
+# the caller: neither is a device, and a reader scanning the figure should be
+# able to tell the two bounds from the three measurements without reading the
+# legend. "uniform" is the floor, "ideal" the ceiling.
+
 STRATEGY_STYLE = {
     "default": (SERIES[0], MARKERS[0]),
     "bad": (SERIES[1], MARKERS[1]),
     "good": (SERIES[2], MARKERS[2]),
     "uniform": (SERIES[3], MARKERS[3]),
+    "ideal": (SERIES[4], MARKERS[4]),
+    "uniform-sector": (SERIES[5], MARKERS[5]),
 }
+
+# Arms that ran no device. Drawn dashed, and excluded from any statistic that
+# describes hardware.
+
+REFERENCE_ARMS = ("uniform", "uniform-sector", "ideal")
 
 # The three quantities the sweep is about, in the order they explain each
 # other: a rate, the count that rate produces, and what the count buys.
@@ -172,6 +184,12 @@ def plot_sweep(df: pd.DataFrame, out_dir: Path | None):
 
                 color, marker = style[strategy]
 
+                # Dashed for the arms that ran no device, so the two bounds are
+                # distinguishable from the three measurements without reading
+                # the legend - and so identity never rests on hue alone, which
+                # the palette check requires of the low-contrast slots.
+                linestyle = "--" if strategy in REFERENCE_ARMS else "-"
+
                 # Median across repeats on the log metrics, mean on the rate.
                 agg = "median" if scale == "log" else "mean"
                 curve = (cell.groupby("shots")[metric].agg(agg)
@@ -185,6 +203,7 @@ def plot_sweep(df: pd.DataFrame, out_dir: Path | None):
                 ax.fill_between(spread.index, spread["min"], spread["max"],
                                 color=color, alpha=0.12, linewidth=0, zorder=1)
                 ax.plot(curve.index, curve.values, color=color, linewidth=2,
+                        linestyle=linestyle,
                         marker=marker, markersize=7, markeredgecolor=SURFACE,
                         markeredgewidth=0.9, label=strategy, zorder=3)
 
@@ -249,8 +268,9 @@ def plot_sweep(df: pd.DataFrame, out_dir: Path | None):
 
     handles = [
         plt.Line2D([], [], color=style[s][0], marker=style[s][1], linewidth=2,
+                   linestyle="--" if s in REFERENCE_ARMS else "-",
                    markersize=7, markeredgecolor=SURFACE, markeredgewidth=0.9,
-                   label=s)
+                   label=f"{s} (no device)" if s in REFERENCE_ARMS else s)
         for s in strategies
     ]
     if len(handles) >= 2:
@@ -397,7 +417,15 @@ def report_stats(df: pd.DataFrame, out_dir: Path | None):
         # that binomial noise alone produces at 64 shots is enormous - judging
         # this against a fixed ratio would flag every sweep. Compare it against
         # the sampling error the budgets themselves imply instead.
-        by_shots = sub.groupby("shots")["survival_fraction"].mean().dropna()
+        #
+        # Reference arms are excluded rather than averaged in. The ideal arm
+        # survives 100% by construction and the uniform arm survives at the
+        # sector's mixed-state rate, so a mean over all arms is a mean over two
+        # different quantities: with both present it reported "survival across
+        # budgets: 52.98% to 53.23%" on a sweep whose device arms sat at 6%.
+        # Drift is a statement about the device, so only device arms count.
+        device = sub[~sub["strategy"].isin(REFERENCE_ARMS)]
+        by_shots = device.groupby("shots")["survival_fraction"].mean().dropna()
 
         if len(by_shots) > 1:
             spread = by_shots.max() - by_shots.min()

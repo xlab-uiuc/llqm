@@ -48,6 +48,7 @@ import numpy as np
 from qem_profiler.backends.ibm import IBMBackendProvider
 from qem_profiler.profiler.profile import ResourceProfiler, load_defaults
 from qem_profiler.techniques.sqd.ibm import SQD_IBM
+from qem_profiler.techniques.sqd.ideal import SQD_Ideal
 from qem_profiler.techniques.sqd.uniform import SQD_Uniform
 from qem_profiler.utils.config import (
     BackendConfig,
@@ -93,9 +94,55 @@ sqd_problems_dir = "experiments/sqd"
 # qem_profiler.techniques.sqd.uniform.
 UNIFORM_STRATEGY = "uniform"
 
-all_layout_strategies = ["best", "worst", "default", UNIFORM_STRATEGY]
+# "ideal" is not a patch either, and is the other half of the same argument. It
+# runs the instance's circuit on a noiseless statevector simulator - no noise
+# model, no coupling map, no routing - and pushes those shots through the same
+# postselection and solver. Where "uniform" is the floor, this is the ceiling,
+# and a hardware arm only becomes interpretable between the two: sitting on the
+# floor means nothing until the ceiling is known to be somewhere else. On the
+# 19 Aug ibm_fez sweep every hardware arm matched the null on every test, but
+# the circuits had an expected success probability of 8.7e-4, so "SQD's premise
+# fails here" and "this device cannot run this circuit" fit the data equally
+# well and no arm could separate them. See qem_profiler.techniques.sqd.ideal.
+IDEAL_STRATEGY = "ideal"
 
-default_layout_strategies = ["best", "worst", "default", UNIFORM_STRATEGY]
+# The two reference arms, neither of which is a qubit patch and neither of which
+# costs QPU time. Grouped because every place that special-cases one of them
+# special-cases both.
+# The in-sector null, as its own arm rather than a mode switch on the one
+# above. These are two different classical competitors and an experiment needs
+# both in the same sweep:
+#
+#   uniform         draws over all 2^n and is the *naive* null - it spends most
+#                   of its shots leaking out of the sector, which is only a fair
+#                   comparison if you believe a classical sampler is obliged to
+#                   imitate the device's leakage. It is not.
+#   uniform-sector  draws inside (n_alpha, n_beta) directly, so every shot
+#                   survives. This is the null that actually competes: the
+#                   electron counts are not privileged information, since SQD's
+#                   own postselection step already requires them.
+#
+# On h10_local_nr1 at 400 shots the two land at 0.007 and 0.990 captured weight
+# against the device's 0.930 - i.e. they answer opposite questions, and running
+# only the first overstates the device by two orders of magnitude.
+#
+# `--uniform-mode` still sets the mode for the plain "uniform" arm, so existing
+# sweeps reproduce; this arm pins sector regardless.
+UNIFORM_SECTOR_STRATEGY = "uniform-sector"
+
+REFERENCE_STRATEGIES = (UNIFORM_STRATEGY, UNIFORM_SECTOR_STRATEGY,
+                        IDEAL_STRATEGY)
+
+# Arms served by the uniform sampler, whichever distribution they draw from.
+UNIFORM_ARMS = (UNIFORM_STRATEGY, UNIFORM_SECTOR_STRATEGY)
+
+all_layout_strategies = ["best", "worst", "default",
+                         UNIFORM_STRATEGY, UNIFORM_SECTOR_STRATEGY,
+                         IDEAL_STRATEGY]
+
+default_layout_strategies = ["best", "worst", "default",
+                             UNIFORM_STRATEGY, UNIFORM_SECTOR_STRATEGY,
+                             IDEAL_STRATEGY]
 
 # Weight on the two-qubit (coupling) term when scoring a candidate patch,
 # relative to the per-qubit readout + single-qubit terms. 1.0 counts each
@@ -184,6 +231,13 @@ def parse_args():
     parser.add_argument("--layouts", type=str, nargs="+", default=default_layout_strategies, choices=all_layout_strategies, help="Which qubit patches to run each instance on. 'uniform' is not a patch: it is the classical null, drawing bitstrings uniformly and running no circuit, and it costs no QPU time.")
     parser.add_argument("--uniform-mode", type=str, default="full", choices=["full", "sector"], help="Distribution for the 'uniform' control arm. 'full' draws over all 2^n bitstrings and so reproduces the survival fraction too; 'sector' draws only in-sector strings, isolating subspace growth from leakage.")
     parser.add_argument("--uniform-seed", type=int, default=0, help="Base RNG seed for the 'uniform' control arm. The repeat index is added to it, so repeats differ and the sweep as a whole reproduces.")
+    parser.add_argument("--ideal-seed", type=int, default=0, help="Base RNG seed for the 'ideal' reference arm. The repeat index is added to it, exactly as for the uniform control.")
+    parser.add_argument("--config-recovery", action="store_true", default=False, help="Repair out-of-sector samples with self-consistent configuration recovery (S-CORE) instead of discarding them. Applied to every arm, including the classical controls: recovery emits in-sector configurations from any input, so giving it only to the device would be comparing a postprocessed device against unpostprocessed nulls.")
+    parser.add_argument("--recovery-iterations", type=int, default=5, help="Recovery iterations past the seed solve. Iteration 0 is plain postselection, so the unrecovered control for every run is the first entry of its own trace.")
+    parser.add_argument("--recovery-batches", type=int, default=1, help="Batches per recovery iteration. The default of 1 means no subsampling, which keeps the comparison about recovery rather than about batching.")
+    parser.add_argument("--recovery-samples-per-batch", type=int, default=None, help="Configurations per recovery batch. Unset sends every recovered configuration to the solver.")
+    parser.add_argument("--recovery-seed", type=int, default=0, help="Base seed for the recovery repair rule; the repeat index is added to it.")
+    parser.add_argument("--recovery-mode", type=str, default="occupancy", choices=["occupancy", "flat"], help="Where the repair rule gets its occupancies. 'occupancy' is S-CORE proper, guided by the previous solve. 'flat' is the ablation: the prior is pinned at the naive filling ratio and never updated, so the Hamming weight is repaired at random. The difference between the two is the value of the occupancy information and nothing else.")
     parser.add_argument("--two-qubit-weight", type=float, default=default_two_qubit_weight, help="Weight of the coupling error term when scoring candidate qubit patches.")
     parser.add_argument("--max-edge-error", type=float, default=None, help="Exclude couplings whose 2q error exceeds this from qubit selection. Devices carry a few effectively dead couplings that otherwise dominate the 'worst' patch; try 0.1 to keep that arm to plausible hardware.")
     parser.add_argument("--optimization-level", type=int, default=0, choices=[0, 1, 2, 3], help="Qiskit transpiler optimization level. The default of 0 matches motivational_exp.py, where the 'default' arm is the trivial layout (physical qubits 0..n-1); levels 2 and 3 bring in Qiskit's own noise-aware layout, which makes the control arm a real competitor rather than a fixed choice.")
@@ -211,6 +265,13 @@ def summary_row(
     realized = data.get("realized_patch") or {}
     times = data.get("execution_time_milestones") or {}
     overlap = data.get("reference_overlap") or {}
+    recovery = data.get("configuration_recovery") or {}
+
+    # The energy the same shots would have given without the repair step.
+    # Iteration 0 of the recovery loop is plain postselection by construction,
+    # so this is a genuine paired control rather than a second run.
+    trace = recovery.get("trace") or []
+    recovery_seed_energy = trace[0].get("energy") if trace else None
 
     # Survival against the only baseline that makes it readable.
     #
@@ -268,6 +329,8 @@ def summary_row(
         # Null on the hardware arms; set on the classical control.
         "uniform_mode": (data.get("uniform_control") or {}).get("mode"),
         "uniform_seed": (data.get("uniform_control") or {}).get("seed"),
+        # Null everywhere except the ideal reference arm.
+        "ideal_seed": (data.get("ideal_reference") or {}).get("seed"),
         # The patch that was asked for, and how the calibration data scored it.
         "requested_qubits": (
             " ".join(str(q) for q in layout.qubits) if layout else ""
@@ -355,6 +418,23 @@ def summary_row(
         "reference_energy": data.get("reference_energy"),
         "energy_error": data.get("energy_error"),
         "below_reference": data.get("below_reference"),
+        # Null unless --config-recovery was given. `recovery_energy_error` and
+        # `energy_error` above are then the same quantity with and without the
+        # repair step, on the same shots: iteration 0 of the trace is plain
+        # postselection, so every recovered run carries its own control and the
+        # two columns can be differenced row by row.
+        "recovery_iterations": recovery.get("iterations_run"),
+        "recovery_best_iteration": recovery.get("best_iteration"),
+        # What the survival fraction became. Recovery repairs rather than
+        # discards, so this is normally 1.0 and `survival_fraction` above stays
+        # the untouched measurement of what the device did.
+        "recovery_recovered_weight": recovery.get("recovered_weight"),
+        "unrecovered_energy": recovery_seed_energy,
+        "unrecovered_energy_error": (
+            None if recovery_seed_energy is None
+            or data.get("reference_energy") is None
+            else recovery_seed_energy - data["reference_energy"]
+        ),
         "quantum_time_s": times.get("quantum_execution_time"),
         "diagonalization_time_s": times.get("diagonalization_time"),
         "total_time_s": times.get("total"),
@@ -408,7 +488,9 @@ def log_comparison(instance_name: str, rows: list[dict]) -> None:
     # the sweep is still running.
     control = [r for r in rows if r["strategy"] == UNIFORM_STRATEGY
                and r["survival_enrichment"] is not None]
-    hardware = [r for r in rows if r["strategy"] != UNIFORM_STRATEGY
+    ideal = [r for r in rows if r["strategy"] == IDEAL_STRATEGY
+             and r["survival_enrichment"] is not None]
+    hardware = [r for r in rows if r["strategy"] not in REFERENCE_STRATEGIES
                 and r["survival_enrichment"] is not None]
 
     if control and hardware:
@@ -424,6 +506,80 @@ def log_comparison(instance_name: str, rows: list[dict]) -> None:
             else "Hardware is clear of the null - the sweep has signal to "
                  "compare arms with.",
         )
+
+        # Where the hardware sits *between* the two reference arms, which is the
+        # only framing in which "hardware matches the null" is interpretable.
+        # Captured ground-state weight is the axis, not survival: survival is
+        # bounded by the sector and so compresses the ceiling into the floor,
+        # while captured weight is what the subspace is actually for.
+        if ideal:
+            def mean_captured(subset):
+                vals = [r["captured_weight"] for r in subset
+                        if r["captured_weight"] is not None]
+                return sum(vals) / len(vals) if vals else None
+
+            floor, roof = mean_captured(control), mean_captured(ideal)
+            measured = mean_captured(hardware)
+
+            if None not in (floor, roof, measured):
+                span = roof - floor
+                # How far the device carried the subspace from "no information"
+                # to "everything the ansatz has". Undefined when the two
+                # references coincide, which is itself the finding: an instance
+                # whose ansatz does no better than random needs no device to
+                # explain a null.
+                logger.warning(
+                    "  SPAN: captured weight - uniform floor %.4f, ideal "
+                    "ceiling %.4f, hardware %.4f. %s",
+                    floor, roof, measured,
+                    "The two reference arms coincide, so this instance cannot "
+                    "distinguish a failing device from an ansatz with nothing "
+                    "to offer at this budget - lower --sqd-shots or pick an "
+                    "instance whose sector random sampling cannot enumerate."
+                    if abs(span) < 0.05 else
+                    f"Hardware recovered {100 * (measured - floor) / span:.1f}% "
+                    "of the distance between them; a null here is a statement "
+                    "about the device, because the ceiling is elsewhere.",
+                )
+
+        # The competitor that actually matters. The floor above draws over all
+        # 2^n and mostly measures leakage; this one draws inside the sector at
+        # the same shot count, which is what a classical method would really
+        # do. On h10_local_nr1 at 400 shots it beat the device 0.990 to 0.930
+        # and reached a 10x better energy, so a sweep that reports only the
+        # naive floor overstates the device by two orders of magnitude.
+        #
+        # Median, not mean: near the crossover this arm is bimodal - it either
+        # collects the string carrying most of the ground state or it does not
+        # - and a mean over that lottery understates it while hiding that the
+        # spread, not the average, is what separates it from the device.
+        in_sector = [r for r in rows
+                     if r["strategy"] == UNIFORM_SECTOR_STRATEGY
+                     and r["captured_weight"] is not None]
+        if in_sector and hardware:
+            def med(subset, key="captured_weight"):
+                vals = sorted(r[key] for r in subset if r[key] is not None)
+                if not vals:
+                    return None
+                mid = len(vals) // 2
+                return (vals[mid] if len(vals) % 2
+                        else 0.5 * (vals[mid - 1] + vals[mid]))
+
+            cls_med, dev_med = med(in_sector), med(hardware)
+            cls_err, dev_err = med(in_sector, "energy_error"), med(hardware, "energy_error")
+            if cls_med is not None and dev_med is not None:
+                logger.warning(
+                    "  COMPETITOR: in-sector uniform at the same budget - "
+                    "captured %.4f vs device %.4f (median); energy %.4g vs "
+                    "%.4g Ha. %s",
+                    cls_med, dev_med, cls_err or float("nan"),
+                    dev_err or float("nan"),
+                    "The classical sampler wins here, so this budget is past "
+                    "the crossover and the device has nothing to show."
+                    if cls_med >= dev_med else
+                    "The device is ahead at this budget - this is the side of "
+                    "the crossover where the ansatz is worth running.",
+                )
 
         # The other half of the null: an energy that matches the control is a
         # statement about the sector being enumerable, not about the ansatz.
@@ -679,11 +835,12 @@ if __name__ == "__main__":
             # repeats, so every run of an instance on a given strategy sits on
             # exactly the same physical qubits.
             #
-            # The uniform control never touches the device, so it is held out
-            # of qubit selection entirely and re-inserted afterwards - asking
-            # for a patch for it would either fail or, worse, quietly succeed
-            # and record a layout the run did not use.
-            device_strategies = [s for s in args.layouts if s != UNIFORM_STRATEGY]
+            # Neither reference arm touches the device, so both are held out of
+            # qubit selection entirely and re-inserted afterwards - asking for a
+            # patch for them would either fail or, worse, quietly succeed and
+            # record a layout the run did not use.
+            device_strategies = [s for s in args.layouts
+                                 if s not in REFERENCE_STRATEGIES]
 
             if device_errors is None:
                 layouts = {strategy: None for strategy in device_strategies}
@@ -699,8 +856,9 @@ if __name__ == "__main__":
                     logger.warning(f"Skipping {instance_name}: {exc}")
                     continue
 
-            if UNIFORM_STRATEGY in args.layouts:
-                layouts[UNIFORM_STRATEGY] = None
+            for reference in REFERENCE_STRATEGIES:
+                if reference in args.layouts:
+                    layouts[reference] = None
 
             for strategy, layout in layouts.items():
                 if layout is not None:
@@ -740,23 +898,64 @@ if __name__ == "__main__":
                     if layout is not None:
                         sqd_problem.extra_params["initial_layout"] = layout.qubits
 
-                    is_control = strategy == UNIFORM_STRATEGY
+                    is_control = strategy in UNIFORM_ARMS
+                    is_ideal = strategy == IDEAL_STRATEGY
+                    is_reference = strategy in REFERENCE_STRATEGIES
 
                     if is_control:
-                        # Offset by the repeat so the three repeats of the
-                        # control are three different draws rather than the
-                        # same one three times - which would report a
-                        # standard deviation of zero and look like a
-                        # suspiciously stable arm.
-                        sqd_problem.extra_params["uniform_mode"] = args.uniform_mode
+                        # "uniform-sector" pins the distribution; plain
+                        # "uniform" honours --uniform-mode so older sweeps
+                        # reproduce unchanged.
+                        sqd_problem.extra_params["uniform_mode"] = (
+                            "sector" if strategy == UNIFORM_SECTOR_STRATEGY
+                            else args.uniform_mode)
+                        # Offset by the repeat so the repeats of a control are
+                        # different draws rather than the same one N times -
+                        # which would report a standard deviation of zero and
+                        # look like a suspiciously stable arm. The two uniform
+                        # arms are offset from each other as well, so the
+                        # in-sector arm is not a filtered copy of the full one.
                         sqd_problem.extra_params["uniform_seed"] = (
-                            args.uniform_seed + repeat)
+                            args.uniform_seed + repeat
+                            + (10_000 if strategy == UNIFORM_SECTOR_STRATEGY
+                               else 0))
 
+                    if is_ideal:
+                        # Offset for the same reason. The ideal arm is a
+                        # sampling arm too: the ansatz is not a computational
+                        # basis state, so repeats of it differ, and on an
+                        # instance with real support they differ meaningfully.
+                        sqd_problem.extra_params["ideal_seed"] = (
+                            args.ideal_seed + repeat)
+
+                    if args.config_recovery:
+                        # Applied to *every* arm, deliberately. Recovery emits
+                        # in-sector configurations from whatever it is given,
+                        # so on a sector small enough to enumerate it lowers
+                        # the energy for reasons that have nothing to do with
+                        # the device. Giving it only to the hardware arm would
+                        # hand the device the benefit of a postprocessing step
+                        # the classical controls were denied, and the resulting
+                        # comparison would say nothing. See
+                        # qem_profiler.techniques.sqd.recovery.
+                        sqd_problem.extra_params["configuration_recovery"] = {
+                            "iterations": args.recovery_iterations,
+                            "num_batches": args.recovery_batches,
+                            "samples_per_batch": args.recovery_samples_per_batch,
+                            "repair_mode": args.recovery_mode,
+                            # Same offsetting logic as the sampling arms: the
+                            # repair rule is stochastic, so repeats must not
+                            # share a seed.
+                            "seed": args.recovery_seed + repeat,
+                        }
+
+                    source = ("the uniform control" if is_control
+                              else "the ideal reference" if is_ideal
+                              else "IBM")
                     logging.warning(
-                        f"Running SQD with "
-                        f"{'the uniform control' if is_control else 'IBM'} on "
+                        f"Running SQD with {source} on "
                         f"{instance_name} "
-                        f"[{strategy}{'' if is_control else ' qubits'}, "
+                        f"[{strategy}{'' if is_reference else ' qubits'}, "
                         f"repeat {repeat}] "
                         f"({sqd_problem.circuit.num_qubits} qubits, "
                         f"{args.sqd_shots} shots)..."
@@ -785,7 +984,9 @@ if __name__ == "__main__":
                     # spin constraint and every metric with the hardware arm;
                     # only the source of the bitstrings differs. See
                     # qem_profiler.techniques.sqd.uniform.
-                    runner = SQD_Uniform if is_control else SQD_IBM
+                    runner = (SQD_Uniform if is_control
+                              else SQD_Ideal if is_ideal
+                              else SQD_IBM)
 
                     try:
                         mitigated_result = runner(backend_info, technique_config).run(sqd_problem)
@@ -979,6 +1180,11 @@ if __name__ == "__main__":
                         "energy_error": energy_error,
                         "below_reference": below_reference,
                         "postselection": postselection,
+                        # Null unless --config-recovery ran. Hoisted out of
+                        # `eigen` so the trace is where a reader looks for it,
+                        # beside the postselection counts it replaces.
+                        "configuration_recovery": result.metadata.get(
+                            "configuration_recovery"),
                         "reference_overlap": result.metadata.get("reference_overlap"),
                         "uniform_control": result.metadata.get("uniform_control"),
                         "started_at": started_at,

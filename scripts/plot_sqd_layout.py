@@ -63,13 +63,23 @@ MUTED = "#898781"
 GRID = "#e1e0d9"
 AXIS = "#c3c2b7"
 
-SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#f2c500"]
+# Five categorical slots, all-pairs validated on SURFACE with the dataviz
+# skill's validate_palette.js: lightness band, chroma floor, CVD separation
+# (worst adjacent pair 9.1 protan) and normal-vision floor (19.6) all pass.
+#
+# Slot 4 was #f2c500 and did not pass: at L 0.839 it sat outside the lightness
+# band entirely and reached only 1.6:1 against the surface, i.e. yellow on
+# near-white, which is the exact case the check exists to catch. #eda100 is the
+# same hue re-stepped to a passing lightness.
+
+SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#4a3aa7"]
 OTHER = "#898781"
 
 # Marker shape doubles as secondary encoding, so identity never rests on hue
-# alone (slot 3 sits below 3:1 contrast on the light surface).
+# alone (slots 3, 4 and 5 sit below 3:1 contrast on the light surface, which
+# the validator flags as requiring relief - here, shape plus a legend).
 
-MARKERS = ["o", "s", "^", "D", "v"]
+MARKERS = ["o", "s", "^", "D", "v", "P"]
 
 # Chemical accuracy, in Hartree
 
@@ -81,9 +91,19 @@ CHEMICAL_ACCURACY = 1.6e-3
 ERROR_FLOOR = 1e-14
 
 # Layout strategies in quality order, so the x axis reads as an axis rather
-# than as an alphabetical accident.
+# than as an alphabetical accident. Unknown names sort alphabetically *after*
+# these, so a name missing here does not vanish - it lands at the right-hand
+# end, which is why the earlier list of three put "uniform" past "best" and
+# made the axis read as a scale it was not.
+#
+# Both naming conventions are carried: the arms have been called worst/best and
+# bad/good in different sweeps, and a plot script that only knows one silently
+# mis-sorts the other. The two reference arms bracket the hardware ones - the
+# uniform floor at the left, the ideal ceiling at the right - so the axis reads
+# floor, hardware in quality order, ceiling.
 
-STRATEGY_ORDER = ["worst", "default", "best"]
+STRATEGY_ORDER = ["uniform", "uniform-sector", "worst", "bad", "default",
+                  "good", "best", "ideal"]
 
 # Coverage at or above this means the sampled subspace spanned the entire
 # electron-number sector: the diagonalization is exact FCI and the energy is
@@ -413,6 +433,28 @@ def _panels(df: pd.DataFrame, facet: str):
             for name, sub in df.groupby(facet, sort=True, observed=True)]
 
 
+def _strategies_with(df: pd.DataFrame, column: str) -> list[str]:
+    """The strategy categories that actually have data in ``column``.
+
+    An axis should only reserve a tick for a category it can plot something in.
+    ESP and CWA are properties of an executed circuit, so they are null on
+    every arm that runs no circuit - `uniform`, `uniform-sector`, `ideal`. With
+    the full category list those three became empty columns occupying 60% of
+    the metrics figure, which reads as "the data is missing" rather than "the
+    quantity does not apply here".
+
+    Computed once per figure over the whole frame rather than per panel, so
+    facets stay aligned with each other and remain comparable.
+
+    Falls back to the full list when nothing matches, so an empty column can
+    never produce an axis with no ticks at all.
+    """
+
+    present = [s for s in df["strategy"].cat.categories
+               if df.loc[df["strategy"] == s, column].notna().any()]
+    return present or list(df["strategy"].cat.categories)
+
+
 def _dot_series(ax, sub: pd.DataFrame, ycol: str, group: str, style: dict,
                 strategies: list[str], hollow: bool = False,
                 estimator: str = "mean"):
@@ -488,12 +530,17 @@ def _log_scale_warranted(values) -> bool:
 
 
 def _label_clusters(ax, df: pd.DataFrame, xcol: str, ycol: str,
-                    strategies: list[str]):
+                    strategies: list[str], log_x: bool = True):
     """Name each strategy once, at the centre of where its runs landed.
 
-    Three direct labels instead of a third per-point encoding: in a scatter of
+    Direct labels instead of a third per-point encoding: in a scatter of
     outcome against predicted quality the strategies occupy regions, and saying
     where those regions are is the whole reading of the figure.
+
+    ``log_x`` picks the centre that matches the axis. A geometric mean is right
+    for ESP, which spans decades, and wrong for a coverage fraction - that one
+    is linear and reaches exactly 0 on an arm that spanned nothing, where
+    ``log`` would return -inf and place the label off the canvas.
     """
 
     # Transforms only mean anything once the axis has been laid out.
@@ -506,9 +553,11 @@ def _label_clusters(ax, df: pd.DataFrame, xcol: str, ycol: str,
         if sub.empty:
             continue
 
-        # Geometric centre, matching the log x axis these clusters sit on;
-        # on a linear axis the two centres barely differ at this spread.
-        x = float(np.exp(np.log(sub[xcol]).mean()))
+        positive = sub[sub[xcol] > 0]
+        if log_x and not positive.empty:
+            x = float(np.exp(np.log(positive[xcol]).mean()))
+        else:
+            x = float(sub[xcol].mean())
         y = float(sub[ycol].mean())
 
         # Two strategies whose runs land on top of each other would otherwise
@@ -704,6 +753,13 @@ def plot_quality(df, group, style, out_dir, metric="circuit_esp"):
                         color=style[name][0], marker=style[name][1],
                         s=55, edgecolors=SURFACE, linewidths=0.9, zorder=3)
 
+    # Named here for the same reason as the left panel. Colour and shape carry
+    # the shot budget on both panels, so without these labels the four arms are
+    # indistinguishable in this scatter - and on this figure the arms are the
+    # comparison. They separate along coverage, so the clusters are real.
+    _label_clusters(axes[1], right, "subspace_coverage", "plot_error",
+                    strategies, log_x=False)
+
     axes[1].set_yscale("log")
     axes[1].axhline(CHEMICAL_ACCURACY, color=MUTED, linewidth=1,
                     linestyle="--", zorder=1)
@@ -745,7 +801,6 @@ def plot_layout_metrics(df, group, style, out_dir):
 
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
     groups = _group_values(df, group)
-    strategies = list(df["strategy"].cat.categories)
 
     panels = [
         ("circuit_esp",
@@ -765,7 +820,12 @@ def plot_layout_metrics(df, group, style, out_dir):
 
         # Median, not mean: whenever these metrics do spread, they spread
         # multiplicatively.
-        _dot_series(ax, sub, col, group, style, strategies, estimator="median")
+        #
+        # Ticks only for the arms this metric exists on - the reference arms
+        # execute no circuit, so ESP and CWA are null there by construction
+        # rather than by omission.
+        _dot_series(ax, sub, col, group, style,
+                    _strategies_with(df, col), estimator="median")
 
         if _log_scale_warranted(sub[col]):
             ax.set_yscale("log")
