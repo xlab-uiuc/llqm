@@ -163,9 +163,21 @@ class PECConfig:
     max_overhead: float | None = None   # "maximum overhead for PEC"
     noise_gain:   float | None = None   # "noise gain for PEC"
 
+    # Noise model used to build the quasi-probability representations:
+    #   "local_depolarizing" - one depolarizing channel per gate, rate taken
+    #                          from the backend's reported gate error (Mitiq's
+    #                          built-in representation).
+    #   "pauli_lindblad"     - sparse Pauli-Lindblad model per circuit layer
+    #                          (arXiv:2201.09866), the same model PNA consumes.
+    noise_model: str = "local_depolarizing"
+
+    # Where the Pauli-Lindblad rates come from when noise_model="pauli_lindblad":
+    #   "calibration" - synthesized from reported gate errors (works offline)
+    #   "learned"     - NoiseLearner job on the circuit's layers (real backends)
+    #   "auto"        - learn on real hardware, synthesize otherwise
+    noise_model_source: str = "auto"
+
     # Add more as needed
-    # noise_model_source: list[str]   # "learned" | "from_backend"
-    # representation:     list[str]   # sparse Pauli-Lindblad basis etc.
 
 @dataclass
 class PNAConfig:
