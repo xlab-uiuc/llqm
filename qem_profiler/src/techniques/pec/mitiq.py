@@ -105,7 +105,18 @@ class PEC_Mitiq(QEMTechniqueBase):
         transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, problem)
 
         # -- Learn quasi-probability representations --
-        representations = self._build_representations(transpiled_problem.circuit)
+        noise_model_summary = None
+        if pec_cfg.noise_model == "pauli_lindblad":
+            representations, noise_model_summary = self._build_pl_representations(
+                transpiled_problem.circuit, source=pec_cfg.noise_model_source
+            )
+        elif pec_cfg.noise_model == "local_depolarizing":
+            representations = self._build_representations(transpiled_problem.circuit)
+        else:
+            raise ValueError(
+                f"Unknown PEC noise model {pec_cfg.noise_model!r}, expected "
+                "'local_depolarizing' or 'pauli_lindblad'."
+            )
 
         time_milestones["end_transpilation_representations"] = time.perf_counter()
 
@@ -187,8 +198,74 @@ class PEC_Mitiq(QEMTechniqueBase):
                 "provider": "mitiq",
                 "num_samples": num_samples,
                 "time_milestones": time_milestones,
+                "noise_model": pec_cfg.noise_model,
+                "noise_model_summary": noise_model_summary,
             },
         )
+
+    def _build_pl_representations(
+        self,
+        transpiled_circuit: QuantumCircuit,
+        source: str = "auto",
+        fallback_1q_error: float = 1e-4,
+        fallback_2q_error: float = 1e-2,
+    ) -> tuple[List, dict]:
+        """
+        Build PEC representations from a sparse Pauli-Lindblad noise model.
+
+        This is the model of arXiv:2201.09866 and the one PNA consumes, so a PEC
+        run and a PNA run can be profiled against the *same* noise model rather
+        than against two different approximations of the device.
+
+        The circuit is split into layers (hard cycles); each layer carries a PL
+        channel whose generators are the weight-1 Paulis on its support plus the
+        weight-2 Paulis on its 2q gate edges.  Each layer generator is then
+        attributed to a single gate, and that gate's sub-model is inverted
+        exactly (Walsh-Hadamard transform of its Pauli fidelities) to give the
+        quasi-probability representation Mitiq samples from.
+
+        Compared with :meth:`_build_representations`, the difference is what the
+        rates mean: one uniform depolarizing rate per gate there, versus up to 15
+        independent rates per edge here.  With ``source="calibration"`` the rates
+        are still synthesized from reported gate errors and so carry no
+        correlated-noise information; ``source="learned"`` runs the IBM noise
+        learner and is the real protocol.
+
+        Args:
+            transpiled_circuit: Circuit transpiled to the backend's native gates
+            source: "calibration", "learned", or "auto"
+            fallback_1q_error: Default error for 1-qubit gates without calibration
+            fallback_2q_error: Default error for 2-qubit gates without calibration
+
+        Returns:
+            ``(representations, summary)`` where summary describes the model and
+            is worth keeping in the result metadata.
+        """
+        from qem_profiler.src.techniques.noise import build_pauli_lindblad_model
+
+        model = build_pauli_lindblad_model(
+            self.backend_info,
+            transpiled_circuit,
+            source=source,
+            fallback_1q_error=fallback_1q_error,
+            fallback_2q_error=fallback_2q_error,
+        )
+        summary = model.summary()
+        logger.info(
+            "PEC noise model: %d layers, %d generators, gamma=%.4g (source=%s)",
+            summary["num_layers"], summary["num_generators"],
+            summary["gamma"], summary["source"],
+        )
+        if summary["dropped_rate"] > 0:
+            logger.warning(
+                "%.3g of the model's rate mass is not gate-local and was dropped "
+                "from the PEC representations; PNA can still use the full model.",
+                summary["dropped_rate"],
+            )
+
+        representations = model.to_mitiq_representations()
+        logger.info("Total representations: %d", len(representations))
+        return representations, summary
 
     def _build_representations(
         self,
