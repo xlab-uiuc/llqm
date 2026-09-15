@@ -185,8 +185,8 @@ class PNAConfig:
     """PNA Parameters"""
     # qiskit-addon-pna parameters
     # https://qiskit.github.io/qiskit-addon-pna/
-    max_err_terms:   int = 1_000            # max terms of each anti-noise generator while propagating
-    max_obs_terms:   int = 1_000            # max terms of the noise-mitigating observable
+    max_err_terms:   int = 10_000            # max terms of each anti-noise generator while propagating
+    max_obs_terms:   int = 10_000            # max terms of the noise-mitigating observable
     search_step:     int = 4                # speeds up the largest-term search by search_step**3
     atol:            float = 1e-8           # terms below this are dropped while propagating
     num_processes:   int = 1                # worker processes (spawned, needs a __main__ guard)
