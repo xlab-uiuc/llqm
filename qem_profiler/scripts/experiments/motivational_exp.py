@@ -61,7 +61,7 @@ qasm_programs_list = "/home/ayushb/Github/xlab/llqm/qem_profiler/experiments/pro
 # Sampling interval in seconds
 profiler_interval_s = 1.0
 # Directory to store profiling CSV files
-profiler_output_dir_base = "out"
+profiler_output_dir_base = "/home/ayushb/data/motivational_experiments"
 # Enable/disable specific collectors
 profiler_use_perf = True
 profiler_use_pcm = True
