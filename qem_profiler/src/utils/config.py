@@ -64,6 +64,7 @@ class QEMProvider:
         ZNE = "mitiq_zne"
         PEC = "mitiq_pec"
         REM = "mitiq_rem"
+        PNA = "mitiq_pna"
 
     class Qiskit(str, Enum):
         """Supported Qiskit techniques."""
@@ -181,8 +182,31 @@ class PECConfig:
 
 @dataclass
 class PNAConfig:
+    """PNA Parameters"""
+    # qiskit-addon-pna parameters
+    # https://qiskit.github.io/qiskit-addon-pna/
+    max_err_terms:   int = 1_000            # max terms of each anti-noise generator while propagating
+    max_obs_terms:   int = 1_000            # max terms of the noise-mitigating observable
+    search_step:     int = 4                # speeds up the largest-term search by search_step**3
+    atol:            float = 1e-8           # terms below this are dropped while propagating
+    num_processes:   int = 1                # worker processes (spawned, needs a __main__ guard)
+    batch_size:      int = 1                # generators applied to the observable per batch
+    mp_start_method: str | None = "spawn"   # multiprocessing start method
+    print_progress:  bool = False           # print propagation progress
+
+    # Measure only this many largest-|coeff| terms of the noise-mitigating observable (None = all)
+    num_terms_to_measure: int | None = None
+
+    # Where the Pauli-Lindblad rates come from:
+    #   "calibration" - synthesized from reported gate errors (works offline)
+    #   "learned"     - NoiseLearner job on the circuit's layers (real backends)
+    #   "auto"        - learn on real hardware, synthesize otherwise
+    noise_model_source: str = "calibration"
+    fallback_1q_error:  float = 1e-4            # gate error for 1q gates without calibration
+    fallback_2q_error:  float = 1e-2            # gate error for 2q gates without calibration
+    idle_qubit_rate:    float | None = None     # weight-1 rate added to idle qubits in a layer
+
     # Add more as needed
-    pass
 
 TechniqueConfigType: TypeAlias = ZNEConfig | PECConfig | PNAConfig
 
