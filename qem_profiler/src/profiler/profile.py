@@ -14,7 +14,7 @@ from multiprocessing.process import BaseProcess
 from .perf import PerfStatCollector
 from .gpu import NvidiaSmiCollector
 from .nsight import NsightSystemsCollector
-from .intel import IntelPcmCollector
+from .intel import IntelPcmCollector, IntelMemBandwidthCollector
 from .amd import AmdUProfCollector
 from .arm import GraceScfCollector
 from .psutil import PSUtilCollector
@@ -230,7 +230,7 @@ def load_defaults(
         rprof (ResourceProfiler): Resource profiler to configure
         use_perf (bool, optional): Determines if perf profiler is used. Defaults to True.
         use_gpu (bool, optional): Determines if GPU profiler is used. Defaults to True.
-        use_pcm (bool, optional): Determines if IntelPCM is used. Defaults to True.
+        use_pcm (bool, optional): Determines if IntelPCM and the Intel memory-bandwidth collector are used. Defaults to True.
         use_uprof (bool, optional): Determines if AMD uprof is used. Defaults to True.
         use_scf (bool, optional): Determines if the Grace SCF memory-bandwidth collector is used. Defaults to True.
         use_nsight (bool, optional): Determines if Nsight Systems is used. Defaults to False.
@@ -258,9 +258,13 @@ def load_defaults(
         logging.info(f"  [+] Nsight Systems: CUDA trace + GPU metrics (post-stop summary)")
 
     if rprof.cpu_vendor == CPUVendor.INTEL and use_pcm:
-        pcm = IntelPcmCollector(int(rprof.interval_s), rprof.output_dir)
+        pcm = IntelPcmCollector(rprof.interval_s, rprof.output_dir)
         rprof.load(pcm)
         logging.info(f"  [+] Intel PCM: uncore metrics every {rprof.interval_s}s")
+
+        membw = IntelMemBandwidthCollector(rprof.interval_s, rprof.output_dir)
+        rprof.load(membw)
+        logging.info(f"  [+] Intel memory bandwidth every {rprof.interval_s}s")
 
     elif rprof.cpu_vendor == CPUVendor.AMD and use_uprof:
         uprof = AmdUProfCollector(rprof.interval_s, rprof.output_dir)
