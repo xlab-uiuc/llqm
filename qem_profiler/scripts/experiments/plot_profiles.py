@@ -35,6 +35,9 @@ COL_NAMES = {
     "gpu0_bar1_used_mib": ("GPU BAR1 Memory Used",     "MiB"),
     "gpu0_pcie_rx_mbs":   ("GPU PCIe RX Bandwidth",   "MB/s"),
     "gpu0_pcie_tx_mbs":   ("GPU PCIe TX Bandwidth",   "MB/s"),
+    "intel_mem_rd_mbs":    ("Memory Read Bandwidth",   "MB/s"),
+    "intel_mem_wr_mbs":    ("Memory Write Bandwidth",  "MB/s"),
+    "intel_mem_total_mbs": ("Memory Total Bandwidth",  "MB/s"),
 }
 
 # Number of values to consider in the running average
@@ -191,6 +194,11 @@ def report_stats(csv_paths: list[Path], output_dir: Path | None = None):
         stats_str += f"MPKI: {mpki:.2f}\n"
         stats_str += f"Estimated DRAM Traffic: {total_bytes} bytes ({total_bytes / 1e9:.3f} GB)\n"
         stats_str += f"Arithmetic Intensity: {ai:.4f} insn/byte\n"
+
+        # Measured DRAM bandwidth (Intel memory-bandwidth collector)
+        if 'intel_mem_total_mbs' in data.columns and data['intel_mem_total_mbs'].notna().any():
+            bw = data['intel_mem_total_mbs']
+            stats_str += f"Memory Bandwidth (mean / peak): {bw.mean():.1f} / {bw.max():.1f} MB/s\n"
 
         print(stats_str)
 
