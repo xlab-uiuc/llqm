@@ -1,0 +1,218 @@
+"""
+Propagated Noise Absorption (PNA) technique.
+
+PNA takes a sparse Pauli-Lindblad noise model of every entangling layer,
+propagates the inverse of that noise forward through the rest of the circuit,
+and absorbs it into the observable. Measuring the resulting noise-mitigating
+observable on the unmodified noisy circuit estimates the noise-free
+expectation value of the original observable.
+
+Two provider backends:
+  - IBM:   Uses qiskit-addon-pna with the shared Pauli-Lindblad noise model
+  - Mitiq: Not available (Mitiq has no PNA module)
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+
+import numpy as np
+from qiskit.circuit import QuantumCircuit
+from qiskit.quantum_info import SparsePauliOp
+from qiskit_ibm_runtime import EstimatorOptions
+from qiskit_addon_pna import generate_noise_mitigating_observable
+
+from qem_profiler.src.utils.helpers import fidelity_calculation
+from qem_profiler.src.workloads.base import GeneratedProblem
+from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult, REMTechniqueBase
+from qem_profiler.src.techniques.noise import build_pauli_lindblad_model
+from qem_profiler.src.backends.ibm import IBMBackendProvider
+from qem_profiler.src.utils.config import QEMProvider, QEMTechnique, PNAConfig
+
+logger = logging.getLogger(__name__)
+
+
+class PNA_IBM(QEMTechniqueBase):
+    """PNA via qiskit-addon-pna (works with local backends / simulators).
+
+    Requires a Pauli-Lindblad noise model of the circuit's layers.
+
+    NOTE: qiskit-addon-pna spawns worker processes, so the calling script
+    must run this inside an ``if __name__ == "__main__":`` guard.
+    """
+
+    def run(
+        self,
+        problem: GeneratedProblem,
+    ) -> MitigatedResult:
+
+        # Required Mitigation
+        assert(self.config.technique == QEMTechnique.PNA)
+        assert(self.config.provider == QEMProvider.Qiskit.PNA)
+        assert(self.config.technique in self.backend_info.supported_qem_techniques)
+        assert(self.config.provider in self.backend_info.supported_qem_techniques[self.config.technique])
+        assert isinstance(self.config.technique_config, PNAConfig)
+
+        time_milestones = {}
+
+        pna_cfg = self.config.technique_config
+        rem_cfg = self.config.rem_config
+
+        time_milestones["start_transpilation"] = time.perf_counter()
+        # -- Get transpiled circuit --
+        transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, problem)
+        time_milestones["end_transpilation"] = time.perf_counter()
+
+        time_milestones["start_noise_model"] = time.perf_counter()
+        # -- Build the Pauli-Lindblad noise model --
+        model = build_pauli_lindblad_model(
+            self.backend_info,
+            transpiled_problem.circuit,
+            source=pna_cfg.noise_model_source,
+            fallback_1q_error=pna_cfg.fallback_1q_error,
+            fallback_2q_error=pna_cfg.fallback_2q_error,
+            idle_qubit_rate=pna_cfg.idle_qubit_rate,
+        )
+        noise_model_summary = model.summary()
+        time_milestones["end_noise_model"] = time.perf_counter()
+
+        time_milestones["start_propagation"] = time.perf_counter()
+        # -- Absorb the inverse noise into the observable --
+        mitigating_observable = self._generate_mitigating_observable(
+            model.to_noisy_circuit(), transpiled_problem.observable, pna_cfg
+        )
+        measured_observable, truncated_one_norm = self._truncate_observable(
+            mitigating_observable, pna_cfg.num_terms_to_measure
+        )
+        time_milestones["end_propagation"] = time.perf_counter()
+
+        logger.info(f"Mitigating observable has {len(mitigating_observable)} terms, "
+                    f"measuring {len(measured_observable)} (truncated 1-norm {truncated_one_norm})")
+
+        results = []
+
+        def estimator_executor(observable: SparsePauliOp) -> float:
+            """Execute the transpiled circuit and return the expectation value of the observable."""
+            updated_problem = GeneratedProblem(
+                config=transpiled_problem.config,
+                circuit=transpiled_problem.circuit,
+                observable=observable,
+                ideal_bitstring=transpiled_problem.ideal_bitstring,
+                ideal_measurement_value=transpiled_problem.ideal_measurement_value,
+                extra_params=transpiled_problem.extra_params,
+            )
+
+            options = EstimatorOptions()
+            result = REMTechniqueBase.call_method(self.backend_info, rem_cfg, updated_problem, options)
+            results.append(result)
+            return result.measurement_value
+
+        time_milestones["start_executions"] = time.perf_counter()
+
+        # Raw unmitigated value
+        raw_value = estimator_executor(transpiled_problem.observable)
+        results.pop(0)
+
+        mitigated_value = estimator_executor(measured_observable)
+
+        time_milestones["end_executions"] = time.perf_counter()
+
+        logger.info(f"Unmitigated value: {raw_value}")
+        logger.info(f"Mitigated value: {mitigated_value}")
+
+        # Calculate fidelity value compared to the ideal value
+        result_fidelity = fidelity_calculation(
+            transpiled_problem.ideal_measurement_value,
+            mitigated_value
+        )
+
+        return MitigatedResult(
+            technique_provider=self.config.provider,
+            config=self.config,
+            results=results,
+            mitigated_value=mitigated_value,
+            raw_value=raw_value,
+            std_error=results[0].raw_result.data.stds,
+            mitigated_fidelity=result_fidelity,
+            num_circuits_executed=len(results),
+            total_shots=len(results) * transpiled_problem.config.shots,
+            metadata={
+                "technique": "pna",
+                "provider": "ibm",
+                "noise_model_source": noise_model_summary["source"],
+                "noise_model_summary": noise_model_summary,
+                "observable_terms": len(transpiled_problem.observable),
+                "mitigating_observable_terms": len(mitigating_observable),
+                "measured_terms": len(measured_observable),
+                "measured_one_norm": float(np.abs(measured_observable.coeffs).sum()),
+                "truncated_one_norm": truncated_one_norm,
+                "time_milestones": time_milestones,
+                "rem": rem_cfg.enabled,
+            },
+        )
+
+    def _generate_mitigating_observable(
+        self,
+        noisy_circuit: QuantumCircuit,
+        observable: SparsePauliOp,
+        pna_cfg: PNAConfig,
+    ) -> SparsePauliOp:
+        """
+        Propagate the inverse of the noise model into the observable.
+
+        Args:
+            noisy_circuit: Circuit with PauliLindbladError instructions after each layer
+            observable: Observable laid out on the transpiled circuit
+            pna_cfg: PNA parameters passed to qiskit-addon-pna
+
+        Returns:
+            The noise-mitigating observable
+        """
+        # qiskit-addon-pna only accepts real coefficients
+        coeffs = np.asarray(observable.coeffs)
+        if not np.allclose(coeffs.imag, 0.0):
+            raise ValueError("PNA needs an observable with real coefficients.")
+        observable = SparsePauliOp(observable.paulis, coeffs.real)
+
+        max_obs_terms = pna_cfg.max_obs_terms
+        if max_obs_terms < len(observable):
+            logger.warning(f"max_obs_terms={max_obs_terms} is smaller than the observable "
+                           f"({len(observable)} terms), raising it.")
+            max_obs_terms = len(observable)
+
+        return generate_noise_mitigating_observable(
+            noisy_circuit,
+            observable,
+            max_err_terms=pna_cfg.max_err_terms,
+            max_obs_terms=max_obs_terms,
+            search_step=pna_cfg.search_step,
+            num_processes=pna_cfg.num_processes,
+            print_progress=pna_cfg.print_progress,
+            atol=pna_cfg.atol,
+            batch_size=pna_cfg.batch_size,
+            mp_start_method=pna_cfg.mp_start_method,
+        )
+
+    def _truncate_observable(
+        self,
+        observable: SparsePauliOp,
+        num_terms: int | None,
+    ) -> tuple[SparsePauliOp, float]:
+        """
+        Keep the largest-magnitude terms of the observable.
+
+        Args:
+            observable: Observable to truncate
+            num_terms: Number of terms to keep, None keeps all of them
+
+        Returns:
+            ``(truncated_observable, truncated_one_norm)`` where the second value
+            is the 1-norm of the dropped coefficients.
+        """
+        if num_terms is None or len(observable) <= num_terms:
+            return observable, 0.0
+
+        order = np.argsort(np.abs(observable.coeffs))[::-1]
+        kept, dropped = order[:num_terms], order[num_terms:]
+        return observable[kept], float(np.abs(observable.coeffs[dropped]).sum())
