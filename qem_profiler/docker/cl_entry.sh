@@ -12,35 +12,39 @@ export PATH=$PATH:/opt/AMDuProf_5.3-518/bin
 
 sleep 180
 
-# Load the AMD uncore module for profiling
+# Load the Intel MSR module for profiling
 
-sudo modprobe amd_uncore
+sudo modprobe msr
 
 # Change the paranoid mode for the profiler
 
 echo -1 | sudo tee /proc/sys/kernel/perf_event_paranoid
-
-# Make sure our programs are up to date
-
-sudo git -C /local/qasm pull 
 
 # Pull to make sure we have the latest code
 
 sudo git pull
 
 # Next, execute the benchmark script
+#
+# Any arguments passed to this script are forwarded verbatim to
+# motivational_exp.py, so the CloudLab profile controls the experiment
+# without this file having to change. With no arguments, fall back to the
+# original hardcoded pna_exp.py invocation.
 
-sudo /local/llqm/qem_profiler/venv/bin/python3 scripts/pna_exp.py --simulate --path-file /local/qasm/progs_small.txt
-
-# Rename the results directory with the current timestamp
-
-timestamp=$(date +"%Y%m%d_%H%M%S")
-sudo mv /local/llqm/qem_profiler/pdata /local/llqm/qem_profiler/results_$timestamp
+if [ "$#" -gt 0 ]; then
+    sudo /local/llqm/qem_profiler/venv/bin/python3 scripts/experiments/motivational_exp.py --out-dir /local/logs --api-key /local/apikey.json "$@"
+else
+    echo "No arguments provided, exiting"
+    exit 1
+fi
 
 # Copy output to results directory
 
-sudo cp /tmp/startup.log /local/llqm/qem_profiler/results_$timestamp/startup.log
+sudo cp /tmp/startup.log /local/logs/startup.log
+
+timestamp=$(date +"%Y%m%d_%H%M%S")
+sudo mv /local/logs /local/logs_$timestamp
 
 # Finally, upload results to google drive using rclone
 
-sudo rclone --config /local/rclone.conf copy /local/llqm/qem_profiler/results_$timestamp "gdrive:/CloudlabData/" --drive-root-folder-id 1ppUZKk9mVAe9xajezhQRMEnlQbfppxsD
+sudo rclone --config /local/rclone.conf copy /local/logs_$timestamp "gdrive:/CloudlabData/" --drive-root-folder-id 1ppUZKk9mVAe9xajezhQRMEnlQbfppxsD
