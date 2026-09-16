@@ -28,6 +28,10 @@ sudo chown root:root -R /local/llqm
 
 sudo git pull
 
+# General networking info
+
+{ date; ip -4 route; ip -6 route; ip addr; getent ahosts globalcatalog.cloud.ibm.com; } | sudo tee /local/logs/net_pre.txt
+
 # Next, execute the benchmark script
 #
 # Any arguments passed to this script are forwarded verbatim to
