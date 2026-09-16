@@ -340,12 +340,23 @@ class PerfStatCollector(BaseProfiler):
             logging.error("No stderr stream from perf")
             return
         
+        # perf reports problems (unsupported events, read errors, ...) on the
+        # same stream as the counts, so surface them instead of dropping them.
+        warned_events: set[str] = set()
+        unparsed_logged = 0
+
         try:
             for line in self._proc.stderr:
                 m = self._LINE_RE.match(line)
                 if not m:
+                    if line.strip() and not line.lstrip().startswith("#") and unparsed_logged < 20:
+                        logger.warning(f"  [!] perf: {line.rstrip()}")
+                        unparsed_logged += 1
                     continue
                 ts, raw_val, raw_event = m.group(1), m.group(2), m.group(3)
+                if raw_val.startswith("<") and raw_event not in warned_events:
+                    logger.warning(f"  [!] perf event '{raw_event}' is {raw_val}")
+                    warned_events.add(raw_event)
                 event = self._normalize_event(raw_event)
                 if event.removeprefix(self.PREFIX) not in self.EVENTS:
                     continue

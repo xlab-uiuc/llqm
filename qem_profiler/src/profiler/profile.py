@@ -222,6 +222,7 @@ def load_defaults(
     use_uprof: bool = False,
     use_scf: bool = False,
     use_nsight: bool = False,
+    use_pcm_core: bool = False,
 ):
     """
     Configures the given resource profiler with the default values.
@@ -234,6 +235,10 @@ def load_defaults(
         use_uprof (bool, optional): Determines if AMD uprof is used. Defaults to True.
         use_scf (bool, optional): Determines if the Grace SCF memory-bandwidth collector is used. Defaults to True.
         use_nsight (bool, optional): Determines if Nsight Systems is used. Defaults to False.
+        use_pcm_core (bool, optional): With use_pcm, also run the main 'pcm' tool for core/socket
+            metrics. Off by default: 'pcm' claims every core PMU counter on each CPU, which leaves
+            the per-process perf collector permanently <not counted>. The memory-bandwidth
+            collector (pcm-memory) only uses uncore counters and is unaffected. Defaults to False.
     """
 
     interval_ms = int(rprof.interval_s * 1000)
@@ -258,9 +263,12 @@ def load_defaults(
         logging.info(f"  [+] Nsight Systems: CUDA trace + GPU metrics (post-stop summary)")
 
     if rprof.cpu_vendor == CPUVendor.INTEL and use_pcm:
-        pcm = IntelPcmCollector(rprof.interval_s, rprof.output_dir)
-        rprof.load(pcm)
-        logging.info(f"  [+] Intel PCM: uncore metrics every {rprof.interval_s}s")
+        if use_pcm_core:
+            if use_perf:
+                logging.warning("  [!] pcm and perf both enabled: perf hardware counters will be <not counted>.")
+            pcm = IntelPcmCollector(rprof.interval_s, rprof.output_dir)
+            rprof.load(pcm)
+            logging.info(f"  [+] Intel PCM: core/socket metrics every {rprof.interval_s}s")
 
         membw = IntelMemBandwidthCollector(rprof.interval_s, rprof.output_dir)
         rprof.load(membw)
