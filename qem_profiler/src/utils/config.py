@@ -197,7 +197,18 @@ class PNAConfig:
     # Measure only this many largest-|coeff| terms of the noise-mitigating observable (None = all)
     num_terms_to_measure: int | None = None
 
-    # Where the Pauli-Lindblad rates come from:
+    # Noise model whose inverse is propagated into the observable:
+    #   "pauli_lindblad"     - sparse Pauli-Lindblad model per circuit layer
+    #                          (arXiv:2201.09866), the same model PEC can consume.
+    #   "local_depolarizing" - one depolarizing channel per gate (Mitiq's model,
+    #                          rewritten in Pauli-Lindblad form).
+    noise_model: str = "pauli_lindblad"
+
+    # Noise level of every gate when noise_model="local_depolarizing"
+    # (None = each gate's reported gate error, matching PEC_Mitiq)
+    depolarizing_noise_level: float | None = None
+
+    # Where the Pauli-Lindblad rates come from when noise_model="pauli_lindblad":
     #   "calibration" - synthesized from reported gate errors (works offline)
     #   "learned"     - NoiseLearner job on the circuit's layers (real backends)
     #   "auto"        - learn on real hardware, synthesize otherwise
