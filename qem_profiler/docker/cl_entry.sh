@@ -22,7 +22,7 @@ echo -1 | sudo tee /proc/sys/kernel/perf_event_paranoid
 
 # Pull to make sure we have the latest code
 
-sudo git pull
+git pull
 
 # Next, execute the benchmark script
 #
