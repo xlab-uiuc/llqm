@@ -32,6 +32,10 @@ sudo git pull
 # original hardcoded pna_exp.py invocation.
 
 if [ "$#" -gt 0 ]; then
+    # Record the arguments from the profile alongside the results
+    sudo mkdir -p /local/logs
+    printf '%s\n' "$*" | sudo tee /local/logs/args.txt > /dev/null
+
     sudo /local/llqm/qem_profiler/venv/bin/python3 /local/llqm/qem_profiler/scripts/experiments/motivational_exp.py --output-dir /local/logs --api-file /local/apikey.json "$@"
 else
     echo "No arguments provided, exiting"
@@ -40,7 +44,7 @@ fi
 
 # Copy output to results directory
 
-sudo cp /tmp/startup.log /local/logs/startup.log
+sudo cp /tmp/startup.log /local/logs/startup.log || true
 
 timestamp=$(date +"%Y%m%d_%H%M%S")
 sudo mv /local/logs /local/logs_$timestamp
