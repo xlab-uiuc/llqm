@@ -20,9 +20,13 @@ sudo modprobe msr
 
 echo -1 | sudo tee /proc/sys/kernel/perf_event_paranoid
 
+# Change ownership to remove git permission issue
+
+sudo chown root:root -R /local/llqm
+
 # Pull to make sure we have the latest code
 
-git pull
+sudo git pull
 
 # Next, execute the benchmark script
 #
