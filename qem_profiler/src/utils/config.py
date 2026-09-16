@@ -197,6 +197,18 @@ class PNAConfig:
     # Measure only this many largest-|coeff| terms of the noise-mitigating observable (None = all)
     num_terms_to_measure: int | None = None
 
+    # Pauli twirling of the executed circuit with samplomatic, so the noise is Pauli like the model
+    # The problem's shots are split evenly across the twirls
+    num_twirls:        int = 0              # twirl randomizations, 0 runs the circuit untwirled
+    twirling_strategy: str = "active"       # "active", "active_accum", "active_circuit" or "all"
+    twirling_seed:     int | None = None    # seed for drawing the twirls
+
+    # Pauli twirling of the executed circuit with samplomatic, so the noise is Pauli like the model
+    # The problem's shots are split evenly across the twirls
+    num_twirls:        int = 0              # twirl randomizations, 0 runs the circuit untwirled
+    twirling_strategy: str = "active"       # "active", "active_accum", "active_circuit" or "all"
+    twirling_seed:     int | None = None    # seed for drawing the twirls
+
     # Noise model whose inverse is propagated into the observable:
     #   "pauli_lindblad"     - sparse Pauli-Lindblad model per circuit layer
     #                          (arXiv:2201.09866), the same model PEC can consume.

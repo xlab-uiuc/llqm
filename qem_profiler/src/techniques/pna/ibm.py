@@ -7,6 +7,10 @@ and absorbs it into the observable. Measuring the resulting noise-mitigating
 observable on the unmodified noisy circuit estimates the noise-free
 expectation value of the original observable.
 
+The executed circuit can optionally be Pauli twirled with samplomatic, which
+turns non-Pauli noise (such as thermal relaxation) into the Pauli noise the
+model describes.
+
 Two provider backends:
   - IBM:   Uses qiskit-addon-pna with the shared Pauli-Lindblad noise model
   - Mitiq: Not available (Mitiq has no PNA module)
@@ -14,14 +18,17 @@ Two provider backends:
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
 
 import numpy as np
+import samplomatic
 from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 from qiskit_ibm_runtime import EstimatorOptions
 from qiskit_addon_pna import generate_noise_mitigating_observable
+from samplomatic.transpiler import generate_boxing_pass_manager
 
 from qem_profiler.src.utils.helpers import fidelity_calculation
 from qem_profiler.src.workloads.base import GeneratedProblem
@@ -32,7 +39,7 @@ from qem_profiler.src.techniques.noise import (
     build_pauli_lindblad_model,
 )
 from qem_profiler.src.backends.ibm import IBMBackendProvider
-from qem_profiler.src.utils.config import QEMProvider, QEMTechnique, PNAConfig
+from qem_profiler.src.utils.config import QEMProvider, QEMTechnique, PNAConfig, ProblemConfig
 
 logger = logging.getLogger(__name__)
 
@@ -87,13 +94,24 @@ class PNA_IBM(QEMTechniqueBase):
         logger.info(f"Mitigating observable has {len(mitigating_observable)} terms, "
                     f"measuring {len(measured_observable)} (truncated 1-norm {truncated_one_norm})")
 
+        time_milestones["start_twirling"] = time.perf_counter()
+        # -- Pauli twirl the executed circuit --
+        circuits = self._twirl_circuit(transpiled_problem.circuit, pna_cfg)
+        time_milestones["end_twirling"] = time.perf_counter()
+
+        # The problem's shots are split evenly across the twirls
+        shots_config = dataclasses.replace(
+            transpiled_problem.config,
+            shots=max(1, transpiled_problem.config.shots // len(circuits)),
+        )
+
         results = []
 
-        def estimator_executor(observable: SparsePauliOp) -> float:
-            """Execute the transpiled circuit and return the expectation value of the observable."""
+        def estimator_executor(circuit: QuantumCircuit, observable: SparsePauliOp, config: ProblemConfig) -> float:
+            """Execute a circuit and return the expectation value of the observable."""
             updated_problem = GeneratedProblem(
-                config=transpiled_problem.config,
-                circuit=transpiled_problem.circuit,
+                config=config,
+                circuit=circuit,
                 observable=observable,
                 ideal_bitstring=transpiled_problem.ideal_bitstring,
                 ideal_measurement_value=transpiled_problem.ideal_measurement_value,
@@ -108,15 +126,22 @@ class PNA_IBM(QEMTechniqueBase):
         time_milestones["start_executions"] = time.perf_counter()
 
         # Raw unmitigated value
-        raw_value = estimator_executor(transpiled_problem.observable)
-        results.pop(0)
+        raw_value = float(np.mean([
+            estimator_executor(circuit, transpiled_problem.observable, shots_config) for circuit in circuits
+        ]))
+        results.clear()
 
-        mitigated_value = estimator_executor(measured_observable)
+        mitigated_value = float(np.mean([
+            estimator_executor(circuit, measured_observable, shots_config) for circuit in circuits
+        ]))
 
         time_milestones["end_executions"] = time.perf_counter()
 
         logger.info(f"Unmitigated value: {raw_value}")
         logger.info(f"Mitigated value: {mitigated_value}")
+
+        # Standard error of the mean over the twirls
+        std_error = float(np.sqrt(np.sum([np.square(result.raw_result.data.stds) for result in results]))) / len(results)
 
         # Calculate fidelity value compared to the ideal value
         result_fidelity = fidelity_calculation(
@@ -130,10 +155,10 @@ class PNA_IBM(QEMTechniqueBase):
             results=results,
             mitigated_value=mitigated_value,
             raw_value=raw_value,
-            std_error=results[0].raw_result.data.stds,
+            std_error=std_error,
             mitigated_fidelity=result_fidelity,
             num_circuits_executed=len(results),
-            total_shots=len(results) * transpiled_problem.config.shots,
+            total_shots=len(results) * shots_config.shots,
             metadata={
                 "technique": "pna",
                 "provider": "ibm",
@@ -145,6 +170,8 @@ class PNA_IBM(QEMTechniqueBase):
                 "measured_terms": len(measured_observable),
                 "measured_one_norm": float(np.abs(measured_observable.coeffs).sum()),
                 "truncated_one_norm": truncated_one_norm,
+                "num_twirls": pna_cfg.num_twirls,
+                "twirling_strategy": pna_cfg.twirling_strategy if pna_cfg.num_twirls > 0 else None,
                 "time_milestones": time_milestones,
                 "rem": rem_cfg.enabled,
             },
@@ -256,3 +283,37 @@ class PNA_IBM(QEMTechniqueBase):
         order = np.argsort(np.abs(observable.coeffs))[::-1]
         kept, dropped = order[:num_terms], order[num_terms:]
         return observable[kept], float(np.abs(observable.coeffs[dropped]).sum())
+
+    def _twirl_circuit(
+        self,
+        circuit: QuantumCircuit,
+        pna_cfg: PNAConfig,
+    ) -> list[QuantumCircuit]:
+        """
+        Pauli twirl the circuit's gate layers with samplomatic.
+
+        Args:
+            circuit: Transpiled circuit to twirl
+            pna_cfg: PNA parameters with the number of twirls and the twirling strategy
+
+        Returns:
+            One circuit per twirl randomization, or just the circuit when twirling is disabled
+        """
+        if pna_cfg.num_twirls <= 0:
+            return [circuit]
+
+        # Only the gates are twirled, the estimator measures the observable itself
+        boxed_circuit = generate_boxing_pass_manager(
+            enable_gates=True,
+            enable_measures=False,
+            twirling_strategy=pna_cfg.twirling_strategy,
+        ).run(circuit)
+        template, samplex = samplomatic.build(boxed_circuit)
+
+        if template.num_parameters == 0:
+            logger.warning("Circuit has no layers to twirl, running it untwirled.")
+            return [circuit]
+
+        samples = samplex.sample(samplex.inputs(), num_randomizations=pna_cfg.num_twirls, rng=pna_cfg.twirling_seed)
+        parameter_values = np.asarray(samples["parameter_values"]).reshape(-1, template.num_parameters)
+        return [template.assign_parameters(values) for values in parameter_values]
