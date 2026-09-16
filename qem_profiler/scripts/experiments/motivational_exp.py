@@ -224,7 +224,23 @@ def parse_args():
     parser.add_argument("--profiler-runs", action="store_true", default=False, help="Enable the mitiq runs with the profiler")
     parser.add_argument("--unmitigated", action="store_true", default=False, help="Enable the unmitigated runs")
     parser.add_argument("--measurement-mitigated", action="store_true", default=False, help="Enable the measurement mitigated runs")
+    parser.add_argument("--noise-model", type=str, default=None, choices=["local_depolarizing", "pauli_lindblad"], help="Noise model used by PEC (Mitiq) and PNA. Defaults to each technique's config default.")
+    parser.add_argument("--noise-model-source", type=str, default=None, choices=["calibration", "learned", "auto"], help="Where Pauli-Lindblad rates come from when --noise-model=pauli_lindblad. Defaults to each technique's config default.")
     return parser.parse_args()
+
+
+def noise_model_kwargs(args) -> dict:
+    """
+    Builds the noise model overrides for PECConfig/PNAConfig from the command-line arguments,
+    leaving out any option that was not given so the config defaults apply.
+    """
+
+    kwargs = {}
+    if args.noise_model is not None:
+        kwargs["noise_model"] = args.noise_model
+    if args.noise_model_source is not None:
+        kwargs["noise_model_source"] = args.noise_model_source
+    return kwargs
 
 if __name__ == "__main__":
 
@@ -660,7 +676,8 @@ if __name__ == "__main__":
                     technique=QEMTechnique.PEC,
                     provider=QEMProvider.Mitiq.PEC,
                     technique_config=PECConfig(
-                        max_num_samples=100
+                        max_num_samples=100,
+                        **noise_model_kwargs(args)
                     ),
                     rem_config=REMConfig(
                         enabled=False,
@@ -715,7 +732,8 @@ if __name__ == "__main__":
                     technique=QEMTechnique.PEC,
                     provider=QEMProvider.Mitiq.PEC,
                     technique_config=PECConfig(
-                        max_num_samples=100
+                        max_num_samples=100,
+                        **noise_model_kwargs(args)
                     ),
                     rem_config=REMConfig(
                         enabled=False,
@@ -778,7 +796,8 @@ if __name__ == "__main__":
                     technique_config=PNAConfig(
                         max_err_terms=10_000,
                         max_obs_terms=10_000,
-                        num_processes=8
+                        num_processes=8,
+                        **noise_model_kwargs(args)
                     ),
                     rem_config=REMConfig(
                         enabled=False,
@@ -835,7 +854,8 @@ if __name__ == "__main__":
                     technique_config=PNAConfig(
                         max_err_terms=10_000,
                         max_obs_terms=10_000,
-                        num_processes=8
+                        num_processes=8,
+                        **noise_model_kwargs(args)
                     ),
                     rem_config=REMConfig(
                         enabled=False,
