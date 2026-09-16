@@ -32,7 +32,7 @@ sudo git pull
 # original hardcoded pna_exp.py invocation.
 
 if [ "$#" -gt 0 ]; then
-    sudo /local/llqm/qem_profiler/venv/bin/python3 scripts/experiments/motivational_exp.py --output-dir /local/logs --api-file /local/apikey.json "$@"
+    sudo /local/llqm/qem_profiler/venv/bin/python3 /local/llqm/qem_profiler/scripts/experiments/motivational_exp.py --output-dir /local/logs --api-file /local/apikey.json "$@"
 else
     echo "No arguments provided, exiting"
     exit 1
