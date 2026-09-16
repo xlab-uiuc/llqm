@@ -197,6 +197,12 @@ class PNAConfig:
     # Measure only this many largest-|coeff| terms of the noise-mitigating observable (None = all)
     num_terms_to_measure: int | None = None
 
+    # Pauli twirling of the executed circuit with samplomatic, so the noise is Pauli like the model
+    # The problem's shots are split evenly across the twirls
+    num_twirls:        int = 0              # twirl randomizations, 0 runs the circuit untwirled
+    twirling_strategy: str = "active"       # "active", "active_accum", "active_circuit" or "all"
+    twirling_seed:     int | None = None    # seed for drawing the twirls
+
     # Where the Pauli-Lindblad rates come from:
     #   "calibration" - synthesized from reported gate errors (works offline)
     #   "learned"     - NoiseLearner job on the circuit's layers (real backends)
