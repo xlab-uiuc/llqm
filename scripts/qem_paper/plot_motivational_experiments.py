@@ -43,7 +43,7 @@ TECHNIQUE_PALETTE = {
 
 TECHNIQUE_LABELS = {
     "unmitigated":             "Unmitigated",
-    "readout_error_mitigated": "Readout-EM",
+    "readout_error_mitigated": "REM",
     "zne_ibm":                 "ZNE (IBM)",
     "zne_mitiq":               "ZNE (Mitiq)",
     "pec_ibm":                 "PEC (IBM)",
@@ -247,22 +247,24 @@ def plot_fidelity_bar(df):
     x = np.arange(n_c); w = 0.12
     offsets = np.linspace(-(n_t-1)/2*w, (n_t-1)/2*w, n_t)
 
-    fig, ax = plt.subplots(figsize=(16, 5))
+    fig, ax = plt.subplots(figsize=(16, 6))
     for i, t in enumerate(techniques):
         if t not in pivot.columns: continue
         ax.bar(x + offsets[i], pivot[t].values, width=w,
-               color=tc(t), label=tl(t), edgecolor="white", linewidth=0.5)
+               color=tc(t), label=tl(t), edgecolor="white", linewidth=1)
 
     ax.set_xticks(x)
-    ax.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=8)
-    ax.set_ylabel("Mitigated Fidelity")
-    ax.set_title("Fidelity by Technique and Circuit — ibm_marrakesh")
+    ax.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=18)
+    ax.tick_params(axis="y", labelsize=16)
+    ax.set_ylabel("Mitigated Fidelity", fontsize=18)
+    ax.set_title("Fidelity by Technique and Circuit — ibm_marrakesh", fontsize=20)
     ax.set_ylim(0, 1.08)
-    ax.axhline(1.0, color="black", lw=0.8, ls="--", alpha=0.35)
-    ax.legend(loc="upper right", fontsize=8, ncol=3)
+    ax.axhline(1.0, color="black", lw=1.0, ls="--", alpha=0.35)
+    ax.axhline(0.8, color="red", lw=0.8, ls="--", alpha=0.35)
+    ax.legend(loc="upper right", fontsize=18, ncol=2, columnspacing=0.8, handletextpad=0.4, labelspacing=0.6)
     ax.grid(axis="y", alpha=0.3)
     plt.tight_layout()
-    savefig("01_fidelity_bar_by_circuit_technique.pdf")
+    savefig("fidelity_per_circuit_technique.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1545,12 +1547,18 @@ def plot_hardware_qpu_vs_classical(df):
 #      sampled circuits remain in RAM while the job queue is polled.
 #   3. The PEC repr-generation phase briefly spikes to >2 GB/s READ (building
 #      noise representations), then drops to a steady 0.7 GB/s during wait.
+#   4. Peak DRAM footprint grows monotonically across the PEC phases (0.37 GB
+#      -> 0.47 GB -> 0.86 GB) because the 409,600 sampled circuits and their
+#      results stay resident for the whole QPU wait.  Every ZNE phase sits at
+#      the idle floor (~0.33 GB), so ZNE costs essentially no extra memory.
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_classical_resource_utilisation():
     """
-    Three-panel bar chart — IPC%, DRAM READ, L3 cache hit rate — across PEC and ZNE
-    Mitiq phases (ibm_fez, vqe_n4).  No pie charts.  Each panel shares the same 5-bar
-    x-axis; a dashed divider separates PEC phases from ZNE phases.
+    Four-panel bar chart — IPC%, DRAM READ, L3 cache hit rate, peak DRAM footprint —
+    across PEC and ZNE Mitiq phases (ibm_fez, vqe_n4).  No pie charts.  Each panel
+    shares the same 5-bar x-axis; a dashed divider separates PEC phases from ZNE phases.
+    The first three panels are phase *means*; the DRAM-footprint panel is the phase
+    *peak*, since a footprint high-water mark is what sizes the host.
     Only produced when the profiler CSVs are present.
     """
     import pandas as pd
@@ -1575,25 +1583,38 @@ def plot_classical_resource_utilisation():
         sub = df[(df["elapsed_s"] >= t0) & (df["elapsed_s"] < t1)]
         return sub[col].mean() if len(sub) > 0 else np.nan
 
+    def phase_peak(df, t0, t1, col):
+        sub = df[(df["elapsed_s"] >= t0) & (df["elapsed_s"] < t1)]
+        return sub[col].max() if len(sub) > 0 else np.nan
+
+    def phase_agg(df, t0, t1, col, how):
+        return (phase_peak if how == "peak" else phase_mean)(df, t0, t1, col)
+
+    # Idle floor of the host: ram_used_gb never drops below this, so it is the
+    # baseline the per-phase peaks should be read against (it is machine-wide
+    # RAM, not process RSS).
+    ram_baseline = float(min(pec_df["ram_used_gb"].min(), zne_df["ram_used_gb"].min()))
+
     # ── Phase definitions (exact ETM boundaries) ─────────────────────────────
     # PEC phases
     pec_phases = {
         "PEC\nRepr. gen.\n(19s)":        (pec_etm["start_transpilation_representations"], pec_etm["end_transpilation_representations"]),
-        "PEC\nCircuit\nsampling\n(423s)": (pec_etm["start_circuit_sampling"],              pec_etm["end_circuit_sampling"]),
-        "PEC\nExecutions\n(QPU wait)\n(5100s)": (pec_etm["start_executions"],             pec_etm["end_executions"]),
+        "PEC\nCircuit\nsampl.\n(423s)": (pec_etm["start_circuit_sampling"],              pec_etm["end_circuit_sampling"]),
+        "PEC\nExec.\n(QPU wait)\n(5100s)": (pec_etm["start_executions"],             pec_etm["end_executions"]),
     }
     # ZNE phases (pre-fold excluded — transpile/submit overhead, not technique work)
     zne_phases = {
         "ZNE\nFolding\n(0.54s)":              (zne_etm["start_folding"],   zne_etm["end_folding"]),
-        "ZNE\nExecutions\n(QPU wait)\n(137s)": (zne_etm["start_executions"], zne_etm["end_executions"]),
+        "ZNE\nExec.\n(QPU wait)\n(137s)": (zne_etm["start_executions"], zne_etm["end_executions"]),
     }
 
     metrics = [
-        ("pcm_System_PhysIPC%", "Physical IPC\nUtilisation (%)", 0,   80,  True,  50),
-        ("pcm_System_READ",     "DRAM READ\nBandwidth (GB/s)",   0,  1.5,  False, None),
-        ("pcm_System_L3HIT",    "L3 Cache\nHit Rate (0–1)",      0,  1.0,  False, None),
+        ("pcm_System_PhysIPC%", "Physical IPC\nUtilisation (%)", 0,   80,  "mean", 50,           "50% ref"),  # noqa: E241
+        ("pcm_System_READ",     "DRAM READ\nBandwidth (GB/s)",   0,  1.5,  "mean", None,         None),
+        ("pcm_System_L3HIT",    "L3 Cache\nHit Rate (0–1)",      0,  1.0,  "mean", None,         None),
+        ("ram_used_gb",         "Peak DRAM\nFootprint (GB)",     0,  1.0,  "peak", ram_baseline, f"{ram_baseline:.2f} GB idle floor"),
     ]
-    # (col, ylabel, ymin, ymax, draw_50pct_line, hline_val)
+    # (col, ylabel, ymin, ymax, aggregator, hline_val, hline_label)
 
     all_phases   = list(pec_phases.keys()) + list(zne_phases.keys())
     phase_colors = ["#3b82f6", "#10b981", "#ef4444",   # PEC: repr, sampling, executions
@@ -1603,12 +1624,12 @@ def plot_classical_resource_utilisation():
     n_pec = len(pec_phases)   # = 3; divider sits between bar 2 and bar 3
     x = np.arange(len(all_phases))
 
-    fig, axes = plt.subplots(1, 3, figsize=(13, 5), sharey=False,
+    fig, axes = plt.subplots(1, 4, figsize=(17, 5), sharey=False,
                              gridspec_kw={"wspace": 0.42})
 
-    for ax, (col, ylabel, ylo, yhi, draw_hline, hval) in zip(axes, metrics):
-        pec_vals = [phase_mean(pec_df, t0, t1, col) for t0, t1 in pec_phases.values()]
-        zne_vals = [phase_mean(zne_df, t0, t1, col) for t0, t1 in zne_phases.values()]
+    for ax, (col, ylabel, ylo, yhi, how, hval, hlabel) in zip(axes, metrics):
+        pec_vals = [phase_agg(pec_df, t0, t1, col, how) for t0, t1 in pec_phases.values()]
+        zne_vals = [phase_agg(zne_df, t0, t1, col, how) for t0, t1 in zne_phases.values()]
         vals = pec_vals + zne_vals
 
         bars = ax.bar(x, vals, color=phase_colors, alpha=0.85,
@@ -1626,9 +1647,9 @@ def plot_classical_resource_utilisation():
                         f"{v:{fmt}}{suffix}",
                         ha="center", va="bottom", fontsize=8, fontweight="bold")
 
-        if draw_hline and hval is not None:
+        if hval is not None:
             ax.axhline(hval, color="#9ca3af", lw=0.9, ls="--", alpha=0.7,
-                       label=f"{hval}% ref")
+                       label=hlabel)
             ax.legend(fontsize=8)
 
         # PEC/ZNE divider
@@ -1646,7 +1667,7 @@ def plot_classical_resource_utilisation():
         ax.set_xticks(x)
         # Short two-line labels: "PEC\nRepr. gen. (19s)" etc. — strip the leading technique prefix
         # already embedded in phase keys; use rotation=0 + wrapping via newlines in key names
-        ax.set_xticklabels(all_phases, fontsize=7.5, ha="center")
+        ax.set_xticklabels(all_phases, fontsize=7, ha="center")
         ax.tick_params(axis="x", pad=3)
         ax.set_ylabel(ylabel, fontsize=9)
         ax.set_ylim(ylo, yhi)
@@ -1669,15 +1690,15 @@ def plot_classical_resource_utilisation():
     zne_p = mpatches.Patch(facecolor="#6b7280", alpha=0.8, hatch="//", label="ZNE Mitiq (hatched)")
     exec_p = mpatches.Patch(facecolor="#ef4444", alpha=0.18, label="Executions / QPU wait (shaded)")
     fig.legend(handles=[pec_p, zne_p, exec_p], loc="lower center", ncol=3,
-               fontsize=8.5, bbox_to_anchor=(0.5, -0.01))
+               fontsize=8.5, bbox_to_anchor=(0.5, -0.06))
 
     fig.suptitle(
         "Plot 24 — Host Resource Utilisation per Phase: ZNE vs PEC Mitiq  (ibm_fez, vqe_n4)\n"
-        "Intel PCM + perf profiler — averages over phase window  |  "
+        "Intel PCM + perf profiler — mean over phase window (peak for DRAM footprint)  |  "
         "Shaded bars = QPU queue wait (no classical work)",
         fontsize=10, fontweight="bold",
     )
-    fig.tight_layout(rect=[0, 0.08, 1, 0.95])
+    fig.tight_layout(rect=[0, 0.12, 1, 0.95])
     savefig("24_classical_resource_utilisation.pdf")
 
 
@@ -1813,7 +1834,6 @@ def plot_shots_per_unit_time(df):
         for c in circuits:
             row = df[(df["circuit"] == c) & (df["technique"] == t) & df["shots_per_qpu_s"].notna()]
             v = float(row["shots_per_qpu_s"].iloc[0]) if len(row) > 0 else np.nan
-            print(t,c,v)
             vals.append(v)
         ax.bar(x + offsets[i], vals, width=w,
                color=tc(t), label=tl(t), edgecolor="white", linewidth=0.5)
