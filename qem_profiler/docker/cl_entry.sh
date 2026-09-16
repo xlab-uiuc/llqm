@@ -51,4 +51,4 @@ sudo mv /local/logs /local/logs_$timestamp
 
 # Finally, upload results to google drive using rclone
 
-sudo rclone --config /local/rclone.conf copy /local/logs_$timestamp "gdrive:/CloudlabData/" --drive-root-folder-id 1ppUZKk9mVAe9xajezhQRMEnlQbfppxsD
+sudo rclone --config /local/rclone.conf copy /local/logs_$timestamp "gdrive:/CloudlabData/$timestamp" --drive-root-folder-id 1ppUZKk9mVAe9xajezhQRMEnlQbfppxsD
