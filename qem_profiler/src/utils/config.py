@@ -203,7 +203,24 @@ class PNAConfig:
     twirling_strategy: str = "active"       # "active", "active_accum", "active_circuit" or "all"
     twirling_seed:     int | None = None    # seed for drawing the twirls
 
-    # Where the Pauli-Lindblad rates come from:
+    # Pauli twirling of the executed circuit with samplomatic, so the noise is Pauli like the model
+    # The problem's shots are split evenly across the twirls
+    num_twirls:        int = 0              # twirl randomizations, 0 runs the circuit untwirled
+    twirling_strategy: str = "active"       # "active", "active_accum", "active_circuit" or "all"
+    twirling_seed:     int | None = None    # seed for drawing the twirls
+
+    # Noise model whose inverse is propagated into the observable:
+    #   "pauli_lindblad"     - sparse Pauli-Lindblad model per circuit layer
+    #                          (arXiv:2201.09866), the same model PEC can consume.
+    #   "local_depolarizing" - one depolarizing channel per gate (Mitiq's model,
+    #                          rewritten in Pauli-Lindblad form).
+    noise_model: str = "pauli_lindblad"
+
+    # Noise level of every gate when noise_model="local_depolarizing"
+    # (None = each gate's reported gate error, matching PEC_Mitiq)
+    depolarizing_noise_level: float | None = None
+
+    # Where the Pauli-Lindblad rates come from when noise_model="pauli_lindblad":
     #   "calibration" - synthesized from reported gate errors (works offline)
     #   "learned"     - NoiseLearner job on the circuit's layers (real backends)
     #   "auto"        - learn on real hardware, synthesize otherwise

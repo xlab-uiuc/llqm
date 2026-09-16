@@ -32,7 +32,11 @@ from samplomatic.transpiler import generate_boxing_pass_manager
 from qem_profiler.src.utils.helpers import fidelity_calculation
 from qem_profiler.src.workloads.base import GeneratedProblem
 from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult, REMTechniqueBase
-from qem_profiler.src.techniques.noise import build_pauli_lindblad_model
+from qem_profiler.src.techniques.noise import (
+    PauliLindbladNoiseModel,
+    build_local_depolarizing_model,
+    build_pauli_lindblad_model,
+)
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.utils.config import QEMProvider, QEMTechnique, PNAConfig, ProblemConfig
 
@@ -71,15 +75,8 @@ class PNA_IBM(QEMTechniqueBase):
         time_milestones["end_transpilation"] = time.perf_counter()
 
         time_milestones["start_noise_model"] = time.perf_counter()
-        # -- Build the Pauli-Lindblad noise model --
-        model = build_pauli_lindblad_model(
-            self.backend_info,
-            transpiled_problem.circuit,
-            source=pna_cfg.noise_model_source,
-            fallback_1q_error=pna_cfg.fallback_1q_error,
-            fallback_2q_error=pna_cfg.fallback_2q_error,
-            idle_qubit_rate=pna_cfg.idle_qubit_rate,
-        )
+        # -- Build the noise model whose inverse gets propagated --
+        model = self._build_noise_model(transpiled_problem.circuit, pna_cfg)
         noise_model_summary = model.summary()
         time_milestones["end_noise_model"] = time.perf_counter()
 
@@ -164,6 +161,7 @@ class PNA_IBM(QEMTechniqueBase):
             metadata={
                 "technique": "pna",
                 "provider": "ibm",
+                "noise_model": pna_cfg.noise_model,
                 "noise_model_source": noise_model_summary["source"],
                 "noise_model_summary": noise_model_summary,
                 "observable_terms": len(transpiled_problem.observable),
@@ -176,6 +174,48 @@ class PNA_IBM(QEMTechniqueBase):
                 "time_milestones": time_milestones,
                 "rem": rem_cfg.enabled,
             },
+        )
+
+    def _build_noise_model(
+        self,
+        circuit: QuantumCircuit,
+        pna_cfg: PNAConfig,
+    ) -> PauliLindbladNoiseModel:
+        """
+        Build the noise model whose inverse is absorbed into the observable.
+
+        Both models are Pauli-Lindblad channels, which is the only form
+        qiskit-addon-pna reads. They differ in what the rates mean: a sparse
+        per-layer model that can carry correlated noise, versus one depolarizing
+        channel per gate (Mitiq's model, and the one PEC_Mitiq inverts).
+
+        Args:
+            circuit: Circuit transpiled to the backend's native gates
+            pna_cfg: PNA parameters, whose ``noise_model`` picks the model
+
+        Returns:
+            The noise model, ready for :meth:`to_noisy_circuit`.
+        """
+        if pna_cfg.noise_model == "pauli_lindblad":
+            return build_pauli_lindblad_model(
+                self.backend_info,
+                circuit,
+                source=pna_cfg.noise_model_source,
+                fallback_1q_error=pna_cfg.fallback_1q_error,
+                fallback_2q_error=pna_cfg.fallback_2q_error,
+                idle_qubit_rate=pna_cfg.idle_qubit_rate,
+            )
+        if pna_cfg.noise_model == "local_depolarizing":
+            return build_local_depolarizing_model(
+                self.backend_info,
+                circuit,
+                noise_level=pna_cfg.depolarizing_noise_level,
+                fallback_1q_error=pna_cfg.fallback_1q_error,
+                fallback_2q_error=pna_cfg.fallback_2q_error,
+            )
+        raise ValueError(
+            f"Unknown PNA noise model {pna_cfg.noise_model!r}, expected "
+            "'pauli_lindblad' or 'local_depolarizing'."
         )
 
     def _generate_mitigating_observable(
