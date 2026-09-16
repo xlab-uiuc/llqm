@@ -13,7 +13,6 @@ model describes.
 
 Two provider backends:
   - IBM:   Uses qiskit-addon-pna with the shared Pauli-Lindblad noise model
-  - Mitiq: Not available (Mitiq has no PNA module)
 """
 
 from __future__ import annotations
