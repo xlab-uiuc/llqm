@@ -65,6 +65,7 @@ profiler_output_dir_base = "/home/ayushb/data/motivational_experiments"
 # Enable/disable specific collectors
 profiler_use_perf = True
 profiler_use_pcm = True
+profiler_use_amduprof = True
 
 ###
 # Backend Configuration
@@ -116,7 +117,7 @@ def start_profile_zne():
         pid=os.getpid(),
         include_children=True,
     )
-    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
+    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm, use_uprof=profiler_use_amduprof)
 
     logger.warning("Starting profiler in background...")
 
@@ -143,7 +144,7 @@ def start_profile_pec():
         pid=os.getpid(),
         include_children=True,
     )
-    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
+    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm, use_uprof=profiler_use_amduprof)
 
     logger.info("Starting profiler in background...")
 
@@ -170,7 +171,7 @@ def start_profile_pna():
         pid=os.getpid(),
         include_children=True,
     )
-    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
+    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm, use_uprof=profiler_use_amduprof)
 
     logger.info("Starting profiler in background...")
 
@@ -197,7 +198,7 @@ def start_profile_sqd():
        pid=os.getpid(),
        include_children=True,
    )
-   load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
+   load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm, use_uprof=profiler_use_amduprof)
 
    logger.info("Starting SQD profiler in background...")
 
