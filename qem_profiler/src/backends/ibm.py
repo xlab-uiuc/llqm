@@ -268,9 +268,16 @@ class IBMBackendProvider(BackendProvider):
                 layout_metrics.num_skipped,
             )
 
+        # source_backend is None for backends with no calibrated device behind
+        # them (the plain FakeBackend path), so there are no properties to read.
+        backend_properties = None
+        if backend_info.source_backend is not None:
+            properties = backend_info.source_backend.properties()
+            backend_properties = properties.to_dict() if properties is not None else None
+
         backend_data = {
             "name": backend_info.name,
-            "backend_properties": backend_info.source_backend.properties().to_dict(),
+            "backend_properties": backend_properties,
             "layout_metrics": layout_metrics.to_dict() if layout_metrics else None,
         }
 
@@ -381,7 +388,7 @@ class IBMBackendProvider(BackendProvider):
 
         return BackendInfo(
             backend=backend,
-            source_backend=None,
+            source_backend=backend,
             service=None,
             kind=BackendType.IBM.FAKE_IBM,
             config=self.config,
