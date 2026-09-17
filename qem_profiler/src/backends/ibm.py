@@ -26,7 +26,8 @@ from qem_profiler.src.workloads.base import GeneratedProblem
 from qiskit_aer.noise import NoiseModel
 from qiskit_aer import AerSimulator
 from qiskit.transpiler import generate_preset_pass_manager
-from qiskit_ibm_runtime import EstimatorOptions, SamplerV2 as Sampler
+from qiskit.circuit import QuantumCircuit
+from qiskit_ibm_runtime import EstimatorOptions, SamplerOptions, SamplerV2 as Sampler
 from qiskit_ibm_runtime import EstimatorV2 as Estimator
 
 logger = logging.getLogger(__name__)
@@ -132,6 +133,21 @@ def _poll_for_complete_usage(job: Any, poll_interval: float = _USAGE_POLL_INTERV
     return metrics
 
 
+def _first_bit_array(pub_result: Any) -> Any:
+    """Return the single ``BitArray`` in a sampler PUB result.
+
+    Circuits built here carry one classical register, but its name depends on how
+    the register was created, so the field is looked up rather than assumed.
+    """
+    fields = pub_result.data
+    names = list(fields.keys())
+    if len(names) != 1:
+        raise ValueError(
+            f"Expected exactly one classical register in the sampler result, got {names}."
+        )
+    return fields[names[0]]
+
+
 class IBMBackendProvider(BackendProvider):
     """Provision any of the four IBM-related backend kinds."""
 
@@ -148,64 +164,112 @@ class IBMBackendProvider(BackendProvider):
             raise ValueError(f"IBMBackendProvider does not handle type = {kind}")
         return builder()
     
-    # TODO May remove sampler not needed right now!
-    # Leaving as a comment for now!
-    #@staticmethod
-    #def execute_sampler(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
-    #    """Execute the given problem on the provided backend and return standardized results."""
-    #    
-    #    circuit = problem.circuit
-    #    
-    #    # TODO add a qubit-picking functionality depending on the strategy mentioned in backend config
+    @staticmethod
+    def execute_sampler(
+        backend_info: BackendInfo,
+        circuits: list[QuantumCircuit],
+        shots: int,
+        ideal_bitstring: str | None = None,
+        options: SamplerOptions | None = None,
+    ) -> ExecutionResult:
+        """Execute measured circuits and return their raw per-shot bitstrings.
 
-    #    pm = generate_preset_pass_manager(
-    #        backend=backend_info.backend,
-    #        optimization_level=backend_info.config.optimization_level,
-    #    )
+        Every circuit is submitted as one PUB of a single job, so a technique that
+        needs many measurement bases pays for one job rather than one per basis.
+        ``raw_result`` is the whole :class:`PrimitiveResult`, indexed in the same
+        order as ``circuits``; each entry carries the ``BitArray`` the caller
+        post-processes.
 
-    #    exec_circuit = pm.run(circuit)
+        Args:
+            backend_info: Backend (and its noise model) to execute on
+            circuits: Transpiled circuits, each ending in measurements
+            shots: Shots per circuit
+            ideal_bitstring: Bitstring the noiseless circuit would produce, used
+                only to report a measurement value alongside the raw data
+            options: Sampler options, when the caller needs non-default ones
 
-    #    # Score how error-prone the chosen hardware layout is, using the
-    #    # backend's current calibration data.
-    #    layout_metrics = None
-    #    if backend_info.source_backend is not None:
-    #        layout_metrics = compute_layout_error_metrics(backend_info.source_backend, exec_circuit)
-    #        logger.info(
-    #            "Layout error metrics for %s: circuit-weighted avg error=%.4g, ESP=%.4g "
-    #            "(%d ops scored, %d skipped)",
-    #            backend_info.name,
-    #            layout_metrics.circuit_weighted_avg_error,
-    #            layout_metrics.expected_success_probability,
-    #            layout_metrics.num_operations,
-    #            layout_metrics.num_skipped,
-    #        )
+        Returns:
+            One :class:`ExecutionResult` describing the whole job.
+        """
+        if not circuits:
+            raise ValueError("execute_sampler needs at least one circuit.")
 
-    #    options = problem.extra_params.get("sampler_options")
-    #    if options:
-    #        sampler = Sampler(mode=backend_info.backend, options=options)
-    #    else:
-    #        sampler = Sampler(backend_info.backend)
+        logging.info(f"Sampler options: {options}")
+        if options:
+            sampler = Sampler(mode=backend_info.backend, options=options)
+        else:
+            sampler = Sampler(mode=backend_info.backend)
 
-    #    job = sampler.run([exec_circuit], shots=problem.config.shots)
+        job = sampler.run(list(circuits), shots=shots)
+        primitive_result = job.result()
 
-    #    counts = job.result()[0].data.meas.get_counts()
+        # The sampler returns bitstrings, not an expectation value. Report the
+        # probability of the ideal bitstring in the first circuit when one is
+        # known, so the field carries something comparable across primitives.
+        measurement_value = float("nan")
+        if ideal_bitstring is not None:
+            bit_array = _first_bit_array(primitive_result[0])
+            # A caller that reads out only some of the qubits produces bitstrings
+            # the ideal one cannot be compared against, so the field stays NaN.
+            if bit_array.num_bits == len(ideal_bitstring):
+                counts = bit_array.get_counts()
+                measurement_value = counts.get(ideal_bitstring, 0) / max(sum(counts.values()), 1)
 
-    #    result_string = problem.ideal_bitstring
-    #    if counts.get(result_string) is None:
-    #        expectation_value = 0.
-    #    else:
-    #        expectation_value = counts.get(result_string) / problem.config.shots
-    #    
-    #    return ExecutionResult(
-    #        raw_result = job.result()[0],
-    #        result_type = ResultType.BITSTRINGS,
-    #        expectation_value = expectation_value,
-    #        metadata={
-    #            "primitive_type": "sampler",
-    #            "num_qubits": exec_circuit.num_qubits,
-    #            "layout_metrics": layout_metrics,
-    #        }
-    #    )
+        ## Collecting Backend calibration data on the time of run
+        # Score how error-prone the chosen hardware layout is, using the
+        # backend's current calibration data.
+        layout_metrics = None
+        if backend_info.source_backend is not None:
+            layout_metrics = compute_layout_error_metrics(backend_info.source_backend, circuits[0])
+            logger.info(
+                "Layout error metrics for %s: circuit-weighted avg error=%.4g, ESP=%.4g "
+                "(%d ops scored, %d skipped)",
+                backend_info.name,
+                layout_metrics.circuit_weighted_avg_error,
+                layout_metrics.expected_success_probability,
+                layout_metrics.num_operations,
+                layout_metrics.num_skipped,
+            )
+
+        backend_properties = None
+        if backend_info.source_backend is not None:
+            properties = backend_info.source_backend.properties()
+            backend_properties = properties.to_dict() if properties is not None else None
+
+        backend_data = {
+            "name": backend_info.name,
+            "backend_properties": backend_properties,
+            "layout_metrics": layout_metrics.to_dict() if layout_metrics else None,
+        }
+
+        # Usage accounting mirrors execute_estimator: IBM settles the ledger
+        # asynchronously, so poll briefly and let the result file be patched later.
+        metrics = _poll_for_complete_usage(job)
+        estimation = None if isinstance(job, LocalRuntimeJob) else job.usage_estimation
+        quantum_usage_data = {
+            "estimation": estimation,
+            "actual": metrics["usage"],
+            "num_shots": shots * len(circuits),
+            "metrics": metrics,
+            "metadata": primitive_result.metadata,
+        }
+
+        return ExecutionResult(
+            job_id=job.job_id(),
+            raw_result=primitive_result,
+            result_type=ResultType.BITSTRINGS,
+            measurement_value=measurement_value,
+            fidelity=0.0,
+            backend_data=backend_data,
+            quantum_usage_data=quantum_usage_data,
+            metadata={
+                "primitive_type": "sampler",
+                "num_qubits": circuits[0].num_qubits,
+                "layout_metrics": layout_metrics,
+                "num_pubs": len(circuits),
+                "shots_per_pub": shots,
+            },
+        )
 
     @staticmethod
     def transpiler(backend_info: BackendInfo, problem: GeneratedProblem) -> GeneratedProblem:
@@ -366,7 +430,7 @@ class IBMBackendProvider(BackendProvider):
             basis_gates=[],
             supported_qem_techniques={QEMTechnique.ZNE: [QEMProvider.Mitiq.ZNE, QEMProvider.Qiskit.ZNE],
                                       QEMTechnique.PEC: [QEMProvider.Mitiq.PEC, QEMProvider.Qiskit.PEC],
-                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA],
+                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA, QEMProvider.Qiskit.PNA_POST],
                                       QEMTechnique.SQD: [QEMProvider.Qiskit.SQD],},
             metadata={},
         )
@@ -400,7 +464,7 @@ class IBMBackendProvider(BackendProvider):
             basis_gates=backend.operation_names if hasattr(backend, "operation_names") else [],
             supported_qem_techniques={QEMTechnique.ZNE: [QEMProvider.Mitiq.ZNE],
                                       QEMTechnique.PEC: [QEMProvider.Mitiq.PEC],
-                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA]},
+                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA, QEMProvider.Qiskit.PNA_POST]},
             metadata={"fake": True},
         )
     
@@ -465,7 +529,7 @@ class IBMBackendProvider(BackendProvider):
             basis_gates=basis_gates,
             supported_qem_techniques={QEMTechnique.ZNE: [QEMProvider.Mitiq.ZNE],
                                       QEMTechnique.PEC: [QEMProvider.Mitiq.PEC],
-                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA],
+                                      QEMTechnique.PNA: [QEMProvider.Qiskit.PNA, QEMProvider.Qiskit.PNA_POST],
                                       QEMTechnique.SQD: [QEMProvider.Qiskit.SQD]},
             metadata={"noise_source": name},
         )

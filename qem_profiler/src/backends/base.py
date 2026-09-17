@@ -13,6 +13,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, TYPE_CHECKING
 
+from qiskit.circuit import QuantumCircuit
 from qiskit_ibm_runtime import EstimatorOptions, QiskitRuntimeService
 
 if TYPE_CHECKING:
@@ -75,11 +76,22 @@ class BackendProvider(ABC):
         """Return a ready-to-use backend plus its metadata."""
         ...
     
-    #@staticmethod
-    #@abstractmethod
-    #def execute_sampler(backend_info: BackendInfo, problem: GeneratedProblem) -> ExecutionResult:
-    #    """Execute a given problem on the provided backend and return raw bitstrings result."""
-    #    ...
+    @staticmethod
+    @abstractmethod
+    def execute_sampler(
+        backend_info: BackendInfo,
+        circuits: list[QuantumCircuit],
+        shots: int,
+        ideal_bitstring: str | None = None,
+        options: Any | None = None,
+    ) -> ExecutionResult:
+        """Execute measured circuits on the provided backend and return raw bitstrings.
+
+        Techniques that post-process shot data (rather than asking the backend for
+        an expectation value) go through here; all the circuits are submitted as
+        one job so a many-basis measurement plan costs one job, not one per basis.
+        """
+        ...
 
     @staticmethod
     @abstractmethod

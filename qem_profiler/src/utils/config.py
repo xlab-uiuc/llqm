@@ -70,6 +70,7 @@ class QEMProvider:
         ZNE = "qiskit_zne"
         PEC = "qiskit_pec"
         PNA = "qiskit_pna"
+        PNA_POST = "qiskit_pna_post"
         REM = "qiskit_rem"
         SQD = "qiskit_sqd"
         TWIRLING = "qiskit_twirling"
@@ -231,7 +232,63 @@ class PNAConfig:
 
     # Add more as needed
 
-TechniqueConfigType: TypeAlias = ZNEConfig | PECConfig | PNAConfig
+@dataclass
+class PNAPostConfig(PNAConfig):
+    """Parameters for the post-QPU-execution-heavy PNA implementation.
+
+    The pre-QPU variant (:class:`PNAConfig` with ``PNA_Open``) computes the
+    noise-mitigating observable first and then asks the Estimator to measure it,
+    so the quantum job cannot start until the classical propagation has finished
+    and its cost grows with the number of terms kept.
+
+    The post-QPU variant executes first: it samples raw bitstrings in a set of
+    measurement bases fixed by the *original* observable, and only afterwards
+    propagates the antinoise, builds the mitigating observable and contracts it
+    against the already-collected data. Every field below describes that
+    measurement plan; the inherited fields still describe the propagation, which
+    now happens after the QPU job rather than before it.
+    """
+
+    # How the measurement bases are chosen, without knowing the mitigating observable:
+    #   "observable" - one basis per qubit-wise-commuting group of the original
+    #                  observable, with idle qubits measured in Z. This is what the
+    #                  PNA paper's hardware demonstration did (all qubits read out in
+    #                  the computational basis), and it makes the quantum cost of the
+    #                  mitigated run identical to that of the unmitigated run.
+    #   "randomized" - the bases above plus ``num_random_bases`` uniformly random
+    #                  Pauli bases, which lets terms outside the observable's own
+    #                  bases be estimated too, at a 3**weight coverage cost.
+    measurement_plan: str = "observable"
+
+    # Which qubits are read out in every basis:
+    #   "active"     - qubits any operation of the executed circuit acts on, plus the
+    #                  observable's own support. Idle qubits carry no propagated
+    #                  weight, and leaving them out keeps a simulator's idle-qubit
+    #                  truncation working, which a full-width readout would disable.
+    #   "all"        - every qubit of the transpiled circuit (free on hardware)
+    #   "observable" - only the original observable's support, the narrowest plan
+    # Terms of the mitigating observable supported outside this set cannot be
+    # estimated and count towards the dropped 1-norm.
+    measured_qubits: str = "active"
+
+    # Extra random Pauli bases drawn when measurement_plan="randomized"
+    num_random_bases: int = 0
+    # Seed for drawing those bases
+    basis_seed: int | None = None
+
+    # Shots per executed (randomization, basis) circuit; None splits the problem's
+    # shot budget evenly across the randomizations, matching the pre-QPU variant.
+    shots_per_basis: int | None = None
+
+    # Terms of the mitigating observable whose Pauli is not covered by any measured
+    # basis cannot be estimated from the collected data and are dropped. Raise a
+    # warning once the dropped 1-norm exceeds this fraction of the total, since that
+    # is where the truncation bias of this variant comes from.
+    coverage_warning_threshold: float = 0.05
+
+    # Add more as needed
+
+TechniqueConfigType: TypeAlias = ZNEConfig | PECConfig | PNAConfig | PNAPostConfig
 
 @dataclass
 class TwirlingConfig:
