@@ -783,7 +783,9 @@ if __name__ == "__main__":
                     provider=QEMProvider.Qiskit.PNA,
                     technique_config=PNAConfig(
                         max_err_terms=10_000,
-                        max_obs_terms=10_000
+                        max_obs_terms=10_000,
+                        num_terms_to_measure=500,
+                        precision_tier_fractions=(0.7, 0.2, 0.07)
                     ),
                     rem_config=REMConfig(
                         enabled=False,
@@ -839,7 +841,9 @@ if __name__ == "__main__":
                     provider=QEMProvider.Qiskit.PNA,
                     technique_config=PNAConfig(
                         max_err_terms=10_000,
-                        max_obs_terms=10_000
+                        max_obs_terms=10_000,
+                        num_terms_to_measure=500,
+                        precision_tier_fractions=(0.7, 0.2, 0.07)
                     ),
                     rem_config=REMConfig(
                         enabled=False,
