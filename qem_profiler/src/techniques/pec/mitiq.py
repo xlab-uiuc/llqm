@@ -241,7 +241,7 @@ class PEC_Mitiq(QEMTechniqueBase):
             ``(representations, summary)`` where summary describes the model and
             is worth keeping in the result metadata.
         """
-        from qem_profiler.src.techniques.noise import build_pauli_lindblad_model
+        from qem_profiler.src.utils.noise import build_pauli_lindblad_model
 
         model = build_pauli_lindblad_model(
             self.backend_info,
