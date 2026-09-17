@@ -22,7 +22,7 @@ from qem_profiler.src.techniques.pec.ibm import PEC_IBM
 from qem_profiler.src.utils.config import BackendConfig, BackendType
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.utils.config import (
-    TechniqueConfig, QEMTechnique, QEMProvider, PECConfig, ZNEConfig,
+    TechniqueConfig, QEMTechnique, QEMProvider, PECConfig, ZNEConfig, PNAConfig,
     ProblemConfig, REMConfig, WorkloadType, REMTechnique
 )
 from qem_profiler.src.techniques.base import NoMitigation
@@ -783,8 +783,7 @@ if __name__ == "__main__":
                     provider=QEMProvider.Qiskit.PNA,
                     technique_config=PNAConfig(
                         max_err_terms=10_000,
-                        max_obs_terms=10_000,
-                        noise_model="pauli_lindblad"
+                        max_obs_terms=10_000
                     ),
                     rem_config=REMConfig(
                         enabled=False,
@@ -840,8 +839,7 @@ if __name__ == "__main__":
                     provider=QEMProvider.Qiskit.PNA,
                     technique_config=PNAConfig(
                         max_err_terms=10_000,
-                        max_obs_terms=10_000,
-                        noise_model="pauli_lindblad"
+                        max_obs_terms=10_000
                     ),
                     rem_config=REMConfig(
                         enabled=False,
