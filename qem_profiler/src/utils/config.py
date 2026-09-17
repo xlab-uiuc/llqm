@@ -198,7 +198,30 @@ class PNAConfig:
     print_progress:  bool = False            # print propagation progress
 
     # Measure only this many largest-|coeff| terms of the noise-mitigating observable (None = all)
+    # This is the dominant quantum-cost knob: the Estimator executes one circuit per
+    # qubit-wise-commuting measurement basis, and the basis count grows with the number
+    # of measured terms. Truncating here (after a full-accuracy propagation) costs far
+    # less accuracy than lowering ``max_obs_terms``, which prunes mid-propagation and
+    # compounds the error through every later layer.
     num_terms_to_measure: int | None = None
+
+    # -- Shot allocation across the measured observable --
+    # A tier's contribution to the variance of the total scales with its 1-norm, so
+    # spending the same number of shots on the tail terms as on the leading ones wastes
+    # most of the budget. Splitting the measured observable into tiers by |coeff| and
+    # giving each tier its own Estimator precision puts the shots where the variance is.
+    #
+    # Fraction of the measured 1-norm each tier covers; the final tier takes whatever
+    # is left. () means a single tier at ``base_precision`` (uniform, the old behaviour).
+    precision_tier_fractions: tuple[float, ...] = ()
+    # Target standard error per measurement basis; None uses the Estimator's own default.
+    base_precision: float | None = None
+    # Rescale the tier precisions so the predicted standard error of the total matches
+    # what uniform ``base_precision`` would have given, making the tiering a pure shot
+    # saving rather than an accuracy trade.
+    match_uniform_variance: bool = True
+    # Bound on how far a tier's precision may move from ``base_precision`` either way.
+    max_precision_ratio: float = 8.0
 
     # Where the Pauli-Lindblad rates come from:
     #   "calibration" - synthesized from reported gate errors (works offline)
