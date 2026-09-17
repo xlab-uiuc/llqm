@@ -133,6 +133,11 @@ class BackendConfig:
     # Transpilation
     optimization_level: int = 0             # Qiskit transpiler optimization level (0-3)
 
+    # Noise channels included in simulated noise models (FAKE_IBM, AER_FROM_NOISE)
+    thermal_relaxation: bool = True         # T1/T2 relaxation during gates
+    depolarizing_error: bool = True         # Depolarizing gate error
+    readout_error: bool = True              # Measurement readout error
+
     # qubit-picking criteria
     # TODO add algorithms for the same, currently picked by IBM by default
     qubit_picking_strategy: str | None = None  # e.g. "not specified", "best", "worst"
