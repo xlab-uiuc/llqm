@@ -72,6 +72,7 @@ class QEMProvider:
         PNA = "qiskit_pna"
         REM = "qiskit_rem"
         SQD = "qiskit_sqd"
+        TWIRLING = "qiskit_twirling"
     
     class Cudaq(str, Enum):
         """Supported Cudaq techniques."""
@@ -82,6 +83,10 @@ class REMTechnique(str, Enum):
     QISKIT = QEMProvider.Qiskit.REM
     MITIQ = QEMProvider.Mitiq.REM
     CUDAQ = QEMProvider.Cudaq.REM
+
+class TwirlingTechnique(str, Enum):
+    """Supported Pauli twirling techniques/providers."""
+    SAMPLOMATIC = QEMProvider.Qiskit.TWIRLING
 
 
 AnyQEMProvider: TypeAlias = QEMProvider.Custom | QEMProvider.Mitiq | QEMProvider.Qiskit | QEMProvider.Cudaq
@@ -169,22 +174,64 @@ class PECConfig:
     #                          built-in representation).
     #   "pauli_lindblad"     - sparse Pauli-Lindblad model per circuit layer
     #                          (arXiv:2201.09866), the same model PNA consumes.
-    noise_model: str = "local_depolarizing"
+    noise_model: str = "pauli_lindblad"
 
     # Where the Pauli-Lindblad rates come from when noise_model="pauli_lindblad":
     #   "calibration" - synthesized from reported gate errors (works offline)
     #   "learned"     - NoiseLearner job on the circuit's layers (real backends)
-    #   "auto"        - learn on real hardware, synthesize otherwise
+    #   "auto"        - learn on real hardware, use calibration data otherwise
     noise_model_source: str = "auto"
 
     # Add more as needed
 
 @dataclass
 class PNAConfig:
+    """PNA Parameters"""
+    # qiskit-addon-pna parameters (https://qiskit.github.io/qiskit-addon-pna/)
+    max_err_terms:   int = 10_000            # max terms of each anti-noise generator while propagating
+    max_obs_terms:   int = 10_000            # max terms of the noise-mitigating observable
+    search_step:     int = 4                 # speeds up the largest-term search by search_step**3
+    atol:            float = 1e-8            # terms below this are dropped while propagating
+    num_processes:   int = 1                 # worker processes (spawned, needs a __main__ guard)
+    batch_size:      int = 1                 # generators applied to the observable per batch
+    mp_start_method: str | None = "spawn"    # multiprocessing start method
+    print_progress:  bool = False            # print propagation progress
+
+    # Measure only this many largest-|coeff| terms of the noise-mitigating observable (None = all)
+    num_terms_to_measure: int | None = None
+
+    # TODO Implement real noise learner api call separately (not same as PEC)
+    # Where the Pauli-Lindblad rates come from:
+    #   "calibration" - synthesized from reported gate errors (works offline)
+    #   "learned"     - NoiseLearner job on the circuit's layers (real backends)
+    #   "auto"        - learn on real hardware, use calibration data otherwise
+    noise_model_source: str = "calibration"
+
     # Add more as needed
-    pass
 
 TechniqueConfigType: TypeAlias = ZNEConfig | PECConfig | PNAConfig
+
+@dataclass
+class TwirlingConfig:
+    """Pauli twirling parameters.
+
+    Twirling tailors coherent and other non-Pauli noise into stochastic Pauli
+    noise, which is the noise the Pauli-Lindblad models behind PEC and PNA
+    describe. It is independent of the mitigation technique, so like REM it is
+    configured alongside one rather than inside it.
+    """
+    enabled: bool = False
+    technique: TwirlingTechnique | None = None
+
+    # Randomizations to draw; the problem's shots are split evenly across them
+    num_twirls: int = 0
+    # samplomatic layering: "active", "active_accum", "active_circuit" or "all"
+    strategy: str = "active"
+    # Seed for drawing the twirls
+    seed: int | None = None
+
+    # Add more as needed
+
 
 @dataclass
 class REMConfig:
@@ -204,6 +251,9 @@ class TechniqueConfig:
 
     # REM config parameters when enabled
     rem_config: REMConfig = field(default_factory=REMConfig)
+
+    # Pauli twirling config parameters when enabled; applies to any technique
+    twirling_config: TwirlingConfig = field(default_factory=TwirlingConfig)
 
     # TODO Number of independent repetitions per parameter combo (for statistics)
     # repetitions: int = 3
