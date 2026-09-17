@@ -34,7 +34,7 @@ pc.defineParameter(
     "diskImage",
     "Disk image",
     portal.ParameterType.IMAGE,
-    "urn:publicid:IDN+utah.cloudlab.us+image+qemc-PG0:llqm:5",
+    "urn:publicid:IDN+utah.cloudlab.us+image+qemc-PG0:llqm:6",
     longDescription="URN of the image to boot. Must be readable by your "
     "project and must exist at the site you instantiate at. "
     "Take a new snapshot and paste its URN here to pin an "
