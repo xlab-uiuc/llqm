@@ -771,7 +771,7 @@ if __name__ == "__main__":
             ################################################################################################################
 
 
-            if args.pna_runs:
+            if args.pna_runs and (not args.profiler_runs):
                 ##
                 # PNA Mitigation with qiskit-addon-pna (open source)
                 ##
@@ -832,7 +832,7 @@ if __name__ == "__main__":
                 # PNA Mitigation with qiskit-pna-addon (open source) with profiler
                 ##
 
-                logging.warning("Running PNA mitigation with qiskit-addon-pna...")
+                logging.warning("Running PNA mitigation with qiskit-addon-pna with profiler...")
 
                 technique_config = TechniqueConfig(
                     technique=QEMTechnique.PNA,
