@@ -130,8 +130,9 @@ class PNA_Open(QEMTechniqueBase):
                 extra_params=transpiled_problem.extra_params,
             )
 
+            new_transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, updated_problem)
             options = EstimatorOptions()
-            result = REMTechniqueBase.call_method(self.backend_info, rem_cfg, updated_problem, options)
+            result = REMTechniqueBase.call_method(self.backend_info, rem_cfg, new_transpiled_problem, options)
             sink.append(result)
             return result.measurement_value
 
