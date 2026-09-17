@@ -178,6 +178,36 @@ pc.defineParameter(
 )
 
 ###
+# Simulated noise channels: which errors the Aer simulator includes
+###
+
+pc.defineParameter(
+    "thermalRelaxation",
+    "Simulate thermal relaxation (T1/T2)",
+    portal.ParameterType.BOOLEAN,
+    True,
+    longDescription="Ignored when 'Run on real QPUs' is checked.",
+)
+pc.defineParameter(
+    "depolarizingError",
+    "Simulate depolarizing gate error",
+    portal.ParameterType.BOOLEAN,
+    True,
+    longDescription="Ignored when 'Run on real QPUs' is checked. Aer sizes the "
+    "depolarizing channel so that, combined with thermal "
+    "relaxation, it matches the device's reported gate error: "
+    "disabling thermal relaxation alone makes depolarizing absorb "
+    "the whole gate error rather than lowering it.",
+)
+pc.defineParameter(
+    "readoutError",
+    "Simulate readout error",
+    portal.ParameterType.BOOLEAN,
+    True,
+    longDescription="Ignored when 'Run on real QPUs' is checked.",
+)
+
+###
 # Implementations: which provider runs the techniques above
 ###
 
@@ -332,6 +362,17 @@ if params.noiseModelSource and params.noiseModel != "pauli_lindblad":
         )
     )
 
+if params.real and not (
+    params.thermalRelaxation and params.depolarizingError and params.readoutError
+):
+    pc.reportWarning(
+        portal.ParameterError(
+            "Simulated noise channels only apply to the Aer simulator and are "
+            "ignored on real QPUs.",
+            ["thermalRelaxation", "depolarizingError", "readoutError", "real"],
+        )
+    )
+
 pc.verifyParameters()
 
 ###
@@ -362,6 +403,9 @@ flags = [
     (params.profilerRuns, "--profiler-runs"),
     (params.enablePinning, "--enable-pinning"),
     (params.verbose, "--verbose"),
+    (not params.thermalRelaxation, "--no-thermal-relaxation"),
+    (not params.depolarizingError, "--no-depolarizing"),
+    (not params.readoutError, "--no-readout-error"),
 ]
 args += [flag for enabled, flag in flags if enabled]
 
