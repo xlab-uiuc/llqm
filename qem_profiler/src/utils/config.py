@@ -200,7 +200,6 @@ class PNAConfig:
     # Measure only this many largest-|coeff| terms of the noise-mitigating observable (None = all)
     num_terms_to_measure: int | None = None
 
-    # TODO Implement real noise learner api call separately (not same as PEC)
     # Where the Pauli-Lindblad rates come from:
     #   "calibration" - synthesized from reported gate errors (works offline)
     #   "learned"     - NoiseLearner job on the circuit's layers (real backends)

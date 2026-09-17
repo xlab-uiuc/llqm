@@ -27,7 +27,9 @@ from qem_profiler.src.utils.config import (
     AnyQEMProvider,
     TechniqueConfig,
     REMTechnique,
-    REMConfig
+    REMConfig,
+    TwirlingTechnique,
+    TwirlingConfig,
 )
 from qem_profiler.src.backends.base import BackendInfo, ExecutionResult
 from qem_profiler.src.workloads.base import GeneratedProblem
@@ -42,6 +44,30 @@ class ConsolidatedExecutionResult:
     backend_data: list[dict[str, Any]]  # List of backend info for different executions
     quantum_usage_data: dict[str, Any]  # Consolidated quantum_usage_data
     metadata: dict[str, Any]            # Consolidated additional data which might be useful
+
+@dataclass
+class TwirledCircuits:
+    """Output of a twirling pass over a single circuit.
+
+    Twirling is a circuit transformation rather than a mitigation technique, so
+    it returns circuits rather than a mitigated value. The technique that asked
+    for it decides how to spend its shot budget across the randomizations.
+    """
+    # Randomizations to execute; always at least one circuit
+    circuits: list[QuantumCircuit]
+
+    # The layer-boxed circuit the randomizations were drawn from, when the
+    # twirler produced one. Techniques that need the executed layer structure
+    # (PNA builds its noise model from it) read this; None when untwirled.
+    boxed_circuit: QuantumCircuit | None = None
+
+    technique: TwirlingTechnique | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def num_randomizations(self) -> int:
+        return len(self.circuits)
+
 
 @dataclass
 class MitigatedResult:
@@ -207,6 +233,83 @@ class NoMeasurementMitigation(REMTechniqueBase):
         result = IBMBackendProvider.execute_estimator(self.backend_info, problem, options)
         result.metadata["measurement_mitigation"] = None
         return result
+
+
+class TwirlingTechniqueBase(ABC):
+    """Interface for all Pauli twirling implementations."""
+
+    def __init__(self, backend_info: BackendInfo, config: TwirlingConfig) -> None:
+        """
+        Parameters
+        ----------
+        backend_info : BackendInfo
+            The backend (and its noise model) selected for this experiment.
+        config : TwirlingConfig
+            The config parameters for initializing and running the twirling.
+        """
+        self.backend_info = backend_info
+        self.config = config
+
+    @property
+    def twirling_technique_name(self) -> TwirlingTechnique:
+        if not self.config.enabled:
+            raise ValueError("Twirling is not enabled")
+        assert(self.config.technique is not None)
+        return self.config.technique
+
+    @abstractmethod
+    def run(
+        self,
+        circuit: QuantumCircuit
+    ) -> TwirledCircuits:
+        """Draw the twirled randomizations of a transpiled circuit.
+
+        Every randomization implements the same unitary as the input circuit,
+        so an observable measured on the input is equally valid on each of them.
+
+        Returns
+        -------
+        TwirledCircuits
+        """
+        ...
+
+    @staticmethod
+    def call_method(
+        backend_info: BackendInfo,
+        config: TwirlingConfig,
+        circuit: QuantumCircuit
+    ) -> TwirledCircuits:
+        """Pick the relevant method to twirl the circuit."""
+
+        if not config.enabled:
+            return NoTwirling(backend_info, config).run(circuit)
+        else:
+            match config.technique:
+                case TwirlingTechnique.SAMPLOMATIC:
+                    from qem_profiler.src.techniques.twirling.samplomatic import Twirling_Samplomatic
+                    return Twirling_Samplomatic(backend_info, config).run(circuit)
+                case _:
+                    raise ValueError(f"Unsupported twirling technique: {config.technique}")
+
+
+class NoTwirling(TwirlingTechniqueBase):
+    """Baseline: run the circuit as transpiled, without twirling."""
+
+    def run(
+        self,
+        circuit: QuantumCircuit
+    ) -> TwirledCircuits:
+
+        # Required twirling
+        assert(self.config.enabled == False)
+        assert(self.config.technique == None)
+
+        return TwirledCircuits(
+            circuits=[circuit],
+            boxed_circuit=None,
+            technique=None,
+            metadata={"twirling": None},
+        )
 
 
 class NoMitigation(QEMTechniqueBase):
