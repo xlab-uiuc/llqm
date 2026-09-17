@@ -50,6 +50,8 @@ else
     exit 1
 fi
 
+echo "Experiment completed, copying results to /local/logs"
+
 # Copy output to results directory
 
 sudo cp /tmp/startup.log /local/logs/startup.log || true
@@ -60,3 +62,15 @@ sudo mv /local/logs /local/logs_$timestamp
 # Finally, upload results to google drive using rclone
 
 sudo rclone --config /local/rclone.conf copy /local/logs_$timestamp "gdrive:/CloudlabData/$timestamp" --drive-root-folder-id 1ppUZKk9mVAe9xajezhQRMEnlQbfppxsD
+
+echo "Results uploaded, re-uploading startup log"
+
+# The snapshot above was taken before the upload ran, so it contains none of
+# rclone's output. Grab the log again and upload just that file, which
+# overwrites the earlier (truncated) copy on the remote.
+
+sleep 5
+
+sudo cp /tmp/startup.log /local/logs_$timestamp/startup.log || true
+
+sudo rclone --config /local/rclone.conf copy /local/logs_$timestamp/startup.log "gdrive:/CloudlabData/$timestamp" --drive-root-folder-id 1ppUZKk9mVAe9xajezhQRMEnlQbfppxsD
