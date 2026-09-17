@@ -31,7 +31,7 @@ from qiskit_aer.primitives import EstimatorV2
 from qiskit_ibm_runtime.fake_provider import FakeFez
 
 from qem_profiler.src.backends.base import BackendInfo
-from qem_profiler.src.techniques.noise import (
+from qem_profiler.src.utils.noise import (
     build_pauli_lindblad_model,
     depolarizing_generator_rate,
     local_quasi_probabilities,
