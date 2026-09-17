@@ -29,17 +29,21 @@ from qem_profiler.src.techniques.base import NoMitigation
 from qem_profiler.src.profiler.profile import ResourceProfiler, load_defaults
 from qem_profiler.src.techniques.zne.mitiq import ZNE_Mitiq
 from qem_profiler.src.techniques.pec.mitiq import PEC_Mitiq
+from qem_profiler.src.techniques.pna.open import PNA_Open
 from qem_profiler.src.utils.helpers import consolidate_execution_results
 from qem_profiler.src.workloads.benchmarks.qasm_bench import QASMBenchmark
 
 logger = logging.getLogger(__name__)
+
+# Environment variables
+HOME = os.getenv("HOME", "/home/ayushb")
 
 ###
 # Circuit Generation Parameters
 ###
 
 # Path to QASM programs to load
-qasm_programs_list = "/home/ayushb/Github/xlab/llqm/qem_profiler/experiments/programs.txt"
+qasm_programs_list = HOME + "/Github/xlab/llqm/qem_profiler/experiments/programs.txt"
 
 ###
 # CPU Pinning Parameters
@@ -61,7 +65,7 @@ qasm_programs_list = "/home/ayushb/Github/xlab/llqm/qem_profiler/experiments/pro
 # Sampling interval in seconds
 profiler_interval_s = 1.0
 # Directory to store profiling CSV files
-profiler_output_dir_base = "/home/ayushb/data/motivational_experiments"
+profiler_output_dir_base = HOME + "/data/motivational_experiments"
 # Enable/disable specific collectors
 profiler_use_perf = True
 profiler_use_pcm = True
@@ -73,7 +77,7 @@ profiler_use_pcm = True
 # Name of the backend to execute on
 backends = ["ibm_kingston", "ibm_fez", "ibm_marrakesh"]
 
-apikey_file = "/home/ayushb/Github/xlab/llqm/apikey.json"
+apikey_file = HOME + "/Github/xlab/llqm/apikey.json"
 
 ###
 # Temporary global variables
@@ -150,6 +154,33 @@ def start_profile_pec():
     profiler.start_background()
 
 
+def start_profile_pna():
+    """
+    Starts a profiler operation in the background
+    """
+
+    global profiler, working_dir, temp_time
+
+    # Define the CSV file to store results
+
+    final_csv_name = f"motivational_exp_pna.csv"
+
+    # Create the profiler directory if it doesn't exist
+
+    profiler = ResourceProfiler(
+        interval_s=profiler_interval_s,
+        output=final_csv_name,
+        output_dir=working_dir,
+        pid=os.getpid(),
+        include_children=True,
+    )
+    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
+
+    logger.info("Starting profiler in background...")
+
+    profiler.start_background()
+
+
 def start_profile_sqd():
    """
    Starts a profiler operation in the background
@@ -191,6 +222,7 @@ def parse_args():
     parser.add_argument("--ibm-runs", action="store_true", default=False, help="Enable the ibm (closed source) error mitigation runs")
     parser.add_argument("--zne-runs", action="store_true", default=False, help="Enable the zne error mitigation runs")
     parser.add_argument("--pec-runs", action="store_true", default=False, help="Enable the pec error mitigation runs")
+    parser.add_argument("--pna-runs", action="store_true", default=False, help="Enable the pna error mitigation runs")
     parser.add_argument("--sqd-runs", action="store_true", default=False, help="Enable the sqd error mitigation runs")
     parser.add_argument("--profiler-runs", action="store_true", default=False, help="Enable the mitiq runs with the profiler")
     parser.add_argument("--unmitigated", action="store_true", default=False, help="Enable the unmitigated runs")
@@ -588,7 +620,8 @@ if __name__ == "__main__":
                         technique=QEMTechnique.PEC,
                         provider=QEMProvider.Qiskit.PEC,
                         technique_config=PECConfig(
-                            max_num_samples=100
+                            max_num_samples=100,
+                            noise_model="pauli_lindblad"
                         ),
                         rem_config=REMConfig(
                             enabled=False,
@@ -622,7 +655,7 @@ if __name__ == "__main__":
 
             if args.pec_runs and args.mitiq_runs:
                 ##
-                # PEC Mitigation with Mitiq (open source) with profiler
+                # PEC Mitigation with Mitiq (open source)
                 ##
 
                 logging.warning("Running PEC mitigation with Mitiq...")
@@ -631,7 +664,8 @@ if __name__ == "__main__":
                     technique=QEMTechnique.PEC,
                     provider=QEMProvider.Mitiq.PEC,
                     technique_config=PECConfig(
-                        max_num_samples=100
+                        max_num_samples=100,
+                        noise_model="pauli_lindblad"
                     ),
                     rem_config=REMConfig(
                         enabled=False,
@@ -686,7 +720,8 @@ if __name__ == "__main__":
                     technique=QEMTechnique.PEC,
                     provider=QEMProvider.Mitiq.PEC,
                     technique_config=PECConfig(
-                        max_num_samples=100
+                        max_num_samples=100,
+                        noise_model="pauli_lindblad"
                     ),
                     rem_config=REMConfig(
                         enabled=False,
@@ -718,6 +753,126 @@ if __name__ == "__main__":
                 mitigated_result.metadata["results_metadata"] = execution_results.metadata
 
                 with open(f"{working_dir}/pec_mitiq_result.json", "w") as f:
+                    data = {
+                        "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                        "mitigated_value": float(mitigated_result.mitigated_value),
+                        "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                        "job_id": execution_results.job_ids,
+                        "quantum_usage_data": execution_results.quantum_usage_data,
+                        "backend_data": execution_results.backend_data,
+                        "metadata": mitigated_result.metadata,
+                        "execution_time_milestones": execution_time_milestones,
+                    }
+                    f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+            ################################################################################################################
+            ################################################################################################################
+            ################################################################################################################
+
+
+            if args.pna_runs:
+                ##
+                # PNA Mitigation with qiskit-addon-pna (open source)
+                ##
+
+                logging.warning("Running PNA mitigation with qiskit-addon-pna...")
+
+                technique_config = TechniqueConfig(
+                    technique=QEMTechnique.PNA,
+                    provider=QEMProvider.Qiskit.PNA,
+                    technique_config=PNAConfig(
+                        max_err_terms=10_000,
+                        max_obs_terms=10_000,
+                        noise_model="pauli_lindblad"
+                    ),
+                    rem_config=REMConfig(
+                        enabled=False,
+                        technique=None
+                    )
+                )
+
+                baseline_time = time.perf_counter()
+
+                mitigated_result = PNA_Open(backend_info, technique_config).run(problem)
+
+                stop_time = time.perf_counter() - baseline_time
+
+                # Add the start time to the milestones
+
+                execution_time_milestones = {"start": 0.0}
+                if 'time_milestones' in mitigated_result.metadata:
+                    for key, value in mitigated_result.metadata['time_milestones'].items():
+                        execution_time_milestones[key] = value - baseline_time
+                execution_time_milestones["end"] = stop_time
+                execution_time_milestones["total"] = stop_time
+
+                # Consolidated execution results:
+                execution_results = consolidate_execution_results(mitigated_result)
+                mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+                with open(f"{working_dir}/pna_open_result.json", "w") as f:
+                    data = {
+                        "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                        "mitigated_value": float(mitigated_result.mitigated_value),
+                        "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                        "job_id": execution_results.job_ids,
+                        "quantum_usage_data": execution_results.quantum_usage_data,
+                        "backend_data": execution_results.backend_data,
+                        "metadata": mitigated_result.metadata,
+                        "execution_time_milestones": execution_time_milestones,
+                    }
+                    f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+            ################################################################################################################
+
+
+            if args.pna_runs and args.profiler_runs:
+                ##
+                # PNA Mitigation with qiskit-pna-addon (open source) with profiler
+                ##
+
+                logging.warning("Running PNA mitigation with qiskit-addon-pna...")
+
+                technique_config = TechniqueConfig(
+                    technique=QEMTechnique.PNA,
+                    provider=QEMProvider.Qiskit.PNA,
+                    technique_config=PNAConfig(
+                        max_err_terms=10_000,
+                        max_obs_terms=10_000,
+                        noise_model="pauli_lindblad"
+                    ),
+                    rem_config=REMConfig(
+                        enabled=False,
+                        technique=None
+                    )
+                )
+
+                start_profile_pna()
+
+                baseline_time = time.perf_counter()
+
+                mitigated_result = PNA_Open(backend_info, technique_config).run(problem)
+
+                stop_time = time.perf_counter() - baseline_time
+
+                stop_profile()
+
+                # Add the start time to the milestones
+
+                execution_time_milestones = {"start": 0.0}
+                if 'time_milestones' in mitigated_result.metadata:
+                    for key, value in mitigated_result.metadata['time_milestones'].items():
+                        execution_time_milestones[key] = value - baseline_time
+                execution_time_milestones["end"] = stop_time
+                execution_time_milestones["total"] = stop_time
+
+                # Consolidated execution results:
+                execution_results = consolidate_execution_results(mitigated_result)
+                mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+                with open(f"{working_dir}/pna_open_result.json", "w") as f:
                     data = {
                         "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
                         "mitigated_value": float(mitigated_result.mitigated_value),

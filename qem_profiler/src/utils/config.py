@@ -180,7 +180,7 @@ class PECConfig:
     #   "calibration" - synthesized from reported gate errors (works offline)
     #   "learned"     - NoiseLearner job on the circuit's layers (real backends)
     #   "auto"        - learn on real hardware, use calibration data otherwise
-    noise_model_source: str = "auto"
+    noise_model_source: str = "calibration"
 
     # Add more as needed
 
