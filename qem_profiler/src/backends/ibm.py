@@ -364,6 +364,15 @@ class IBMBackendProvider(BackendProvider):
             metadata={},
         )
     
+    def _noise_model_from_backend(self, backend) -> NoiseModel:
+        """Build a device noise model with only the channels enabled in the config."""
+        return NoiseModel.from_backend(
+            backend,
+            gate_error=self.config.depolarizing_error,
+            readout_error=self.config.readout_error,
+            thermal_relaxation=self.config.thermal_relaxation,
+        )
+
     # -- Fake IBM backend --
 
     def _fake_ibm(self) -> BackendInfo:
@@ -373,7 +382,7 @@ class IBMBackendProvider(BackendProvider):
         # Extract noise model for techniques that need it
         noise_model = None
         try:
-            noise_model = NoiseModel.from_backend(backend)
+            noise_model = self._noise_model_from_backend(backend)
         except Exception as exc:
             logger.warning("Could not extract noise model from FakeBackend: %s", exc)
 
@@ -429,7 +438,7 @@ class IBMBackendProvider(BackendProvider):
             )
             source_backend = service.backend(name, use_fractional_gates=self.config.use_fractional_gates)
 
-        noise_model = NoiseModel.from_backend(source_backend)
+        noise_model = self._noise_model_from_backend(source_backend)
         coupling_map = (
             source_backend.coupling_map
             if hasattr(source_backend, "coupling_map")

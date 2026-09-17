@@ -226,6 +226,9 @@ def parse_args():
     parser.add_argument("--measurement-mitigated", action="store_true", default=False, help="Enable the measurement mitigated runs")
     parser.add_argument("--noise-model", type=str, default=None, choices=["local_depolarizing", "pauli_lindblad"], help="Noise model used by PEC (Mitiq) and PNA. Defaults to each technique's config default.")
     parser.add_argument("--noise-model-source", type=str, default=None, choices=["calibration", "learned", "auto"], help="Where Pauli-Lindblad rates come from when --noise-model=pauli_lindblad. Defaults to each technique's config default.")
+    parser.add_argument("--no-thermal-relaxation", dest="thermal_relaxation", action="store_false", help="Disable thermal relaxation (T1/T2) in the simulated noise model.")
+    parser.add_argument("--no-depolarizing", dest="depolarizing_error", action="store_false", help="Disable depolarizing gate error in the simulated noise model.")
+    parser.add_argument("--no-readout-error", dest="readout_error", action="store_false", help="Disable readout error in the simulated noise model.")
     return parser.parse_args()
 
 
@@ -323,11 +326,16 @@ if __name__ == "__main__":
         else:
             logger.warning("Real QPU mode enabled. Circuits will be executed on real quantum hardware.")
             backend_type = BackendType.IBM.REAL_IBM
+            if not (args.thermal_relaxation and args.depolarizing_error and args.readout_error):
+                logger.warning("Noise channel flags only affect simulation and are ignored with --real.")
 
         backend_config = BackendConfig(
             backend_name=backend_name,
             apikey=token,
             backend_type=backend_type,
+            thermal_relaxation=args.thermal_relaxation,
+            depolarizing_error=args.depolarizing_error,
+            readout_error=args.readout_error,
         )
 
         backend_info = IBMBackendProvider(backend_config).get_backend()

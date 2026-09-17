@@ -5,9 +5,10 @@ Two collectors live here:
 
   * IntelPcmCollector runs 'pcm' for core/socket metrics (IPC, cache misses,
     energy, ...).  pcm itself reports no memory bandwidth on client CPUs.
-  * IntelMemBandwidthCollector reports DRAM read/write bandwidth.  On client
-    CPUs (Core, Core Ultra) it reads the iMC free-running counters through
-    perf; on Xeon, which has no such PMU, it falls back to 'pcm-memory'.
+  * IntelMemBandwidthCollector reports DRAM read/write bandwidth entirely
+    through perf on client CPUs (Core, Core Ultra) and on Xeon (both the
+    free-running and the classic per-channel iMC PMU variants); it only
+    falls back to 'pcm-memory' when neither PMU variant is exposed.
 """
 
 import glob
@@ -201,18 +202,26 @@ class IntelMemBandwidthCollector(BaseProfiler):
     """
     Reports system-wide DRAM read/write bandwidth (MB/s) on Intel CPUs.
 
-    The backend is picked in start():
+    The backend is picked in start(), trying perf variants in this order
+    before falling back to pcm-memory:
 
-      * perf        Client CPUs (Core, Core Ultra) expose the integrated memory
-                    controller's free-running 'data_read' / 'data_write'
-                    counters as uncore_imc_free_running_<n>.  perf scales them
-                    to MiB.  There is one PMU instance per memory controller,
-                    and their counts are summed.  Needs root or
+      * perf (free-running)  Client CPUs (Core, Core Ultra) and newer server
+                    parts expose the integrated memory controller's
+                    free-running 'data_read' / 'data_write' counters as
+                    uncore_imc_free_running_<n>.  perf scales them to MiB.
+                    There is one PMU instance per memory controller, and
+                    their counts are summed.  Needs root or
                     perf_event_paranoid <= 0.
-      * pcm-memory  Xeon CPUs have no free-running iMC PMU.  pcm-memory reads
-                    the server iMC uncore counters and reports per-socket
-                    'Mem Read (MB/s)' / 'Mem Write (MB/s)', which are summed
-                    across sockets.  Needs root.
+      * perf (classic)      Older Xeon parts (Broadwell, Haswell, Skylake-SP,
+                    ...) have no free-running iMC PMU but do expose the
+                    classic per-channel iMC PMUs (uncore_imc_<n>) with
+                    'cas_count_read' / 'cas_count_write' counters, which perf
+                    also scales to MiB and are summed the same way. Needs
+                    root or perf_event_paranoid <= 0.
+      * pcm-memory  Used only when neither iMC PMU variant above is exposed.
+                    pcm-memory reads the server iMC uncore counters and
+                    reports per-socket 'Mem Read (MB/s)' / 'Mem Write (MB/s)',
+                    which are summed across sockets.  Needs root.
 
     Like the AMD uProf and Grace SCF collectors this is an uncore measurement,
     so it is system-wide and cannot be scoped to a PID.
@@ -220,10 +229,19 @@ class IntelMemBandwidthCollector(BaseProfiler):
 
     PREFIX = "intel_mem_"
 
-    _IMC_GLOB = "/sys/bus/event_source/devices/uncore_imc_free_running_*"
-
-    # perf event name -> output key
-    _PERF_EVENTS = {"data_read": "rd", "data_write": "wr"}
+    # (glob, {perf event name -> output key}), tried in order. The
+    # free-running PMU is preferred where present; the classic per-channel
+    # PMU is the fallback perf path on older Xeon parts.
+    _IMC_PERF_VARIANTS = [
+        (
+            "/sys/bus/event_source/devices/uncore_imc_free_running_*",
+            {"data_read": "rd", "data_write": "wr"},
+        ),
+        (
+            "/sys/bus/event_source/devices/uncore_imc_[0-9]*",
+            {"cas_count_read": "rd", "cas_count_write": "wr"},
+        ),
+    ]
 
     _MIB_TO_MB = 1.048576
 
@@ -238,6 +256,7 @@ class IntelMemBandwidthCollector(BaseProfiler):
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._instances: list[str] = []
+        self._perf_events: dict[str, str] = {}
         self._proc: subprocess.Popen | None = None
         self._log = None
         self._thread: threading.Thread | None = None
@@ -255,18 +274,27 @@ class IntelMemBandwidthCollector(BaseProfiler):
         }
 
     @classmethod
-    def _discover_imc_instances(cls) -> list[str]:
-        """Free-running iMC PMUs that expose both data_read and data_write."""
-        return sorted(
-            os.path.basename(p)
-            for p in glob.glob(cls._IMC_GLOB)
-            if all(os.path.exists(f"{p}/events/{ev}") for ev in cls._PERF_EVENTS)
-        )
+    def _discover_imc_instances(cls) -> tuple[list[str], dict[str, str]]:
+        """
+        Finds the iMC PMU instances to read memory bandwidth from, trying
+        each entry in _IMC_PERF_VARIANTS in order and returning the first
+        one with matching instances, along with its perf event name -> output
+        key mapping. Returns ([], {}) if neither PMU variant is present.
+        """
+        for pattern, events in cls._IMC_PERF_VARIANTS:
+            instances = sorted(
+                os.path.basename(p)
+                for p in glob.glob(pattern)
+                if all(os.path.exists(f"{p}/events/{ev}") for ev in events)
+            )
+            if instances:
+                return instances, events
+        return [], {}
 
     # -- lifecycle ---------------------------------------------------------
 
     def start(self) -> bool:
-        self._instances = self._discover_imc_instances()
+        self._instances, self._perf_events = self._discover_imc_instances()
         if self._instances:
             return self._start_perf()
 
@@ -282,7 +310,7 @@ class IntelMemBandwidthCollector(BaseProfiler):
     def _start_perf(self) -> bool:
         interval_ms = max(10, int(self._interval_s * 1000))
         events = ",".join(
-            f"{inst}/{ev}/" for inst in self._instances for ev in self._PERF_EVENTS
+            f"{inst}/{ev}/" for inst in self._instances for ev in self._perf_events
         )
         cmd = [
             "perf", "stat",
@@ -364,9 +392,10 @@ class IntelMemBandwidthCollector(BaseProfiler):
     def _perf_reader(self):
         # 'perf stat -x,' interval lines look like
         #   "1.000995402,3163.97,MiB,uncore_imc_free_running_0/data_read/,..."
+        # (or "uncore_imc_0/cas_count_read/,..." for the classic PMU variant).
         # Every interval prints one line per (instance, event), including
         # '<not counted>' ones, so the interval is complete after that many.
-        expected = len(self._instances) * len(self._PERF_EVENTS)
+        expected = len(self._instances) * len(self._perf_events)
         pending: dict[str, float] = {}
         seen = 0
         prev_ts = 0.0
@@ -375,11 +404,11 @@ class IntelMemBandwidthCollector(BaseProfiler):
             if len(parts) < 4 or parts[3].count("/") < 2:
                 continue
             event = parts[3].split("/")[1]
-            if event not in self._PERF_EVENTS:
+            if event not in self._perf_events:
                 continue
 
             try:
-                key = self._PERF_EVENTS[event]
+                key = self._perf_events[event]
                 pending[key] = pending.get(key, 0.0) + float(parts[1])
             except ValueError:
                 pass

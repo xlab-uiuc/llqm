@@ -34,7 +34,7 @@ pc.defineParameter(
     "diskImage",
     "Disk image",
     portal.ParameterType.IMAGE,
-    "urn:publicid:IDN+utah.cloudlab.us+image+qemc-PG0:llqm:5",
+    "urn:publicid:IDN+utah.cloudlab.us+image+qemc-PG0:llqm:6",
     longDescription="URN of the image to boot. Must be readable by your "
     "project and must exist at the site you instantiate at. "
     "Take a new snapshot and paste its URN here to pin an "
@@ -175,6 +175,36 @@ pc.defineParameter(
     ],
     longDescription="Only used when the noise model is pauli_lindblad. Note the "
     "config defaults differ: PEC uses auto, PNA uses calibration.",
+)
+
+###
+# Simulated noise channels: which errors the Aer simulator includes
+###
+
+pc.defineParameter(
+    "thermalRelaxation",
+    "Simulate thermal relaxation (T1/T2)",
+    portal.ParameterType.BOOLEAN,
+    True,
+    longDescription="Ignored when 'Run on real QPUs' is checked.",
+)
+pc.defineParameter(
+    "depolarizingError",
+    "Simulate depolarizing gate error",
+    portal.ParameterType.BOOLEAN,
+    True,
+    longDescription="Ignored when 'Run on real QPUs' is checked. Aer sizes the "
+    "depolarizing channel so that, combined with thermal "
+    "relaxation, it matches the device's reported gate error: "
+    "disabling thermal relaxation alone makes depolarizing absorb "
+    "the whole gate error rather than lowering it.",
+)
+pc.defineParameter(
+    "readoutError",
+    "Simulate readout error",
+    portal.ParameterType.BOOLEAN,
+    True,
+    longDescription="Ignored when 'Run on real QPUs' is checked.",
 )
 
 ###
@@ -332,6 +362,17 @@ if params.noiseModelSource and params.noiseModel != "pauli_lindblad":
         )
     )
 
+if params.real and not (
+    params.thermalRelaxation and params.depolarizingError and params.readoutError
+):
+    pc.reportWarning(
+        portal.ParameterError(
+            "Simulated noise channels only apply to the Aer simulator and are "
+            "ignored on real QPUs.",
+            ["thermalRelaxation", "depolarizingError", "readoutError", "real"],
+        )
+    )
+
 pc.verifyParameters()
 
 ###
@@ -362,6 +403,9 @@ flags = [
     (params.profilerRuns, "--profiler-runs"),
     (params.enablePinning, "--enable-pinning"),
     (params.verbose, "--verbose"),
+    (not params.thermalRelaxation, "--no-thermal-relaxation"),
+    (not params.depolarizingError, "--no-depolarizing"),
+    (not params.readoutError, "--no-readout-error"),
 ]
 args += [flag for enabled, flag in flags if enabled]
 

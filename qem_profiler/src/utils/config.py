@@ -133,6 +133,11 @@ class BackendConfig:
     # Transpilation
     optimization_level: int = 0             # Qiskit transpiler optimization level (0-3)
 
+    # Noise channels included in simulated noise models (FAKE_IBM, AER_FROM_NOISE)
+    thermal_relaxation: bool = True         # T1/T2 relaxation during gates
+    depolarizing_error: bool = True         # Depolarizing gate error
+    readout_error: bool = True              # Measurement readout error
+
     # qubit-picking criteria
     # TODO add algorithms for the same, currently picked by IBM by default
     qubit_picking_strategy: str | None = None  # e.g. "not specified", "best", "worst"
@@ -196,12 +201,6 @@ class PNAConfig:
 
     # Measure only this many largest-|coeff| terms of the noise-mitigating observable (None = all)
     num_terms_to_measure: int | None = None
-
-    # Pauli twirling of the executed circuit with samplomatic, so the noise is Pauli like the model
-    # The problem's shots are split evenly across the twirls
-    num_twirls:        int = 0              # twirl randomizations, 0 runs the circuit untwirled
-    twirling_strategy: str = "active"       # "active", "active_accum", "active_circuit" or "all"
-    twirling_seed:     int | None = None    # seed for drawing the twirls
 
     # Pauli twirling of the executed circuit with samplomatic, so the noise is Pauli like the model
     # The problem's shots are split evenly across the twirls
