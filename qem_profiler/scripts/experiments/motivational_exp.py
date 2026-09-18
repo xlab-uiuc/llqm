@@ -48,6 +48,18 @@ def tee_stdio_to_file(log_file):
     written by forked profiler workers or ``subprocess`` children, which all inherit
     the redirected descriptors.
     """
+    # multiprocessing's resource_tracker helper is spawned lazily (the first Pool
+    # or semaphore, e.g. inside qiskit-addon-pna) and is handed a copy of whatever
+    # fd 2 is at that moment. It deliberately outlives the interpreter, so if it
+    # inherited the tee pipe it would hold the write end open past exit and tee
+    # would never see EOF. Start it now, while fd 2 is still the real terminal.
+    try:
+        from multiprocessing import resource_tracker
+
+        resource_tracker.ensure_running()
+    except Exception:  # pragma: no cover - best effort, never fatal
+        logger.debug("Could not pre-spawn multiprocessing resource_tracker", exc_info=True)
+
     sys.stdout.flush()
     sys.stderr.flush()
 
@@ -72,12 +84,53 @@ def tee_stdio_to_file(log_file):
     def _shutdown():
         sys.stdout.flush()
         sys.stderr.flush()
-        # Point 1/2 back at the terminal, then drop every write end of the pipe so
-        # tee sees EOF and flushes the log file before we wait on it.
+        # Point 1/2 back at the terminal, then drop our write end of the pipe.
         os.dup2(real_stdout, sys.stdout.fileno())
         os.dup2(real_stderr, sys.stderr.fileno())
+        pipe = _pipe_identity()
         tee.stdin.close()
-        tee.wait()
+        try:
+            # tee exits on EOF, which needs *every* inherited copy of the write end
+            # closed. Any child that outlives the run (a pool worker, a profiler
+            # subprocess) still holds one, so this wait is bounded: tee writes
+            # straight through to the log file as it reads, so nothing is lost by
+            # letting it finish on its own after the stragglers die.
+            tee.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            holders = _pipe_holders(pipe)
+            os.write(real_stderr, (
+                "warning: log tee still has readers after 5s; leaving it to exit "
+                "on its own. The log file is complete. Processes still holding it: "
+                f"{holders or 'unknown'}\n"
+            ).encode())
+        except KeyboardInterrupt:
+            pass
+
+    def _pipe_identity():
+        """The /proc link target (``pipe:[inode]``) of the tee pipe, if readable."""
+        try:
+            return os.readlink(f"/proc/self/fd/{tee.stdin.fileno()}")
+        except OSError:
+            return None
+
+    def _pipe_holders(pipe):
+        """Best-effort list of (pid, command) still holding the tee pipe open."""
+        if pipe is None:
+            return []
+        holders = []
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit() or int(entry) in (os.getpid(), tee.pid):
+                continue
+            try:
+                for fd in os.listdir(f"/proc/{entry}/fd"):
+                    if os.readlink(f"/proc/{entry}/fd/{fd}") == pipe:
+                        with open(f"/proc/{entry}/cmdline") as f:
+                            cmd = f.read().replace("\0", " ").strip()
+                        holders.append((entry, cmd[:120]))
+                        break
+            except OSError:
+                continue
+        return holders
 
     atexit.register(_shutdown)
     return tee
