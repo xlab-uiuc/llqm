@@ -181,9 +181,6 @@ class PNA_Open(QEMTechniqueBase):
         # -- Decide how many shots each part of the observable deserves --
         tiers = self._partition_observable(measured_observable, pna_cfg, base_precision)
         time_milestones["end_tiering"] = time.perf_counter()
-        print("Tiers:", len(tiers))
-        for tier in tiers:
-            print(tier.num_bases)
 
         # Splitting the observable can break a qubit-wise-commuting group across two
         # tiers, so the executed basis count is not the unsplit one. The uniform
@@ -193,7 +190,6 @@ class PNA_Open(QEMTechniqueBase):
             measured_bases if len(tiers) == 1
             else _count_measurement_bases(measured_observable)
         )
-        print("Measured_bases:", unsplit_bases)
         predicted_shots = sum(tier.num_bases * tier.shots_per_basis for tier in tiers)
         uniform_shots = unsplit_bases / base_precision**2
 
@@ -206,8 +202,6 @@ class PNA_Open(QEMTechniqueBase):
                 f"({predicted_shots:.0f} shots vs {uniform_shots:.0f} uniform, "
                 f"{uniform_shots / max(predicted_shots, 1.0):.2f}x saving)"
             )
-
-        exit(0)
 
         def estimator_executor(
             circuit: QuantumCircuit,
@@ -252,7 +246,7 @@ class PNA_Open(QEMTechniqueBase):
             is the sum of the parts; only the shots behind each part differ.
             """
             return float(sum(
-                estimator_executor(circuit, tier.observable, shots_config, sink, tier.precision)
+                estimator_executor(circuit, tier.observable, transpiled_problem.config, sink, tier.precision)
                 for tier in tiers
             ))
 
@@ -267,7 +261,7 @@ class PNA_Open(QEMTechniqueBase):
             # is the same measurement ``base_precision`` was resolved from. Passing the
             # resolved value instead would only re-derive the same budget, with rounding.
             estimator_executor(
-                circuit, transpiled_problem.observable, shots_config, raw_results,
+                circuit, transpiled_problem.observable, transpiled_problem.config, raw_results,
                 pna_cfg.base_precision,
             )
             for circuit in circuits
@@ -354,7 +348,7 @@ class PNA_Open(QEMTechniqueBase):
                 "executed_shots_per_randomization": mitigated_shots / len(circuits),
                 "executed_circuits_total": executed_circuits,
                 "num_randomizations": len(circuits),
-                "shots_per_randomization": shots_config.shots,
+                "shots_per_randomization": transpiled_problem.config.shots,
                 "num_raw_jobs": len(raw_results),
                 "num_mitigated_jobs": len(mitigated_results),
                 "twirling": twirled.metadata,
