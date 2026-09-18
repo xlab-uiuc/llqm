@@ -41,6 +41,10 @@ from qem_profiler.src.utils.noise import (
     PauliLindbladNoiseModel,
     build_pauli_lindblad_model,
 )
+from qem_profiler.src.techniques.pna.common import (
+    check_sampling_overhead,
+    sanitize_mitigating_observable,
+)
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.utils.config import QEMProvider, QEMTechnique, PNAConfig, ProblemConfig
 
@@ -132,6 +136,10 @@ class PNA_Open(QEMTechniqueBase):
         # -- Build the noise model whose inverse gets propagated --
         model = self._build_noise_model(transpiled_problem.circuit, pna_cfg)
         noise_model_summary = model.summary()
+        # The inverse of this model scales the observable by exp(2*sum|lambda|),
+        # which is unrepresentable past sum|lambda| ~ 354. Checking here fails
+        # before the propagation and before any job reaches the backend.
+        overhead = check_sampling_overhead(model)
         time_milestones["end_noise_model"] = time.perf_counter()
 
         time_milestones["start_propagation"] = time.perf_counter()
@@ -275,6 +283,7 @@ class PNA_Open(QEMTechniqueBase):
                 "noise_model": "pauli_lindblad",
                 "noise_model_source": noise_model_summary["source"],
                 "noise_model_summary": noise_model_summary,
+                "sampling_overhead": overhead,
                 "num_boxed_layers": (
                     sum(1 for i in twirled.boxed_circuit.data if i.name == "box")
                     if twirled.boxed_circuit is not None else None
@@ -366,7 +375,7 @@ class PNA_Open(QEMTechniqueBase):
                            f"({len(observable)} terms), raising it.")
             max_obs_terms = len(observable)
 
-        return generate_noise_mitigating_observable(
+        mitigating_observable = generate_noise_mitigating_observable(
             noisy_circuit,
             observable,
             max_err_terms=pna_cfg.max_err_terms,
@@ -378,6 +387,10 @@ class PNA_Open(QEMTechniqueBase):
             batch_size=pna_cfg.batch_size,
             mp_start_method=pna_cfg.mp_start_method,
         )
+
+        # The Estimator rejects any imaginary part above an absolute 100*eps, which
+        # the propagation's rounding can exceed on its own once the 1-norm is large.
+        return sanitize_mitigating_observable(mitigating_observable)
 
     def _truncate_observable(
         self,
