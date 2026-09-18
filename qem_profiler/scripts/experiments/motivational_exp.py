@@ -238,6 +238,7 @@ def start_profile_sqd():
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Run motivational experiments with resource profiling.")
+    parser.add_argument("--api-key", type=str, default=None, help="Actual api-key to use")
     parser.add_argument("--api-file", type=str, default=apikey_file, help="File containing the API key for IBM Quantum Cloud.")
     parser.add_argument("--output-dir", type=str, default=profiler_output_dir_base, help="Directory to store profiling CSV files.")
     parser.add_argument("--qasm-path", type=str, help="Path to QASM files directory.")
@@ -263,16 +264,7 @@ if __name__ == "__main__":
     # Parse command-line arguments
     args = parse_args()
 
-    # Load the API key
-
-    with open(args.api_file, "r") as f:
-        data = json.load(f)
-
-    token = data["apikey"]
-    logger.info("API Key fetched successfully.")
-
     # Create profile directory first, it will contain the different programs and methods we run
-
     output_base_dir = pathlib.Path(args.output_dir) / datetime.now().strftime('%Y%m%d_%H%M%S')
 
     if not os.path.exists(output_base_dir):
@@ -294,6 +286,18 @@ if __name__ == "__main__":
     
     logger.info(f"Logging to file: {log_file}")
     logger.info(f"Output directory: {output_base_dir}")
+
+
+    # Load the API key
+    token = ""
+    if args.api_key:
+        token = args.api_key
+    else:
+        with open(args.api_file, "r") as f:
+            data = json.load(f)
+
+        token = data["apikey"]
+        logger.info("API Key fetched successfully.")
 
     # Iterate over all qasm files recursively in the qasm_path directory
     progs = []
