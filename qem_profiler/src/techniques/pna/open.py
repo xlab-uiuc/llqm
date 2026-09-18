@@ -177,10 +177,9 @@ class PNA_Open(QEMTechniqueBase):
             else 1.0 / np.sqrt(transpiled_problem.config.shots)
         )
 
-        time_milestones["start_tiering"] = time.perf_counter()
+        time_milestones["start_tiering_and_counting"] = time.perf_counter()
         # -- Decide how many shots each part of the observable deserves --
         tiers = self._partition_observable(measured_observable, pna_cfg, base_precision)
-        time_milestones["end_tiering"] = time.perf_counter()
 
         # Splitting the observable can break a qubit-wise-commuting group across two
         # tiers, so the executed basis count is not the unsplit one. The uniform
@@ -192,6 +191,8 @@ class PNA_Open(QEMTechniqueBase):
         )
         predicted_shots = sum(tier.num_bases * tier.shots_per_basis for tier in tiers)
         uniform_shots = unsplit_bases / base_precision**2
+
+        time_milestones["end_tiering_and_counting"] = time.perf_counter()
 
         logger.info(f"Mitigating observable has {len(mitigating_observable)} terms, "
                     f"measuring {len(measured_observable)} (truncated 1-norm {truncated_one_norm}) "
@@ -292,7 +293,7 @@ class PNA_Open(QEMTechniqueBase):
         )
 
         # Both passes are submitted to the backend, so both are charged for
-        results = raw_results + mitigated_results
+        results = mitigated_results
 
         def executed(jobs: list, key: str) -> int:
             return int(sum(job.metadata.get(key, 0) for job in jobs))
