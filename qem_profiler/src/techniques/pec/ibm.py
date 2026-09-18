@@ -44,6 +44,7 @@ class PEC_IBM(QEMTechniqueBase):
         assert isinstance(self.config.technique_config, PECConfig)
 
         from qiskit_ibm_runtime import EstimatorOptions
+        from qem_profiler.src.techniques.base import set_shot_budget
 
         pec_cfg = self.config.technique_config
         rem_cfg = self.config.rem_config
@@ -54,7 +55,7 @@ class PEC_IBM(QEMTechniqueBase):
 
         # Build options
         options = EstimatorOptions()
-        options.default_shots = problem.config.shots   # type: ignore[misc]
+        set_shot_budget(options, problem.config.shots)
 
         # Configure PEC-specific options
         max_overhead = pec_cfg.max_overhead

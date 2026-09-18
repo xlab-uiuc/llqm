@@ -19,6 +19,7 @@ from typing import Any
 from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 from qiskit_ibm_runtime import EstimatorOptions
+from qiskit_ibm_runtime.options.utils import Unset
 
 from qem_profiler.src.utils.config import (
     ResultType,
@@ -33,6 +34,19 @@ from qem_profiler.src.utils.config import (
 )
 from qem_profiler.src.backends.base import BackendInfo, ExecutionResult
 from qem_profiler.src.workloads.base import GeneratedProblem
+
+def set_shot_budget(options: EstimatorOptions, shots: int) -> None:
+    """Give the Estimator its shot budget, unless a precision was already asked for.
+
+    ``default_shots`` overrides ``default_precision`` (see the EstimatorOptions
+    docs), so writing it unconditionally would silently discard a precision the
+    caller had set: PNA allocates a per-tier precision this way. When a precision
+    is already on the options, it owns the budget and the shot count is left unset.
+    """
+    if options.default_precision is not Unset:  # type: ignore[misc]
+        return
+    options.default_shots = shots               # type: ignore[misc]
+
 
 @dataclass
 class ConsolidatedExecutionResult:
@@ -225,7 +239,7 @@ class NoMeasurementMitigation(REMTechniqueBase):
 
         from qem_profiler.src.backends.ibm import IBMBackendProvider
 
-        options.default_shots = problem.config.shots  # type: ignore[misc]
+        set_shot_budget(options, problem.config.shots)
         # Set the resilience level to 0 (no error mitigation)
         # Will be overridden by specific QEM techniques if needed like ZNE
         options.resilience_level = 0                  # type: ignore[misc]

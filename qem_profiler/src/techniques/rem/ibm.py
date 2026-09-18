@@ -42,10 +42,11 @@ class TREX_IBM(REMTechniqueBase):
         assert(self.config.technique == REMTechnique.QISKIT)
 
         from qem_profiler.src.backends.ibm import IBMBackendProvider
+        from qem_profiler.src.techniques.base import set_shot_budget
         from qiskit_ibm_runtime import EstimatorOptions
 
         if not options.resilience_level == 2:             # type: ignore[misc]
-            options.default_shots = problem.config.shots  # type: ignore[misc]
+            set_shot_budget(options, problem.config.shots)
             # Set the resilience level to 1 (TREX error mitigation)
             # Might be overridden by specific QEM techniques if needed like ZNE
             options.resilience_level = 1                  # type: ignore[misc]
