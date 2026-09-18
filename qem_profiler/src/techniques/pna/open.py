@@ -50,9 +50,9 @@ from qem_profiler.src.utils.config import QEMProvider, QEMTechnique, PNAConfig, 
 
 logger = logging.getLogger(__name__)
 
-# EstimatorV2's server-side default when ``default_precision`` is left unset. The
-# tiering maths needs a number to scale from, so it assumes this when the config
-# leaves ``base_precision`` as None.
+# EstimatorV2's server-side default when neither ``default_shots`` nor
+# ``default_precision`` is set. Only a last resort: the run normally prices itself
+# off the problem's own shot budget (see ``run``).
 DEFAULT_ESTIMATOR_PRECISION = 0.015625
 
 
@@ -61,15 +61,24 @@ class _ObservableTier:
     """One slice of the measured observable, with the precision it is measured to."""
 
     observable: SparsePauliOp
+    # Precision asked of the Estimator. None means "spend the run's shot budget",
+    # i.e. the tier is measured at ``fallback_precision`` without saying so.
     precision: float | None
     one_norm: float
     num_bases: int
+    # What the run's shot budget is worth as a precision, used to price a tier that
+    # asks for none of its own so the prediction matches what actually executes.
+    fallback_precision: float = DEFAULT_ESTIMATOR_PRECISION
+
+    @property
+    def effective_precision(self) -> float:
+        """The precision this tier is really measured to."""
+        return self.precision if self.precision is not None else self.fallback_precision
 
     @property
     def shots_per_basis(self) -> float:
         """Shots the Estimator spends on each of this tier's measurement bases."""
-        precision = self.precision if self.precision is not None else DEFAULT_ESTIMATOR_PRECISION
-        return 1.0 / precision**2
+        return 1.0 / self.effective_precision**2
 
     def summary(self) -> dict:
         return {
@@ -77,6 +86,7 @@ class _ObservableTier:
             "bases": self.num_bases,
             "one_norm": self.one_norm,
             "precision": self.precision,
+            "effective_precision": self.effective_precision,
             "predicted_shots": self.num_bases * self.shots_per_basis,
         }
 
@@ -147,15 +157,33 @@ class PNA_Open(QEMTechniqueBase):
         mitigating_observable = self._generate_mitigating_observable(
             model.to_noisy_circuit(), transpiled_problem.observable, pna_cfg
         )
+
+        time_milestones["end_propagation"] = time.perf_counter()
+
+        time_milestones["start_truncation"] = time.perf_counter()
         measured_observable, truncated_one_norm = self._truncate_observable(
             mitigating_observable, pna_cfg.num_terms_to_measure
         )
-        time_milestones["end_propagation"] = time.perf_counter()
+        time_milestones["end_truncation"] = time.perf_counter()
+
+        # A tier that asks for no precision of its own is measured at the problem's
+        # shot budget, so that budget, not EstimatorV2's server-side default, is what
+        # a uniform pass costs here and what the tier precisions scale from. Pricing
+        # the baseline anywhere else would make the reported saving fictional and
+        # would leave the raw pass (which runs at ``base_precision``) unmatched to it.
+        base_precision = (
+            pna_cfg.base_precision
+            if pna_cfg.base_precision is not None
+            else 1.0 / np.sqrt(transpiled_problem.config.shots)
+        )
 
         time_milestones["start_tiering"] = time.perf_counter()
         # -- Decide how many shots each part of the observable deserves --
-        tiers = self._partition_observable(measured_observable, pna_cfg)
+        tiers = self._partition_observable(measured_observable, pna_cfg, base_precision)
         time_milestones["end_tiering"] = time.perf_counter()
+        print("Tiers:", len(tiers))
+        for tier in tiers:
+            print(tier.num_bases)
 
         # Splitting the observable can break a qubit-wise-commuting group across two
         # tiers, so the executed basis count is not the unsplit one. The uniform
@@ -165,11 +193,7 @@ class PNA_Open(QEMTechniqueBase):
             measured_bases if len(tiers) == 1
             else _count_measurement_bases(measured_observable)
         )
-        base_precision = (
-            pna_cfg.base_precision
-            if pna_cfg.base_precision is not None
-            else DEFAULT_ESTIMATOR_PRECISION
-        )
+        print("Measured_bases:", unsplit_bases)
         predicted_shots = sum(tier.num_bases * tier.shots_per_basis for tier in tiers)
         uniform_shots = unsplit_bases / base_precision**2
 
@@ -183,11 +207,7 @@ class PNA_Open(QEMTechniqueBase):
                 f"{uniform_shots / max(predicted_shots, 1.0):.2f}x saving)"
             )
 
-        # The problem's shots are split evenly across the twirls
-        shots_config = dataclasses.replace(
-            transpiled_problem.config,
-            shots=max(1, transpiled_problem.config.shots // len(circuits)),
-        )
+        exit(0)
 
         def estimator_executor(
             circuit: QuantumCircuit,
@@ -211,6 +231,17 @@ class PNA_Open(QEMTechniqueBase):
             if precision is not None:
                 options.default_precision = precision
             result = REMTechniqueBase.call_method(self.backend_info, rem_cfg, new_transpiled_problem, options)
+
+            # The Estimator reports its shot count per measurement basis, and it runs
+            # one circuit per basis, so neither the circuit count nor the shot count
+            # of a job is knowable from the config alone: a tier measured at its own
+            # precision spends something else entirely. Record both from what came back.
+            bases = _count_measurement_bases(new_transpiled_problem.observable)
+            shots_per_basis = result.quantum_usage_data.get("num_shots") or config.shots
+            result.metadata["measurement_bases"] = bases
+            result.metadata["shots_per_basis"] = int(shots_per_basis)
+            result.metadata["shots_executed"] = int(shots_per_basis) * bases
+
             sink.append(result)
             return result.measurement_value
 
@@ -231,6 +262,10 @@ class PNA_Open(QEMTechniqueBase):
         # two values form a paired comparison
         raw_results: list = []
         raw_value = float(np.mean([
+            # ``pna_cfg.base_precision``, not the resolved ``base_precision``: when the
+            # config names no precision the pass falls through to the shot budget, which
+            # is the same measurement ``base_precision`` was resolved from. Passing the
+            # resolved value instead would only re-derive the same budget, with rounding.
             estimator_executor(
                 circuit, transpiled_problem.observable, shots_config, raw_results,
                 pna_cfg.base_precision,
@@ -265,6 +300,13 @@ class PNA_Open(QEMTechniqueBase):
         # Both passes are submitted to the backend, so both are charged for
         results = raw_results + mitigated_results
 
+        def executed(jobs: list, key: str) -> int:
+            return int(sum(job.metadata.get(key, 0) for job in jobs))
+
+        executed_circuits = executed(results, "measurement_bases")
+        executed_shots = executed(results, "shots_executed")
+        mitigated_shots = executed(mitigated_results, "shots_executed")
+
         return MitigatedResult(
             technique_provider=self.config.provider,
             config=self.config,
@@ -275,8 +317,9 @@ class PNA_Open(QEMTechniqueBase):
             raw_value=raw_value,
             std_error=std_error,
             mitigated_fidelity=result_fidelity,
-            num_circuits_executed=len(results),
-            total_shots=len(results) * shots_config.shots,
+            # One circuit per measurement basis per job, not one per job
+            num_circuits_executed=executed_circuits,
+            total_shots=executed_shots,
             metadata={
                 "technique": "pna",
                 "provider": "open",
@@ -304,10 +347,16 @@ class PNA_Open(QEMTechniqueBase):
                 "predicted_shots_per_randomization": predicted_shots,
                 "predicted_shots_uniform": uniform_shots,
                 "predicted_shot_saving": uniform_shots / max(predicted_shots, 1.0),
+                # What the backend actually charged, to check the prediction against
+                "executed_shots_total": executed_shots,
+                "executed_shots_raw": executed(raw_results, "shots_executed"),
+                "executed_shots_mitigated": mitigated_shots,
+                "executed_shots_per_randomization": mitigated_shots / len(circuits),
+                "executed_circuits_total": executed_circuits,
                 "num_randomizations": len(circuits),
                 "shots_per_randomization": shots_config.shots,
-                "num_raw_circuits": len(raw_results),
-                "num_mitigated_circuits": len(mitigated_results),
+                "num_raw_jobs": len(raw_results),
+                "num_mitigated_jobs": len(mitigated_results),
                 "twirling": twirled.metadata,
                 "time_milestones": time_milestones,
                 "rem": rem_cfg.enabled,
@@ -419,6 +468,7 @@ class PNA_Open(QEMTechniqueBase):
         self,
         observable: SparsePauliOp,
         pna_cfg: PNAConfig,
+        base_precision: float,
     ) -> list[_ObservableTier]:
         """
         Split the measured observable into tiers and pick each tier's precision.
@@ -438,16 +488,13 @@ class PNA_Open(QEMTechniqueBase):
         Args:
             observable: The (already truncated) observable that will be measured
             pna_cfg: PNA parameters, whose tiering fields shape the split
+            base_precision: The precision a uniform pass would measure to, resolved
+                by the caller from the run's shot budget
 
         Returns:
             The tiers, in descending order of coefficient magnitude. A single tier
             carrying the whole observable reproduces the uniform-precision behaviour.
         """
-        base_precision = (
-            pna_cfg.base_precision
-            if pna_cfg.base_precision is not None
-            else DEFAULT_ESTIMATOR_PRECISION
-        )
         coeffs = np.abs(observable.coeffs)
         fractions = tuple(pna_cfg.precision_tier_fractions or ())
 
@@ -457,6 +504,7 @@ class PNA_Open(QEMTechniqueBase):
                 precision=precision,
                 one_norm=float(np.abs(op.coeffs).sum()),
                 num_bases=_count_measurement_bases(op),
+                fallback_precision=base_precision,
             )
 
         if not fractions or len(observable) < 2:

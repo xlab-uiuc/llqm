@@ -9,6 +9,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+from qem_profiler.src.backends.base import ExecutionResult
 from qem_profiler.src.techniques.base import ConsolidatedExecutionResult, MitigatedResult
 
 logger = logging.getLogger(__name__)
@@ -233,6 +234,23 @@ def consolidate_execution_results(mitigated_result: MitigatedResult) -> Consolid
             return 0.0
         return float(actual.get("seconds") or 0)
 
+    def _bases(result: ExecutionResult) -> int:
+        """Measurement bases a job ran, one circuit each.
+
+        Only techniques that measure an observable in slices (PNA's precision
+        tiers) record this; 1 is the right answer for a job whose cost is already
+        one basis' worth, and the only safe one when nothing recorded it.
+        """
+        return int(result.metadata.get("measurement_bases", 1))
+
+    def _job_shots(result: ExecutionResult) -> int:
+        """Shots a job actually spent.
+
+        ``num_shots`` comes from the Estimator, which counts per measurement basis,
+        so a job measuring several bases spends a multiple of what it reports.
+        """
+        return int(result.quantum_usage_data["num_shots"]) * _bases(result)
+
     quantum_usage_data = {
         "estimation": results[0].quantum_usage_data["estimation"],
         "actual": {
@@ -240,7 +258,11 @@ def consolidate_execution_results(mitigated_result: MitigatedResult) -> Consolid
             "quantum_seconds": _actual_qs(results[0].quantum_usage_data),
             "seconds": _actual_s(results[0].quantum_usage_data),
         },
+        # Per measurement basis, as IBM reports it; kept as-is so older result
+        # files stay comparable. ``shots_executed`` is the total actually spent.
         "num_shots": results[0].quantum_usage_data["num_shots"],
+        "measurement_bases": _bases(results[0]),
+        "shots_executed": _job_shots(results[0]),
         "metrics": [results[0].quantum_usage_data["metrics"]],
         "metadata": [results[0].quantum_usage_data["metadata"]]
     }
@@ -266,6 +288,8 @@ def consolidate_execution_results(mitigated_result: MitigatedResult) -> Consolid
         quantum_usage_data["actual"]["quantum_seconds"] += _actual_qs(results[i].quantum_usage_data)
         quantum_usage_data["actual"]["seconds"] += _actual_s(results[i].quantum_usage_data)
         quantum_usage_data["num_shots"] += results[i].quantum_usage_data["num_shots"]
+        quantum_usage_data["measurement_bases"] += _bases(results[i])
+        quantum_usage_data["shots_executed"] += _job_shots(results[i])
         quantum_usage_data["metrics"].append(results[i].quantum_usage_data["metrics"])
         quantum_usage_data["metadata"].append(results[i].quantum_usage_data["metadata"])
 
