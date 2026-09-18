@@ -6,10 +6,13 @@ Script for running the first set of motivational experiments
 
 import logging
 import argparse
+import atexit
 import json
 import pathlib
 import jsonpickle
 import os
+import subprocess
+import sys
 import time
 
 from datetime import datetime
@@ -35,6 +38,49 @@ from qem_profiler.src.utils.helpers import consolidate_execution_results
 from qem_profiler.src.workloads.benchmarks.qasm_bench import QASMBenchmark
 
 logger = logging.getLogger(__name__)
+
+
+def tee_stdio_to_file(log_file):
+    """Mirror everything written to fd 1/2 into ``log_file`` as well as the terminal.
+
+    This is done at the file-descriptor level (not by swapping ``sys.stdout``) so it
+    also captures ``print`` calls, library output, warnings, tracebacks and anything
+    written by forked profiler workers or ``subprocess`` children, which all inherit
+    the redirected descriptors.
+    """
+    sys.stdout.flush()
+    sys.stderr.flush()
+
+    # Keep the real terminal around: tee writes to it, and teardown restores it.
+    real_stdout = os.dup(sys.stdout.fileno())
+    real_stderr = os.dup(sys.stderr.fileno())
+
+    tee = subprocess.Popen(
+        ["tee", "-a", str(log_file)],
+        stdin=subprocess.PIPE,
+        stdout=real_stdout,
+        stderr=real_stderr,
+    )
+
+    os.dup2(tee.stdin.fileno(), sys.stdout.fileno())
+    os.dup2(tee.stdin.fileno(), sys.stderr.fileno())
+
+    # stdout is a pipe now, so Python would block-buffer it and lose ordering.
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.stderr.reconfigure(line_buffering=True)
+
+    def _shutdown():
+        sys.stdout.flush()
+        sys.stderr.flush()
+        # Point 1/2 back at the terminal, then drop every write end of the pipe so
+        # tee sees EOF and flushes the log file before we wait on it.
+        os.dup2(real_stdout, sys.stdout.fileno())
+        os.dup2(real_stderr, sys.stderr.fileno())
+        tee.stdin.close()
+        tee.wait()
+
+    atexit.register(_shutdown)
+    return tee
 
 # Environment variables
 HOME = os.getenv("HOME", "/home/ayushb")
@@ -273,16 +319,22 @@ if __name__ == "__main__":
     # Set logging level based on verbose flag and configure file logging
     log_file = os.path.join(output_base_dir, "motivational_experiments.log")
     log_level = logging.INFO if args.verbose else logging.WARNING
-    
-    # Configure logging to write to both file and console
+
+    # Mirror every byte written to stdout/stderr into the log file before logging is
+    # configured, so nothing printed by this script or its dependencies is lost.
+    tee_stdio_to_file(log_file)
+
+    # Configure logging to write to the console only; the tee above puts it in the
+    # file. force=True overrides any root handler an imported library installed.
     logging.basicConfig(
         level=log_level,
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-        handlers=[
-            logging.FileHandler(log_file),
-            logging.StreamHandler()
-        ]
+        handlers=[logging.StreamHandler(sys.stderr)],
+        force=True,
     )
+
+    # Route warnings.warn() through logging instead of straight to stderr.
+    logging.captureWarnings(True)
     
     logger.info(f"Logging to file: {log_file}")
     logger.info(f"Output directory: {output_base_dir}")
