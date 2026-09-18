@@ -999,7 +999,7 @@ if __name__ == "__main__":
                         provider=QEMProvider.Qiskit.PEC,
                         technique_config=PECConfig(
                             max_num_samples=100,
-                            noise_model="pauli_lindblad"
+                            noise_model="local_depolarizing"
                         ),
                         rem_config=REMConfig(
                             enabled=False,
@@ -1043,7 +1043,7 @@ if __name__ == "__main__":
                     provider=QEMProvider.Mitiq.PEC,
                     technique_config=PECConfig(
                         max_num_samples=100,
-                        noise_model="pauli_lindblad"
+                        noise_model="local_depolarizing"
                     ),
                     rem_config=REMConfig(
                         enabled=False,
@@ -1099,7 +1099,7 @@ if __name__ == "__main__":
                     provider=QEMProvider.Mitiq.PEC,
                     technique_config=PECConfig(
                         max_num_samples=100,
-                        noise_model="pauli_lindblad"
+                        noise_model="local_depolarizing"
                     ),
                     rem_config=REMConfig(
                         enabled=False,
