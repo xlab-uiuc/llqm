@@ -2,7 +2,10 @@
 Generic utilities for profiler components
 """
 
+import glob
 import logging
+import os
+import platform
 import shutil
 import subprocess
 
@@ -83,3 +86,133 @@ def cmd_exists(name: str, *args) -> bool:
     except (FileNotFoundError, PermissionError) as e:
         logger.debug(f"Error with command {name}: {e}")
         return False
+
+
+def resolve_tool_binary(
+    name: str,
+    env_var: str | None = None,
+    candidates: list[str] | None = None,
+    probe_args: tuple[str, ...] = ("--version",),
+) -> str | None:
+    """
+    Locates a profiling tool's binary, preferring one that actually runs.
+
+    Hard-coding an absolute path (as this module used to do for perf) breaks the
+    moment the kernel or distro changes, and the collector then fails silently:
+    every metric it owns simply never appears in the CSV.  So search, and
+    validate each candidate by running it.
+
+    The validation matters most on Debian/Ubuntu, where '/usr/bin/perf' is a
+    wrapper that execs a kernel-versioned binary under /usr/lib/linux-tools and
+    exits non-zero ("perf not found for kernel X") when the matching
+    linux-tools-<release> package is missing.  Such a wrapper is on PATH but
+    unusable, so PATH alone is not a sufficient test.
+
+    Args:
+        name (str): Binary name to look for on PATH.
+        env_var (str | None): Environment variable holding an explicit override,
+            which is honoured before any search.
+        candidates (list[str] | None): Extra absolute paths to try, in order,
+            after PATH.
+        probe_args (tuple[str, ...]): Arguments used to check the binary runs.
+            Pass an empty tuple to accept any executable file without running it.
+
+    Returns:
+        str | None: Path to a usable binary, or None if nothing worked.
+    """
+    tried: list[str] = []
+
+    def usable(path: str) -> bool:
+        tried.append(path)
+        if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+            return False
+        if not probe_args:
+            return True
+        try:
+            proc = subprocess.run(
+                [path, *probe_args],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            logger.debug(f"Probe of '{path}' failed: {e}")
+            return False
+        if proc.returncode != 0:
+            logger.debug(
+                f"Probe of '{path}' exited {proc.returncode}: "
+                f"{proc.stderr.decode(errors='replace')[:200]}"
+            )
+            return False
+        return True
+
+    # An explicit override wins outright, but still has to run.
+    if env_var:
+        override = os.environ.get(env_var)
+        if override:
+            if usable(override):
+                return override
+            logger.warning(
+                f"  [!] {env_var}={override} is not a usable '{name}' binary — falling back to search."
+            )
+
+    on_path = shutil.which(name)
+    if on_path and usable(on_path):
+        return on_path
+
+    for path in candidates or []:
+        # Candidates may be globs (linux-tools installs one dir per kernel).
+        for expanded in sorted(glob.glob(path), reverse=True) or [path]:
+            if usable(expanded):
+                return expanded
+
+    logger.debug(f"No usable '{name}' binary found; tried: {tried}")
+    return None
+
+
+def perf_binary() -> str | None:
+    """
+    Locates the linux 'perf' binary for this machine.
+
+    Returns:
+        str | None: Path to perf, or None if it is not installed/usable.
+    """
+    release = platform.uname().release
+    return resolve_tool_binary(
+        "perf",
+        env_var="QEM_PERF_BIN",
+        candidates=[
+            # Debian/Ubuntu linux-tools: exact kernel first, then any installed
+            # version (a mismatched perf still reads the common core events).
+            f"/usr/lib/linux-tools/{release}/perf",
+            f"/usr/lib/linux-tools-{release}/perf",
+            "/usr/lib/linux-tools/*/perf",
+            "/usr/lib/linux-tools-*/perf",
+            "/usr/bin/perf",
+            "/usr/local/bin/perf",
+        ],
+    )
+
+
+def hybrid_cpu_pmus() -> list[str]:
+    """
+    Lists the per-core-type PMUs exposed by this CPU.
+
+    Hybrid parts (Intel P/E/LP cores, ARM big.LITTLE) expose one PMU per core
+    type instead of a single 'cpu', and perf then reports every event once per
+    PMU.  IPC aggregated over all of them mixes clock domains, so callers may
+    want a per-PMU breakdown as well.
+
+    Returns:
+        list[str]: Sorted PMU names (e.g. ['cpu_atom', 'cpu_core',
+        'cpu_lowpower']), or [] on a uniform CPU that exposes only 'cpu'.
+    """
+    try:
+        names = sorted(
+            os.path.basename(p)
+            for p in glob.glob("/sys/bus/event_source/devices/cpu_*")
+            if os.path.isdir(p)
+        )
+    except OSError:
+        return []
+    return names if len(names) > 1 else []

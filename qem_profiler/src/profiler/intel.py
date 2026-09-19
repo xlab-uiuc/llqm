@@ -21,7 +21,7 @@ import time
 
 from pathlib import Path
 
-from .utils import cmd_exists
+from .utils import perf_binary, resolve_tool_binary
 from .base import BaseProfiler
 
 logger = logging.getLogger(__name__)
@@ -74,6 +74,12 @@ class IntelPcmCollector(BaseProfiler):
     Runs Intel 'pcm' in CSV mode.  pcm writes its own CSV file; we tail it
     and expose the most recent row via get().
 
+    pcm reports its own IPC (system-wide, from the core PMCs) alongside the
+    uncore metrics, which is kept here as 'pcm_ipc'.  It is an independent
+    cross-check of PerfStatCollector's PID-scoped 'perf_ipc', not a replacement:
+    pcm cannot scope to a process, so the two disagree whenever the machine is
+    doing anything besides the profiled workload.
+
     Install: https://github.com/intel/pcm  (package: intel-pcm or pcm)
     Typical path: /usr/local/bin/pcm  or  /opt/pcm/bin/pcm
     """
@@ -88,24 +94,46 @@ class IntelPcmCollector(BaseProfiler):
     # that point would be dropped for the whole run.
     _HEADER_TIMEOUT_S = 15.0
 
+    # pcm binary locations seen in the wild; the package installs to sbin on
+    # Debian/Ubuntu, to /usr/local when built from source.
+    _PCM_CANDIDATES = [
+        "/usr/sbin/pcm",
+        "/usr/local/sbin/pcm",
+        "/usr/local/bin/pcm",
+        "/opt/pcm/bin/pcm",
+    ]
+
     def __init__(self, interval_s: float, output_dir: str = "."):
         self._interval_s = interval_s
-        self._csv_path = Path(output_dir) / "_pcm_raw.csv"
+        self._output_dir = Path(output_dir)
+        self._csv_path = self._output_dir / "_pcm_raw.csv"
+        self._log_path = self._output_dir / "_pcm.log"
         self._lock = threading.Lock()
         self._latest: dict = {}
         self._headers: list[str] = []
         self._headers_ready = threading.Event()
         self._stop_event = threading.Event()
         self._proc: subprocess.Popen | None = None
+        self._log = None
         self._thread: threading.Thread | None = None
 
     def start(self) -> bool:
-        # Check if pcm command exists without running it
-        pcm_path = "/usr/local/sbin/pcm"
-        if not cmd_exists(pcm_path):
-            logger.warning("  [!] pcm (Intel PCM) not found — Intel uncore metrics disabled.")
+        # pcm has no --version flag and starts a measurement if invoked bare, so
+        # accept any executable file rather than probing it.  The install path
+        # differs by distro (sbin on Debian/Ubuntu, /usr/local from source), so
+        # search rather than hard-code one.
+        pcm_path = resolve_tool_binary(
+            "pcm",
+            env_var="QEM_PCM_BIN",
+            candidates=self._PCM_CANDIDATES,
+            probe_args=(),
+        )
+        if pcm_path is None:
+            logger.warning("  [!] pcm (Intel PCM) not found — Intel core/socket metrics and pcm_ipc disabled.")
             logger.warning("      Install: https://github.com/intel/pcm")
             return False
+
+        logger.debug(f"Using pcm binary: {pcm_path}")
 
         self._csv_path.parent.mkdir(parents=True, exist_ok=True)
         _remove_stale(self._csv_path)
@@ -116,18 +144,44 @@ class IntelPcmCollector(BaseProfiler):
             f"-csv={self._csv_path}",
         ]
         try:
+            # Keep pcm's output in a log rather than DEVNULL: it explains its own
+            # refusals ("PMU is occupied by other application", MSR access,
+            # unsupported uncore), and those messages are the only way to tell a
+            # fixable failure from an unsupported machine.
+            self._output_dir.mkdir(parents=True, exist_ok=True)
+            self._log = open(self._log_path, "w")
             self._proc = subprocess.Popen(
                 cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=self._log,
+                stderr=subprocess.STDOUT,
             )
-        except (FileNotFoundError, PermissionError) as e:
+        except (FileNotFoundError, PermissionError, OSError) as e:
             logger.warning(f"  [!] Failed to start pcm: {e}")
             return False
 
         time.sleep(1.5)
         if self._proc.poll() is not None:
-            logger.warning("  [!] pcm exited unexpectedly (may need sudo).")
+            log = self._read_log()
+            if any(s in log.lower() for s in ("occupied", "is in use")):
+                # pcm falls back to programming the PMU directly when the kernel
+                # rejects its events (common on hybrid client parts), and then
+                # collides with perf, which already holds the core PMCs.  perf
+                # wins on purpose: it is the only per-process IPC source, while
+                # pcm's IPC is a system-wide cross-check.  So this is a
+                # degradation, not a failure, and pcm_ipc is simply absent.
+                # load_defaults() keeps use_pcm_core off by default to avoid
+                # reaching here at all; this is the net for when it is enabled.
+                logger.warning(
+                    "  [!] pcm could not claim the PMU — it is held by perf, which cannot "
+                    "share counters with pcm's direct-PMU fallback on this CPU.\n"
+                    "      perf_ipc and Intel memory bandwidth are unaffected. Only pcm's "
+                    "core/socket columns are lost; drop use_perf for that run to get them."
+                )
+            else:
+                logger.warning(
+                    f"  [!] pcm exited unexpectedly (may need sudo) — "
+                    f"see {self._log_path}.{self._format_tail(log)}"
+                )
             return False
 
         self._thread = threading.Thread(target=self._reader, daemon=True)
@@ -139,6 +193,21 @@ class IntelPcmCollector(BaseProfiler):
                 "— PCM columns will be missing from this profile."
             )
         return True
+
+    def _read_log(self) -> str:
+        """pcm's captured output, used to tell its failure modes apart."""
+        if self._log is not None:
+            self._log.flush()
+        try:
+            return self._log_path.read_text(errors="replace")
+        except OSError:
+            return ""
+
+    @staticmethod
+    def _format_tail(log: str, lines: int = 4) -> str:
+        """The last few log lines, indented for inlining into a warning."""
+        tail = [ln.strip() for ln in log.splitlines() if ln.strip()][-lines:]
+        return ("\n      " + "\n      ".join(tail)) if tail else ""
 
     def _reader(self):
         tail = _CsvTail(self._csv_path)
@@ -179,11 +248,56 @@ class IntelPcmCollector(BaseProfiler):
 
         # Emit every kept header, even before the first data row arrives, so
         # the profile CSV includes the PCM columns from row 1.
-        return {
+        out = {
             f"pcm_{h}": latest.get(h)
             for h in self._headers
             if h and any(kw.lower() in h.lower() for kw in self._PCM_KEEP_KEYWORDS)
         }
+
+        # pcm_ipc is chosen by column NAME rather than by value, for the same
+        # reason: picking it from the values would leave the key missing until
+        # the first sample landed, and the profile CSV would then drop it for the
+        # whole run.  Selecting by name also keeps the alias pinned to one column
+        # for the entire run instead of drifting between rows.
+        ipc_key = self._canonical_ipc_key(out)
+        if ipc_key is not None:
+            out["pcm_ipc"] = out[ipc_key]
+        return out
+
+    @staticmethod
+    def _canonical_ipc_key(row: dict) -> str | None:
+        """
+        Picks the column holding pcm's system-wide IPC.
+
+        pcm's column names are version- and topology-dependent
+        ('System_IPC', 'Socket0_IPC', ...), and it also emits 'PhysIPC' /
+        'PhysIPC%', which are per-physical-core figures rather than IPC.  Match
+        on the trailing name segment so only true IPC columns qualify, and
+        prefer the widest scope available.
+
+        Args:
+            row (dict): Already-prefixed pcm columns.
+
+        Returns:
+            str | None: The chosen key, or None if pcm reported no IPC column.
+        """
+        candidates = [
+            k for k in row
+            if k.rsplit("_", 1)[-1].lower() == "ipc" and k != "pcm_ipc"
+        ]
+        if not candidates:
+            return None
+
+        for key in candidates:
+            if "system" in key.lower():
+                return key
+        # pcm emits per-core columns too ('Core0 (Socket 0)_IPC'), which name
+        # their socket, so socket-level matching has to exclude them explicitly.
+        for key in candidates:
+            low = key.lower()
+            if "socket" in low and "core" not in low:
+                return key
+        return candidates[0]
 
     def stop(self) -> bool:
         self._stop_event.set()
@@ -193,6 +307,8 @@ class IntelPcmCollector(BaseProfiler):
                 self._proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 self._proc.kill()
+        if self._log is not None:
+            self._log.close()
         _remove_stale(self._csv_path)
 
         return True
@@ -312,8 +428,16 @@ class IntelMemBandwidthCollector(BaseProfiler):
         events = ",".join(
             f"{inst}/{ev}/" for inst in self._instances for ev in self._perf_events
         )
+        # Resolve perf the same way PerfStatCollector does: a bare 'perf' on
+        # Debian/Ubuntu is a wrapper that exits non-zero when the matching
+        # linux-tools-<release> package is missing, so PATH alone is not enough.
+        perf_bin = perf_binary()
+        if perf_bin is None:
+            logger.warning("  [!] perf not found — Intel memory bandwidth disabled.")
+            return False
+
         cmd = [
-            "perf", "stat",
+            perf_bin, "stat",
             "-I", str(interval_ms),
             "-a",
             "-x", ",",

@@ -87,7 +87,21 @@ class ResourceProfiler:
 
             # TODO: Add better error correction
 
-            prof.start()
+            name = type(prof).__name__
+
+            try:
+                ok = prof.start()
+            except Exception:
+                logger.exception(f"  [!] {name} raised while starting — its metrics will be absent.")
+                continue
+
+            # A collector that declines to start takes its whole metric group
+            # with it (perf owns IPC), so say so rather than leaving the reader
+            # to notice an empty column after the run.
+            if ok is False:
+                logger.error(f"  [!] {name} failed to start — its metrics will be absent from the CSV.")
+            else:
+                logger.debug(f"  [+] {name} started")
 
     # ── main loop ────────────────────────────────────────────────────────────
 
@@ -223,6 +237,7 @@ def load_defaults(
     use_scf: bool = False,
     use_nsight: bool = False,
     use_pcm_core: bool = False,
+    uprof_collect_ipc: bool = True,
 ):
     """
     Configures the given resource profiler with the default values.
@@ -239,6 +254,9 @@ def load_defaults(
             metrics. Off by default: 'pcm' claims every core PMU counter on each CPU, which leaves
             the per-process perf collector permanently <not counted>. The memory-bandwidth
             collector (pcm-memory) only uses uncore counters and is unaffected. Defaults to False.
+        uprof_collect_ipc (bool, optional): On AMD, also request uProf's 'ipc'
+            metric group as a system-wide cross-check of perf_ipc. Costs two more
+            core PMCs, which perf is already multiplexing. Defaults to True.
     """
 
     interval_ms = int(rprof.interval_s * 1000)
@@ -246,7 +264,12 @@ def load_defaults(
     if use_perf:
         perf = PerfStatCollector(interval_ms, pid=rprof.pid)
         rprof.load(perf)
-        logging.info(f"  [+] perf stat: hardware counters every {rprof.interval_s}s")
+        logging.info(f"  [+] perf stat: hardware counters (incl. IPC) every {rprof.interval_s}s")
+    else:
+        # perf is the only per-process IPC source; PCM and uProf are system-wide.
+        logging.warning(
+            "  [!] perf disabled — no per-process IPC will be recorded (perf_ipc column absent)."
+        )
 
     if use_gpu:
         nvidia = NvidiaSmiCollector(int(rprof.interval_s))
@@ -268,16 +291,21 @@ def load_defaults(
                 logging.warning("  [!] pcm and perf both enabled: perf hardware counters will be <not counted>.")
             pcm = IntelPcmCollector(rprof.interval_s, rprof.output_dir)
             rprof.load(pcm)
-            logging.info(f"  [+] Intel PCM: core/socket metrics every {rprof.interval_s}s")
+            logging.info(
+                f"  [+] Intel PCM: core/socket metrics + system IPC every {rprof.interval_s}s"
+            )
 
         membw = IntelMemBandwidthCollector(rprof.interval_s, rprof.output_dir)
         rprof.load(membw)
         logging.info(f"  [+] Intel memory bandwidth every {rprof.interval_s}s")
 
     elif rprof.cpu_vendor == CPUVendor.AMD and use_uprof:
-        uprof = AmdUProfCollector(rprof.interval_s, rprof.output_dir)
+        uprof = AmdUProfCollector(
+            rprof.interval_s, rprof.output_dir, collect_ipc=uprof_collect_ipc
+        )
         rprof.load(uprof)
-        logging.info(f"  [+] AMD uProf: memory bandwidth every {rprof.interval_s}s")
+        extra = " + system IPC" if uprof_collect_ipc else ""
+        logging.info(f"  [+] AMD uProf: memory bandwidth{extra} every {rprof.interval_s}s")
 
     elif rprof.cpu_vendor == CPUVendor.ARM and use_scf and GraceScfCollector.available():
         scf = GraceScfCollector(interval_ms)
