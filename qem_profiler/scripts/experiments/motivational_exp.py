@@ -356,6 +356,7 @@ def parse_args():
     parser.add_argument("--profiler-runs", action="store_true", default=False, help="Enable the mitiq runs with the profiler")
     parser.add_argument("--unmitigated", action="store_true", default=False, help="Enable the unmitigated runs")
     parser.add_argument("--measurement-mitigated", action="store_true", default=False, help="Enable the measurement mitigated runs")
+    parser.add_argument("--optimization", action="store_true", default=False, help="Enable optimization if needed")
     return parser.parse_args()
 
 if __name__ == "__main__":
@@ -441,6 +442,10 @@ if __name__ == "__main__":
     if args.backend_name:
         backends = [args.backend_name]
 
+    optimization_level = 0
+    if args.optimization:
+        optimization_level = 3
+
     for backend_name in backends:
         if not args.real:
             logger.warning("Simulation mode enabled. Circuits will be executed on a local simulator instead of real QPUs.")
@@ -453,7 +458,7 @@ if __name__ == "__main__":
             backend_name=backend_name,
             apikey=token,
             backend_type=backend_type,
-            optimization_level=3
+            optimization_level=optimization_level
         )
 
         backend_info = IBMBackendProvider(backend_config).get_backend()
