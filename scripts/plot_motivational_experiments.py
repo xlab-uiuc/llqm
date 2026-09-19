@@ -28,7 +28,7 @@ warnings.filterwarnings("ignore")
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 
-DATA_ROOT = "/home/owen/Downloads/pec_pna_zna_profile/"
+DATA_ROOT = "/home/owen/Downloads/pec_pna_zna_profile"
 OUT_DIR   = "outputs/plots"
 os.makedirs(OUT_DIR, exist_ok=True)
 
@@ -40,6 +40,18 @@ PRIMARY_BACKEND = "ibm_fez"
 
 # The hardware-comparison plots (17, 18, 23) instead put two backends side by side.
 COMPARE_BACKENDS = ["ibm_marrakesh", "ibm_fez"]
+
+# Host-profiler CSVs (plot 24). They sit next to the result JSON of the run they
+# profiled, one per technique, so the location is derived from the loaded data
+# rather than hardcoded — see find_profiled_run().
+PROFILER_CSV_BY_TECHNIQUE = {
+    "pec_mitiq": "motivational_exp_pec.csv",
+    "zne_mitiq": "motivational_exp_zne.csv",
+    "pna_ibm":   "motivational_exp_pna.csv",
+}
+
+# Pin plot 24 to one run as ("<exp_folder>", "<backend>", "<circuit>"); None auto-selects.
+RESOURCE_PLOT_RUN = None
 
 TECHNIQUE_PALETTE = {
     "unmitigated":             "#6b7280",
@@ -91,10 +103,17 @@ def load_data() -> pd.DataFrame:
     for json_file in sorted(glob.glob(os.path.join(DATA_ROOT, "**", "*.json"), recursive=True)):
         # Paths are parsed relative to DATA_ROOT so the loader works regardless of
         # where the data lives: <exp_folder>/<backend>/<circuit>/<result>.json
+        #
+        # Only the last three components are fixed — the harness has nested the run
+        # under a varying number of timestamp folders across rounds (one level in the
+        # 20260916 runs, an outer+inner pair in the 20260918 ones). Everything above
+        # backend/ is therefore folded into exp_folder rather than being required to
+        # be a single level, which would silently drop every file in a deeper layout.
         parts = os.path.relpath(json_file, DATA_ROOT).split(os.sep)
-        if len(parts) != 4:
+        if len(parts) < 4:
             continue
-        exp_folder, backend, circuit, fname = parts
+        exp_folder = os.path.join(*parts[:-3])
+        backend, circuit, fname = parts[-3:]
         result_type = fname.replace(".json", "")
 
         # Unmitigated baseline note:
@@ -271,6 +290,50 @@ def backend_label(df: pd.DataFrame, backend: str, sep: str = "\n") -> str:
     """
     esp = df.loc[df["backend"] == backend, "expected_success_prob"].dropna()
     return f"{backend}{sep}(ESP≈{esp.mean():.2f})" if len(esp) else backend
+
+
+def find_profiled_run(df: pd.DataFrame, techniques):
+    """
+    Locate a run folder under DATA_ROOT that carries, for every technique in
+    `techniques`, both a result JSON (already in `df`) and its host-profiler CSV.
+
+    The profiler CSVs are never indexed by load_data() — it only globs *.json — so
+    the folder is rebuilt from the exp_folder/backend/circuit columns of the loaded
+    rows and then checked on disk. That keeps plot 24 pointing at whatever dataset
+    DATA_ROOT happens to be, instead of a path from one particular experiment run.
+
+    Preference order: PRIMARY_BACKEND, then CIRCUIT_ORDER position, then the newest
+    exp_folder (folder names are timestamps, so lexical max = most recent).
+
+    Returns (exp_folder, backend, circuit, {technique: {"json": path, "csv": path}})
+    or None when no folder has the full set.
+    """
+    techniques = list(techniques)
+    if RESOURCE_PLOT_RUN is not None:
+        keys = [RESOURCE_PLOT_RUN]
+    else:
+        keys = sorted(
+            {(r.exp_folder, r.backend, r.circuit) for r in df.itertuples()},
+            key=lambda k: (k[1] != PRIMARY_BACKEND,
+                           CIRCUIT_ORDER.index(k[2]) if k[2] in CIRCUIT_ORDER else len(CIRCUIT_ORDER),
+                           [-ord(ch) for ch in k[0]]),   # newest exp_folder first
+        )
+
+    for exp_folder, backend, circuit in keys:
+        folder = os.path.join(DATA_ROOT, exp_folder, backend, circuit)
+        rows = df[(df["exp_folder"] == exp_folder) & (df["backend"] == backend)
+                  & (df["circuit"] == circuit)]
+        paths = {}
+        for t in techniques:
+            sub = rows[rows["technique"] == t]
+            csv = os.path.join(folder, PROFILER_CSV_BY_TECHNIQUE.get(t, f"motivational_exp_{t}.csv"))
+            if len(sub) == 0 or not os.path.exists(csv):
+                break
+            paths[t] = {"json": os.path.join(folder, f"{sub['result_type'].iloc[0]}.json"),
+                        "csv":  csv}
+        else:
+            return exp_folder, backend, circuit, paths
+    return None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1582,121 +1645,183 @@ def plot_hardware_qpu_vs_classical(df):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  PLOT 24 — Classical host resource utilisation: ZNE vs PEC Mitiq (ibm_fez)
+#  PLOT 24 — Classical host resource utilisation: ZNE vs PEC Mitiq
 #
-#  Source: perf + Intel PCM profiler CSVs collected during the e2e_run_vqe run
-#  on ibm_fez.  This is the only run with profiler data.
+#  Source: the host-profiler CSVs (perf / Intel PCM samples, one row per second)
+#  that sit beside the result JSONs of a profiled run.  Both the run folder and
+#  the metric columns are resolved from the data — see find_profiled_run() and
+#  RESOURCE_METRICS — because the profiler's output format has changed between
+#  experiment rounds (Intel PCM "pcm_System_*" columns early on, perf + intel_mem
+#  columns in the current runs), and not every dataset carries profiler CSVs.
 #
-#  Key inferences:
-#   1. ZNE is CPU-bound throughout  (PhysIPC% ≈ 66%); PEC is mostly I/O-wait
-#      (PhysIPC% ≈ 31%) because the QPU queue wait (91.8% of wall time) has
-#      the CPU constantly polling but not computing.
-#   2. PEC sustains 8× more DRAM bandwidth than ZNE, because all 409,600
-#      sampled circuits remain in RAM while the job queue is polled.
-#   3. The PEC repr-generation phase briefly spikes to >2 GB/s READ (building
-#      noise representations), then drops to a steady 0.7 GB/s during wait.
+#  What the panels are for:
+#   • CPU efficiency  — separates genuinely CPU-bound phases (folding, sampling)
+#     from QPU queue wait, where the CPU polls without computing.
+#   • DRAM READ       — shows the memory footprint of PEC's sampled circuits,
+#     which stay resident in RAM while the job queue is polled.
+#   • Cache hit rate  — shows whether the working set still fits in LLC.
 # ─────────────────────────────────────────────────────────────────────────────
-def plot_classical_resource_utilisation():
+
+# Metric panels.  Each entry lists candidate CSV columns in priority order:
+# (column, y-label, value format, transform, reference line).  The first column
+# present in the CSV wins, so old PCM-format and current perf-format profiles
+# both plot without editing the function.
+RESOURCE_METRICS = [
+    [   # CPU efficiency
+        ("pcm_System_PhysIPC%", "Physical IPC\nUtilisation (%)", "{:.0f}%", lambda s: s, 50.0),
+        ("perf_ipc",            "IPC\n(instructions / cycle)",   "{:.2f}",  lambda s: s, None),
+        ("cpu_util_pct",        "CPU Utilisation (%)",           "{:.0f}%", lambda s: s, None),
+    ],
+    [   # Memory bandwidth — intel_mem_* is MB/s, normalised to GB/s
+        ("pcm_System_READ",  "DRAM READ\nBandwidth (GB/s)", "{:.2f}", lambda s: s, None),
+        ("intel_mem_rd_mbs", "DRAM READ\nBandwidth (GB/s)", "{:.2f}", lambda s: s / 1000.0, None),
+    ],
+    [   # Cache behaviour — perf reports LLC *misses*, so invert into a hit rate
+        ("pcm_System_L3HIT",    "L3 Cache\nHit Rate (0–1)",  "{:.3f}", lambda s: s, None),
+        ("perf_cache_miss_pct", "LLC Cache\nHit Rate (0–1)", "{:.3f}", lambda s: 1.0 - s / 100.0, None),
+    ],
+]
+
+
+def plot_classical_resource_utilisation(df):
     """
-    Three-panel bar chart — IPC%, DRAM READ, L3 cache hit rate — across PEC and ZNE
-    Mitiq phases (ibm_fez, vqe_n4).  No pie charts.  Each panel shares the same 5-bar
+    Three-panel bar chart — CPU efficiency, DRAM READ, cache hit rate — across the
+    PEC and ZNE Mitiq phases of one profiled run.  Each panel shares the same 5-bar
     x-axis; a dashed divider separates PEC phases from ZNE phases.
-    Only produced when the profiler CSVs are present.
+    Only produced when a run folder under DATA_ROOT carries profiler CSVs.
     """
-    import pandas as pd
-
-    pec_csv = "data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/motivational_exp_pec.csv"
-    zne_csv = "data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/motivational_exp_zne.csv"
-
-    try:
-        pec_df = pd.read_csv(pec_csv)
-        zne_df = pd.read_csv(zne_csv)
-    except Exception:
-        print("  [skip] plot 24: profiler CSVs not found in data/relevant_exp/e2e_run_vqe/")
+    found = find_profiled_run(df, ["pec_mitiq", "zne_mitiq"])
+    if found is None:
+        print(f"  [skip] plot 24: no run under {DATA_ROOT} has both "
+              "pec/zne result JSONs and their motivational_exp_*.csv profiles")
         return
+    exp_folder, backend, circuit, paths = found
 
-    import json
-    pec_etm = json.load(open("data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/pec_mitiq_result.json")
-                         ).get("execution_time_milestones", {})
-    zne_etm = json.load(open("data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/zne_mitiq_result.json")
-                         ).get("execution_time_milestones", {})
+    pec_df = pd.read_csv(paths["pec_mitiq"]["csv"])
+    zne_df = pd.read_csv(paths["zne_mitiq"]["csv"])
 
-    def phase_mean(df, t0, t1, col):
+    with open(paths["pec_mitiq"]["json"]) as f:
+        pec_etm = json.load(f).get("execution_time_milestones", {})
+    with open(paths["zne_mitiq"]["json"]) as f:
+        zne_etm = json.load(f).get("execution_time_milestones", {})
+
+    def phase_mean(df, t0, t1, col, transform):
         sub = df[(df["elapsed_s"] >= t0) & (df["elapsed_s"] < t1)]
-        return sub[col].mean() if len(sub) > 0 else np.nan
+        return transform(sub[col]).mean() if len(sub) > 0 else np.nan
+
+    def dur(s):
+        """Phase durations span sub-second folding to multi-hour PEC sampling."""
+        if s < 60:     return f"{s:.3g}s"
+        if s < 3600:   return f"{s:.0f}s"
+        return f"{s / 3600:.1f}h"
+
+    def phases(etm, prefix, spans):
+        """Build {label: (t0, t1)} from ETM milestones, skipping any the run lacks.
+        Durations come from the milestones rather than being written into the label."""
+        out = {}
+        for name, (start_key, end_key) in spans:
+            if start_key not in etm or end_key not in etm:
+                continue
+            t0, t1 = etm[start_key], etm[end_key]
+            out[f"{prefix}\n{name}\n({dur(t1 - t0)})"] = (t0, t1)
+        return out
 
     # ── Phase definitions (exact ETM boundaries) ─────────────────────────────
-    # PEC phases
-    pec_phases = {
-        "PEC\nRepr. gen.\n(19s)":        (pec_etm["start_transpilation_representations"], pec_etm["end_transpilation_representations"]),
-        "PEC\nCircuit\nsampling\n(423s)": (pec_etm["start_circuit_sampling"],              pec_etm["end_circuit_sampling"]),
-        "PEC\nExecutions\n(QPU wait)\n(5100s)": (pec_etm["start_executions"],             pec_etm["end_executions"]),
-    }
+    pec_phases = phases(pec_etm, "PEC", [
+        ("Repr. gen.",             ("start_transpilation_representations", "end_transpilation_representations")),
+        ("Circuit\nsampling",      ("start_circuit_sampling", "end_circuit_sampling")),
+        ("Executions\n(QPU wait)", ("start_executions", "end_executions")),
+    ])
     # ZNE phases (pre-fold excluded — transpile/submit overhead, not technique work)
-    zne_phases = {
-        "ZNE\nFolding\n(0.54s)":              (zne_etm["start_folding"],   zne_etm["end_folding"]),
-        "ZNE\nExecutions\n(QPU wait)\n(137s)": (zne_etm["start_executions"], zne_etm["end_executions"]),
-    }
+    zne_phases = phases(zne_etm, "ZNE", [
+        ("Folding",                ("start_folding", "end_folding")),
+        ("Executions\n(QPU wait)", ("start_executions", "end_executions")),
+    ])
+    if not pec_phases or not zne_phases:
+        print("  [skip] plot 24: result JSONs carry no phase milestones")
+        return
 
-    metrics = [
-        ("pcm_System_PhysIPC%", "Physical IPC\nUtilisation (%)", 0,   80,  True,  50),
-        ("pcm_System_READ",     "DRAM READ\nBandwidth (GB/s)",   0,  1.5,  False, None),
-        ("pcm_System_L3HIT",    "L3 Cache\nHit Rate (0–1)",      0,  1.0,  False, None),
-    ]
-    # (col, ylabel, ymin, ymax, draw_50pct_line, hline_val)
+    # Resolve each panel against the columns this profiler actually wrote
+    metrics = []
+    for candidates in RESOURCE_METRICS:
+        for col, ylabel, fmt, transform, hval in candidates:
+            if col in pec_df.columns and col in zne_df.columns:
+                metrics.append((col, ylabel, fmt, transform, hval))
+                break
+    if not metrics:
+        print(f"  [skip] plot 24: {os.path.basename(paths['pec_mitiq']['csv'])} carries "
+              "none of the known profiler metric columns")
+        return
 
-    all_phases   = list(pec_phases.keys()) + list(zne_phases.keys())
-    phase_colors = ["#3b82f6", "#10b981", "#ef4444",   # PEC: repr, sampling, executions
-                    "#d97706", "#ef4444"]                # ZNE: folding, executions
-    phase_hatches = ["", "", "", "//", "//"]             # ZNE bars hatched
+    all_phases = list(pec_phases.keys()) + list(zne_phases.keys())
+    n_pec      = len(pec_phases)          # divider sits between the last PEC and first ZNE bar
+    x          = np.arange(len(all_phases))
 
-    n_pec = len(pec_phases)   # = 3; divider sits between bar 2 and bar 3
-    x = np.arange(len(all_phases))
+    # Executions is the last phase of each technique; it is the QPU-wait bar.
+    exec_bars = [n_pec - 1, len(all_phases) - 1]
 
-    fig, axes = plt.subplots(1, 3, figsize=(13, 5), sharey=False,
-                             gridspec_kw={"wspace": 0.42})
+    # Colour per phase position, with executions always red in both groups
+    pec_palette = ["#3b82f6", "#10b981", "#8b5cf6"]
+    zne_palette = ["#d97706", "#0891b2", "#8b5cf6"]
+    phase_colors = ([pec_palette[i % len(pec_palette)] for i in range(n_pec)]
+                    + [zne_palette[i % len(zne_palette)] for i in range(len(zne_phases))])
+    for i in exec_bars:
+        phase_colors[i] = "#ef4444"
+    phase_hatches = ["" if i < n_pec else "//" for i in range(len(all_phases))]  # ZNE bars hatched
 
-    for ax, (col, ylabel, ylo, yhi, draw_hline, hval) in zip(axes, metrics):
-        pec_vals = [phase_mean(pec_df, t0, t1, col) for t0, t1 in pec_phases.values()]
-        zne_vals = [phase_mean(zne_df, t0, t1, col) for t0, t1 in zne_phases.values()]
+    fig, axes = plt.subplots(1, len(metrics), figsize=(4.4 * len(metrics), 5), sharey=False,
+                             squeeze=False, gridspec_kw={"wspace": 0.42})
+    axes = axes[0]
+
+    for ax, (col, ylabel, fmt, transform, hval) in zip(axes, metrics):
+        pec_vals = [phase_mean(pec_df, t0, t1, col, transform) for t0, t1 in pec_phases.values()]
+        zne_vals = [phase_mean(zne_df, t0, t1, col, transform) for t0, t1 in zne_phases.values()]
         vals = pec_vals + zne_vals
+
+        # Y-range from the data — metric scales differ between profiler formats
+        # (IPC% 0–100 vs raw IPC 0–4, GB/s vs a 0–1 rate), so nothing is hardcoded.
+        peak = max([v for v in vals if not np.isnan(v)] + ([hval] if hval else []), default=1.0)
+        ylo, yhi = 0.0, (peak * 1.28 if peak > 0 else 1.0)
 
         bars = ax.bar(x, vals, color=phase_colors, alpha=0.85,
                       edgecolor="white", width=0.65)
         for bar, h in zip(bars, phase_hatches):
             bar.set_hatch(h)
 
-        # Value labels above each bar
-        fmt = ".0f" if col == "pcm_System_PhysIPC%" else ".3f" if col == "pcm_System_L3HIT" else ".2f"
-        suffix = "%" if col == "pcm_System_PhysIPC%" else ""
+        # Value labels above each bar. A phase shorter than the profiler's sampling
+        # interval (≈1 s) catches no rows — say so rather than leaving a blank slot.
         for bar, v in zip(bars, vals):
             if not np.isnan(v):
                 ax.text(bar.get_x() + bar.get_width() / 2,
                         v + (yhi - ylo) * 0.025,
-                        f"{v:{fmt}}{suffix}",
+                        fmt.format(v),
                         ha="center", va="bottom", fontsize=8, fontweight="bold")
+            else:
+                ax.text(bar.get_x() + bar.get_width() / 2, (yhi - ylo) * 0.02,
+                        "no profiler\nsamples\n(phase < 1 s)",
+                        ha="center", va="bottom", fontsize=6.5, color="#6b7280",
+                        style="italic")
 
-        if draw_hline and hval is not None:
+        if hval is not None:
             ax.axhline(hval, color="#9ca3af", lw=0.9, ls="--", alpha=0.7,
-                       label=f"{hval}% ref")
+                       label=f"{hval:g}% ref")
             ax.legend(fontsize=8)
 
         # PEC/ZNE divider
         ax.axvline(n_pec - 0.5, color="#374151", lw=1.5, ls="--")
-        ax.text(n_pec - 0.5 - 0.08, yhi * 0.97, "◀ PEC",
-                ha="right", fontsize=8, color="#374151", fontweight="bold")
-        ax.text(n_pec - 0.5 + 0.08, yhi * 0.97, "ZNE ▶",
-                ha="left",  fontsize=8, color="#374151", fontweight="bold")
+        ax.text(n_pec - 0.5 - 0.08, 0.97, "◀ PEC", transform=ax.get_xaxis_transform(),
+                ha="right", va="top", fontsize=8, color="#374151", fontweight="bold")
+        ax.text(n_pec - 0.5 + 0.08, 0.97, "ZNE ▶", transform=ax.get_xaxis_transform(),
+                ha="left",  va="top", fontsize=8, color="#374151", fontweight="bold")
 
-        # Shade executions bars (bars 2 and 4) — QPU wait, no classical work
-        for exec_bar_idx in [n_pec - 1, n_pec + 1]:
+        # Shade the executions bars — QPU wait, no classical work
+        for exec_bar_idx in exec_bars:
             ax.axvspan(exec_bar_idx - 0.42, exec_bar_idx + 0.42,
                        alpha=0.07, color="#ef4444", lw=0)
 
         ax.set_xticks(x)
-        # Short two-line labels: "PEC\nRepr. gen. (19s)" etc. — strip the leading technique prefix
-        # already embedded in phase keys; use rotation=0 + wrapping via newlines in key names
-        ax.set_xticklabels(all_phases, fontsize=7.5, ha="center")
+        # Labels already carry technique prefix and measured duration, one per line
+        ax.set_xticklabels(all_phases, fontsize=6.5, ha="center", linespacing=1.1)
         ax.tick_params(axis="x", pad=3)
         ax.set_ylabel(ylabel, fontsize=9)
         ax.set_ylim(ylo, yhi)
@@ -1704,17 +1829,18 @@ def plot_classical_resource_utilisation():
         ax.grid(axis="y", alpha=0.3)
 
     # "No classical work" annotation on executions bars — do it once on the middle panel
-    ax_mid = axes[1]
-    for exec_bar_idx, label in [(n_pec - 1, "PEC\nexec."), (n_pec + 1, "ZNE\nexec.")]:
+    # Placed in axis-fraction coordinates so it lands correctly whatever the metric scale is.
+    ax_mid = axes[len(axes) // 2]
+    for exec_bar_idx in exec_bars:
         ax_mid.annotate(
             "QPU wait\n(no classical\nwork)",
-            xy=(exec_bar_idx, 0.05), xytext=(exec_bar_idx - 0.9, 0.55),
+            xy=(exec_bar_idx, 0.05), xycoords=ax_mid.get_xaxis_transform(),
+            xytext=(exec_bar_idx - 0.9, 0.55), textcoords=ax_mid.get_xaxis_transform(),
             fontsize=7, color="#ef4444",
             arrowprops=dict(arrowstyle="->", color="#ef4444", lw=0.8),
         )
 
     # Shared legend: PEC (solid) vs ZNE (hatched)
-    import matplotlib.patches as mpatches
     pec_p = mpatches.Patch(facecolor="#6b7280", alpha=0.8, label="PEC Mitiq (solid)")
     zne_p = mpatches.Patch(facecolor="#6b7280", alpha=0.8, hatch="//", label="ZNE Mitiq (hatched)")
     exec_p = mpatches.Patch(facecolor="#ef4444", alpha=0.18, label="Executions / QPU wait (shaded)")
@@ -1722,8 +1848,9 @@ def plot_classical_resource_utilisation():
                fontsize=8.5, bbox_to_anchor=(0.5, -0.01))
 
     fig.suptitle(
-        "Plot 24 — Host Resource Utilisation per Phase: ZNE vs PEC Mitiq  (ibm_fez, vqe_n4)\n"
-        "Intel PCM + perf profiler — averages over phase window  |  "
+        f"Plot 24 — Host Resource Utilisation per Phase: ZNE vs PEC Mitiq  "
+        f"({backend}, {circuit} — {exp_folder})\n"
+        "Host profiler — averages over phase window  |  "
         "Shaded bars = QPU queue wait (no classical work)",
         fontsize=10, fontweight="bold",
     )
@@ -1893,6 +2020,16 @@ def plot_shots_per_unit_time(df):
 def main():
     print("Loading data …")
     df = load_data()
+    if df.empty:
+        # An empty frame has no columns either, so every plot below would die on a
+        # bare KeyError. Name the real cause: the loader found JSONs but none of them
+        # sat at .../<backend>/<circuit>/<result>.json under DATA_ROOT.
+        n_json = len(glob.glob(os.path.join(DATA_ROOT, "**", "*.json"), recursive=True))
+        raise SystemExit(
+            f"\nNo results loaded from {DATA_ROOT} ({n_json} JSON file(s) seen).\n"
+            "Expected each result at <…>/<backend>/<circuit>/<result>.json. Check that "
+            "DATA_ROOT points at the run root and that the folder layout matches."
+        )
     print(f"  {len(df)} records  |  {df['circuit'].nunique()} circuits  |  "
           f"{df['technique'].nunique()} techniques")
 
@@ -1932,7 +2069,7 @@ def main():
     plot_workload_technique_resource_heatmap(df) # 21 — workload × technique QPU heatmap
     plot_shots_per_technique(df)                 # 22 — shots analysis
     plot_hardware_qpu_vs_classical(df)           # 23 — QPU+classical on fez vs marrakesh
-    plot_classical_resource_utilisation()        # 24 — perf/PCM host resource: ZNE vs PEC
+    plot_classical_resource_utilisation(df)      # 24 — perf/PCM host resource: ZNE vs PEC
     plot_zne_comparison(df)                      # 25 — ZNE IBM vs Mitiq vs Unmitigated: fidelity + cost
     plot_shots_per_unit_time(df)                 # 26 — shots per QPU second per technique × circuit
 
