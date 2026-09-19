@@ -28,9 +28,18 @@ warnings.filterwarnings("ignore")
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 
-DATA_ROOT = "data/relevant_exp"
+DATA_ROOT = "/home/owen/Downloads/pec_pna_zna_profile/"
 OUT_DIR   = "outputs/plots"
 os.makedirs(OUT_DIR, exist_ok=True)
+
+# Backend selection ────────────────────────────────────────────────────────────
+# Most plots show a single backend: the same circuit may have been run on several,
+# and averaging across them would silently mix hardware calibrations. PRIMARY_BACKEND
+# picks which one those plots use — see primary().
+PRIMARY_BACKEND = "ibm_fez"
+
+# The hardware-comparison plots (17, 18, 23) instead put two backends side by side.
+COMPARE_BACKENDS = ["ibm_marrakesh", "ibm_fez"]
 
 TECHNIQUE_PALETTE = {
     "unmitigated":             "#6b7280",
@@ -39,6 +48,7 @@ TECHNIQUE_PALETTE = {
     "zne_mitiq":               "#06b6d4",
     "pec_ibm":                 "#10b981",
     "pec_mitiq":               "#ef4444",
+    "pna_ibm":                 "#8b5cf6",
 }
 
 TECHNIQUE_LABELS = {
@@ -48,6 +58,7 @@ TECHNIQUE_LABELS = {
     "zne_mitiq":               "ZNE (Mitiq)",
     "pec_ibm":                 "PEC (IBM)",
     "pec_mitiq":               "PEC (Mitiq)",
+    "pna_ibm":                 "PNA (IBM)",
 }
 
 # Gate counts from QASMBench + transpiled operation counts extracted from results
@@ -77,11 +88,13 @@ CIRCUIT_ORDER = [
 
 def load_data() -> pd.DataFrame:
     rows = []
-    for json_file in sorted(glob.glob(f"{DATA_ROOT}/**/*.json", recursive=True)):
-        parts = json_file.split("/")
-        if len(parts) != 6:
+    for json_file in sorted(glob.glob(os.path.join(DATA_ROOT, "**", "*.json"), recursive=True)):
+        # Paths are parsed relative to DATA_ROOT so the loader works regardless of
+        # where the data lives: <exp_folder>/<backend>/<circuit>/<result>.json
+        parts = os.path.relpath(json_file, DATA_ROOT).split(os.sep)
+        if len(parts) != 4:
             continue
-        _, _, exp_folder, backend, circuit, fname = parts
+        exp_folder, backend, circuit, fname = parts
         result_type = fname.replace(".json", "")
 
         # Unmitigated baseline note:
@@ -104,13 +117,19 @@ def load_data() -> pd.DataFrame:
 
         meta     = d.get("metadata", {})
         qud      = d.get("quantum_usage_data", {})
-        qud_meta = qud.get("metadata", {}) if isinstance(qud.get("metadata"), dict) else {}
+        # quantum_usage_data.metadata is a dict on some runs and a per-PUB list on
+        # others (one entry per submitted circuit); take the first entry so the
+        # resilience/layer-noise fields below resolve either way.
+        qud_meta = qud.get("metadata")
+        qud_meta = qud_meta[0] if isinstance(qud_meta, list) and qud_meta else qud_meta
+        qud_meta = qud_meta if isinstance(qud_meta, dict) else {}
         actual   = qud.get("actual",   {}) if isinstance(qud.get("actual"),   dict) else {}
         est      = qud.get("estimation", {}) if isinstance(qud.get("estimation"), dict) else {}
         _metrics = qud.get("metrics")
         _metrics = _metrics[0] if isinstance(_metrics, list) and _metrics else _metrics
         bss      = (_metrics or {}).get("bss", {}) if isinstance(_metrics, dict) else {}
         res      = qud_meta.get("resilience", {}) if isinstance(qud_meta.get("resilience"), dict) else {}
+        nms      = meta.get("noise_model_summary") if isinstance(meta.get("noise_model_summary"), dict) else {}
         etm      = d.get("execution_time_milestones", {}) or {}
 
         rm = meta.get("results_metadata")
@@ -140,6 +159,7 @@ def load_data() -> pd.DataFrame:
             "zne_mitiq_result":               "zne_mitiq",
             "pec_ibm_result":                 "pec_ibm",
             "pec_mitiq_result":               "pec_mitiq",
+            "pna_ibm_result":                 "pna_ibm",
         }
         tkey = tmap.get(result_type, result_type)
 
@@ -190,7 +210,15 @@ def load_data() -> pd.DataFrame:
             "circuit_weighted_avg_error": layout.get("circuit_weighted_avg_error"),
             "expected_success_prob":  layout.get("expected_success_probability"),
             "num_operations":         layout.get("num_operations"),
-            "noise_overhead":         (res.get("layer_noise") or {}).get("noise_overhead"),
+            # Sampling overhead γ. IBM Runtime reports it under the resilience
+            # layer-noise block; locally-built noise models (e.g. the Pauli-Lindblad
+            # model PNA fits from calibration) report the same quantity as
+            # metadata.noise_model_summary.gamma.
+            "noise_overhead":         (res.get("layer_noise") or {}).get("noise_overhead")
+                                      or nms.get("gamma"),
+            "noise_model":            meta.get("noise_model"),
+            "noise_total_rate":       nms.get("total_rate"),
+            "measured_one_norm":      meta.get("measured_one_norm"),
             # PEC Mitiq: full classical = repr_gen + gap_to_sampling + sampling
             # The gap between end_repr and start_circuit_sampling can be large (job setup)
             "classical_repr_s":       classical_repr_s,
@@ -219,25 +247,37 @@ def savefig(name: str) -> None:
 def tc(t):  return TECHNIQUE_PALETTE.get(t, "#9ca3af")
 def tl(t):  return TECHNIQUE_LABELS.get(t, t)
 
-def marrakesh(df: pd.DataFrame) -> pd.DataFrame:
+def primary(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Return rows restricted to ibm_marrakesh runs only.
-    This is necessary because vqe_n4 has duplicate runs on ibm_fez (e2e_run_vqe).
-    Averaging across backends would silently mix different hardware calibrations.
-    All other circuits only exist on ibm_marrakesh, so the filter is a no-op for them.
+    Return rows restricted to PRIMARY_BACKEND.
+    This is necessary because a circuit may have duplicate runs on more than one
+    backend (e.g. vqe_n4 on both ibm_marrakesh and ibm_fez). Averaging across them
+    would silently mix different hardware calibrations. Circuits that only exist on
+    one backend are unaffected by the filter.
 
     Unmitigated data for all ibm_marrakesh circuits (including VQE) comes exclusively
     from data/relevant_exp/unmitigated_runs_on_marrakesh/ — there is exactly one
     unmitigated row per (ibm_marrakesh, circuit) pair, so no averaging hazard exists.
     """
-    return df[df["backend"] == "ibm_marrakesh"].copy()
+    return df[df["backend"] == PRIMARY_BACKEND].copy()
+
+
+def backend_label(df: pd.DataFrame, backend: str, sep: str = "\n") -> str:
+    """
+    Backend name plus its mean expected success probability, e.g.
+    "ibm_fez\n(ESP≈0.86)". Falls back to the bare name when the dataset carries no
+    ESP for that backend, so the label works for any backend rather than relying on
+    hardcoded numbers.
+    """
+    esp = df.loc[df["backend"] == backend, "expected_success_prob"].dropna()
+    return f"{backend}{sep}(ESP≈{esp.mean():.2f})" if len(esp) else backend
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  PLOT 01 — Fidelity grouped bar: all circuits × all techniques
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_fidelity_bar(df):
-    df = marrakesh(df)
+    df = primary(df)
     techniques = list(TECHNIQUE_PALETTE.keys())
     circuits   = [c for c in CIRCUIT_ORDER if c in df["circuit"].unique()]
     pivot = df.pivot_table(index="circuit", columns="technique",
@@ -256,7 +296,7 @@ def plot_fidelity_bar(df):
     ax.set_xticks(x)
     ax.set_xticklabels([c.replace("_", "\n") for c in circuits], fontsize=8)
     ax.set_ylabel("Mitigated Fidelity")
-    ax.set_title("Fidelity by Technique and Circuit — ibm_marrakesh")
+    ax.set_title(f"Fidelity by Technique and Circuit — {PRIMARY_BACKEND}")
     ax.set_ylim(0, 1.08)
     ax.axhline(1.0, color="black", lw=0.8, ls="--", alpha=0.35)
     ax.legend(loc="upper right", fontsize=8, ncol=3)
@@ -270,7 +310,7 @@ def plot_fidelity_bar(df):
 #            "Open-source PEC sampling causes divergence and possible hw drift"
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_pec_mitiq_divergence(df):
-    df = marrakesh(df)
+    df = primary(df)
     pec_m = df[df["technique"] == "pec_mitiq"].copy()
     unmit = df[df["technique"] == "unmitigated"].groupby("circuit")["mitigated_fidelity"].mean()
 
@@ -331,7 +371,7 @@ def plot_quantum_classical_breakdown(df):
     IBM runs:   only total wall-clock available (no classical breakdown), not shown here.
     Note: extrapolation for ZNE is < 0.06 s everywhere and is omitted.
     """
-    df = marrakesh(df)
+    df = primary(df)
     fig, axes = plt.subplots(1, 2, figsize=(14, 5), sharey=False)
 
     # ── ZNE Mitiq ──
@@ -380,7 +420,7 @@ def plot_quantum_classical_breakdown(df):
 #  PLOT 04 — Runtime scaling with circuit size (gate count) per technique
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_runtime_scaling_gatecounts(df):
-    df = marrakesh(df)
+    df = primary(df)
     techniques = ["unmitigated", "readout_error_mitigated", "zne_ibm", "zne_mitiq", "pec_ibm", "pec_mitiq"]
     fig, ax = plt.subplots(figsize=(9, 6))
 
@@ -409,7 +449,7 @@ def plot_runtime_scaling_gatecounts(df):
 #  PLOT 05 — Runtime scaling with qubit count per technique
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_runtime_scaling_qubits(df):
-    df = marrakesh(df)
+    df = primary(df)
     techniques = ["unmitigated", "readout_error_mitigated", "zne_ibm", "zne_mitiq", "pec_ibm", "pec_mitiq"]
     fig, ax = plt.subplots(figsize=(9, 6))
 
@@ -442,7 +482,7 @@ def plot_zne_mitiq_time_scaling(df):
     Folding + QPU execution only. Pre-fold overhead and extrapolation not shown.
     (Extrapolation < 0.06 s everywhere.)
     """
-    df = marrakesh(df)
+    df = primary(df)
     sub = df[(df["technique"] == "zne_mitiq") & df["n_gates"].notna()].copy()
     sub = sub[sub["circuit"].isin(CIRCUIT_ORDER)].sort_values("n_gates")
 
@@ -491,7 +531,7 @@ def plot_zne_mitiq_time_scaling(df):
 #            "IBM's closed-source ZNE may not report best value"
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_zne_ibm_vs_mitiq_fidelity(df):
-    df = marrakesh(df)
+    df = primary(df)
     zne_ibm   = df[df["technique"] == "zne_ibm"].groupby("circuit")["mitigated_fidelity_clipped"].mean()
     zne_mitiq = df[df["technique"] == "zne_mitiq"].groupby("circuit")["mitigated_fidelity_clipped"].mean()
     unmit     = df[df["technique"] == "unmitigated"].groupby("circuit")["mitigated_fidelity_clipped"].mean()
@@ -544,7 +584,7 @@ def plot_zne_ibm_vs_mitiq_fidelity(df):
 #            "Running more shots doesn't help once overhead is huge"
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_pec_plateau(df):
-    df = marrakesh(df)
+    df = primary(df)
     pec = df[df["technique"] == "pec_ibm"].copy().sort_values("n_gates")
     pec = pec[pec["n_gates"].notna()]
 
@@ -589,7 +629,7 @@ def plot_pec_plateau(df):
 #            "Gate count drives fidelity more than qubit count"
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_fidelity_vs_gate_count(df):
-    df = marrakesh(df)
+    df = primary(df)
     techniques = list(TECHNIQUE_PALETTE.keys())
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
@@ -631,7 +671,7 @@ def plot_fidelity_vs_gate_count(df):
 #  PLOT 10 — Quantum time estimation vs actual (discrepancy)
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_quantum_time_estimation_discrepancy(df):
-    df = marrakesh(df)
+    df = primary(df)
     sub = df[df["est_quantum_seconds"].notna() & df["actual_quantum_seconds"].notna()].copy()
     sub = sub[sub["est_quantum_seconds"] > 0]
     sub["ratio"] = sub["actual_quantum_seconds"] / sub["est_quantum_seconds"]
@@ -682,7 +722,7 @@ def plot_quantum_time_estimation_discrepancy(df):
 #  PLOT 11 — Readout-EM: sometimes worse than unmitigated
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_rem_vs_unmitigated(df):
-    df = marrakesh(df)
+    df = primary(df)
     rem   = df[df["technique"] == "readout_error_mitigated"].groupby("circuit")["mitigated_fidelity_clipped"].mean()
     unmit = df[df["technique"] == "unmitigated"].groupby("circuit")["mitigated_fidelity_clipped"].mean()
     common = sorted([c for c in rem.index if c in unmit.index],
@@ -727,16 +767,26 @@ def plot_rem_vs_unmitigated(df):
 #  PLOT 12 — PEC noise overhead vs gate count (log scale) — exponential blow-up
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_pec_noise_overhead(df):
-    df = marrakesh(df)
-    pec = df[(df["technique"] == "pec_ibm") & df["noise_overhead"].notna()].copy()
-    pec = pec[pec["noise_overhead"] > 0].sort_values("n_gates")
+    # Selected by data availability rather than by a fixed technique name: γ is
+    # reported by whichever techniques build a noise model (IBM PEC via the
+    # resilience layer-noise block, PNA via its fitted noise model summary).
+    ov = df[df["noise_overhead"].notna()].copy()
+    ov = ov[ov["noise_overhead"] > 0].sort_values("n_gates")
+    if ov.empty:
+        print("  [skip] plot 12: no rows carry a noise overhead (γ)")
+        return
 
     fig, ax = plt.subplots(figsize=(8, 5))
-    ax.scatter(pec["n_gates"], np.log10(pec["noise_overhead"]),
-               color=tc("pec_ibm"), s=80, zorder=3, edgecolors="white")
-    ax.plot(pec["n_gates"], np.log10(pec["noise_overhead"]),
-            color=tc("pec_ibm"), lw=1.5, alpha=0.5)
-    for _, row in pec.iterrows():
+    # One series per backend × technique — never join points across hardware,
+    # since γ is fitted from that backend's calibration.
+    for (bk, t), grp in ov.groupby(["backend", "technique"], sort=False):
+        grp = grp.sort_values("n_gates")
+        label = f"{tl(t)} — {bk}" if ov["backend"].nunique() > 1 else tl(t)
+        ax.scatter(grp["n_gates"], np.log10(grp["noise_overhead"]),
+                   color=tc(t), s=80, zorder=3, edgecolors="white", label=label)
+        ax.plot(grp["n_gates"], np.log10(grp["noise_overhead"]),
+                color=tc(t), lw=1.5, alpha=0.5)
+    for _, row in ov.iterrows():
         ax.annotate(row["circuit"].replace("_", "\n"),
                     (row["n_gates"], np.log10(row["noise_overhead"])),
                     textcoords="offset points", xytext=(6, 2), fontsize=7)
@@ -746,7 +796,7 @@ def plot_pec_noise_overhead(df):
     ax.set_xscale("log")
     ax.set_xlabel("Transpiled Gate Count (log scale)")
     ax.set_ylabel("log₁₀(Noise Overhead γ)")
-    ax.set_title("PEC IBM: Noise Overhead Grows Super-Exponentially with Gate Count\n"
+    ax.set_title("Noise Overhead Grows Super-Exponentially with Gate Count\n"
                  "Once overhead > shot budget, running more shots cannot help")
     ax.legend(fontsize=9)
     ax.grid(alpha=0.3, which="both")
@@ -758,7 +808,7 @@ def plot_pec_noise_overhead(df):
 #  PLOT 13 — Fidelity improvement heatmap (Δ vs unmitigated)
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_fidelity_improvement_heatmap(df):
-    df = marrakesh(df)
+    df = primary(df)
     unmit = df[df["technique"] == "unmitigated"].groupby("circuit")["mitigated_fidelity_clipped"].mean()
     techniques = ["readout_error_mitigated", "zne_ibm", "zne_mitiq", "pec_ibm", "pec_mitiq"]
     circuits   = [c for c in CIRCUIT_ORDER if c in df["circuit"].unique()]
@@ -797,7 +847,7 @@ def plot_fidelity_improvement_heatmap(df):
 #  PLOT 14 — Cost-quality Pareto scatter
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_cost_quality_pareto(df):
-    df = marrakesh(df)
+    df = primary(df)
     sub = df[df["actual_quantum_seconds"].notna() & df["mitigated_fidelity_clipped"].notna()]
 
     fig, ax = plt.subplots(figsize=(9, 6))
@@ -822,7 +872,7 @@ def plot_cost_quality_pareto(df):
 #  PLOT 15 — Radar chart: technique × circuit family
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_technique_radar(df):
-    df = marrakesh(df)
+    df = primary(df)
     families = {
         "VQE\n(n=4)":           ["vqe_n4"],
         "UCCSD\n(n≤8)":        ["vqe_uccsd_n4", "vqe_uccsd_n6", "vqe_uccsd_n8"],
@@ -876,7 +926,7 @@ def plot_sampling_postprocessing_breakdown(df):
       Post-processing = estimation        (end_estimation − start_estimation)
                         → always < 0.001 s; shown on secondary y-axis for visibility
     """
-    df = marrakesh(df)
+    df = primary(df)
 
     fig, axes = plt.subplots(2, 2, figsize=(14, 9))
     fig.suptitle("Sampling & Post-Processing Time Breakdown\n"
@@ -1037,12 +1087,12 @@ def plot_hardware_resource_comparison(df):
 
     techniques = ["unmitigated", "readout_error_mitigated", "zne_ibm",
                   "zne_mitiq", "pec_ibm", "pec_mitiq"]
-    backends   = ["ibm_marrakesh", "ibm_fez"]
-    labels     = ["ibm\nmarrakesh\n(ESP≈0.94)", "ibm\nfez\n(ESP≈0.86)"]
+    backends   = COMPARE_BACKENDS
+    labels     = [backend_label(df, b) for b in backends]
 
     fig, axes = plt.subplots(1, 3, figsize=(15, 5))
     fig.suptitle("Hardware Choice Impact on Resource Usage — vqe_n4\n"
-                 "(ibm_marrakesh ESP≈0.938 vs ibm_fez ESP≈0.859)",
+                 f"({' vs '.join(backend_label(df, b, sep=' ') for b in backends)})",
                  fontsize=11, fontweight="bold")
 
     metrics = [
@@ -1092,8 +1142,8 @@ def plot_hardware_fidelity_comparison(df):
     vqe = df[df["circuit"] == "vqe_n4"].copy()
     techniques = ["unmitigated", "readout_error_mitigated", "zne_ibm",
                   "zne_mitiq", "pec_ibm", "pec_mitiq"]
-    backends  = ["ibm_marrakesh", "ibm_fez"]
-    bg_labels = ["ibm_marrakesh\n(ESP≈0.94)", "ibm_fez\n(ESP≈0.86)"]
+    backends  = COMPARE_BACKENDS
+    bg_labels = [backend_label(df, b) for b in backends]
     bg_colors = ["#3b82d4", "#ef4444"]
     bg_marks  = ["o", "s"]
 
@@ -1141,9 +1191,9 @@ def plot_hardware_fidelity_comparison(df):
     ax2.grid(alpha=0.3)
     # Legend for backend shapes
     h_mrk = plt.Line2D([0],[0], marker="o", color="w", markerfacecolor="#3b82d4",
-                        markersize=8, label="ibm_marrakesh")
+                        markersize=8, label=backends[0])
     h_fez = plt.Line2D([0],[0], marker="s", color="w", markerfacecolor="#ef4444",
-                        markersize=8, label="ibm_fez")
+                        markersize=8, label=backends[1])
     ax2.legend(handles=[h_mrk, h_fez], fontsize=8)
 
     plt.tight_layout()
@@ -1159,7 +1209,7 @@ def plot_qpu_seconds_per_technique(df):
     Right: overhead multiplier relative to unmitigated.
     Only ibm_marrakesh.
     """
-    df = marrakesh(df)
+    df = primary(df)
     df = df.copy()
     df["qpu_s"] = np.where(
         df["actual_quantum_seconds"].fillna(0) > 0,
@@ -1172,7 +1222,7 @@ def plot_qpu_seconds_per_technique(df):
     circuits   = [c for c in CIRCUIT_ORDER if c in df["circuit"].unique()]
 
     fig, axes = plt.subplots(1, 2, figsize=(15, 5))
-    fig.suptitle("QPU Time per Technique (ibm_marrakesh)", fontsize=11, fontweight="bold")
+    fig.suptitle(f"QPU Time per Technique ({PRIMARY_BACKEND})", fontsize=11, fontweight="bold")
 
     # Left: grouped bars — one group per circuit
     ax = axes[0]
@@ -1239,11 +1289,11 @@ def plot_hardware_error_vs_fidelity(df):
     Colour = technique, size proportional to gate count.
     Second subplot: ESP vs fidelity for all circuits × techniques.
     """
-    df = marrakesh(df)
+    df = primary(df)
     sub = df[df["circuit_weighted_avg_error"].notna() & df["mitigated_fidelity_clipped"].notna()].copy()
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-    fig.suptitle("Hardware Error Metrics vs Fidelity (ibm_marrakesh)", fontsize=11, fontweight="bold")
+    fig.suptitle(f"Hardware Error Metrics vs Fidelity ({PRIMARY_BACKEND})", fontsize=11, fontweight="bold")
 
     for ax_i, (xcol, xlabel) in enumerate([
         ("circuit_weighted_avg_error", "Circuit-Weighted Avg Gate Error"),
@@ -1279,7 +1329,7 @@ def plot_workload_technique_resource_heatmap(df):
     Right: line chart of QPU seconds vs gate count, one line per technique.
     ibm_marrakesh only.
     """
-    df = marrakesh(df)
+    df = primary(df)
     df = df.copy()
     df["qpu_s"] = np.where(
         df["actual_quantum_seconds"].fillna(0) > 0,
@@ -1299,7 +1349,7 @@ def plot_workload_technique_resource_heatmap(df):
                 mat[i, j] = np.log10(max(row["qpu_s"].iloc[0], 0.1))
 
     fig, axes = plt.subplots(1, 2, figsize=(15, 6))
-    fig.suptitle("Workload × Technique QPU Resource Usage (ibm_marrakesh)",
+    fig.suptitle(f"Workload × Technique QPU Resource Usage ({PRIMARY_BACKEND})",
                  fontsize=11, fontweight="bold")
 
     # Left: heatmap
@@ -1352,13 +1402,13 @@ def plot_shots_per_technique(df):
     Left: grouped bar of shot counts per circuit × technique (ibm_marrakesh).
     Right: scatter of num_shots vs actual QPU seconds, coloured by technique.
     """
-    df = marrakesh(df)
+    df = primary(df)
     techniques = ["unmitigated", "readout_error_mitigated", "zne_ibm",
                   "zne_mitiq", "pec_ibm", "pec_mitiq"]
     circuits   = [c for c in CIRCUIT_ORDER if c in df["circuit"].unique()]
 
     fig, axes = plt.subplots(1, 2, figsize=(15, 5))
-    fig.suptitle("Shot Count Analysis — ibm_marrakesh", fontsize=11, fontweight="bold")
+    fig.suptitle(f"Shot Count Analysis — {PRIMARY_BACKEND}", fontsize=11, fontweight="bold")
 
     # Left: grouped bar
     ax = axes[0]
@@ -1427,8 +1477,8 @@ def plot_hardware_qpu_vs_classical(df):
     classical overhead compared to lower-quality hardware (fez).
     """
     vqe = df[df["circuit"] == "vqe_n4"].copy()
-    backends  = ["ibm_marrakesh", "ibm_fez"]
-    bg_labels = ["ibm_marrakesh\n(ESP≈0.94)", "ibm_fez\n(ESP≈0.86)"]
+    backends  = COMPARE_BACKENDS
+    bg_labels = [backend_label(df, b) for b in backends]
     bg_colors = ["#3b82d4", "#ef4444"]
 
     # Collect ZNE and PEC data for each backend
@@ -1457,7 +1507,7 @@ def plot_hardware_qpu_vs_classical(df):
 
     fig, axes = plt.subplots(1, 3, figsize=(16, 5))
     fig.suptitle("Hardware Quality Impact: QPU + Classical Time — vqe_n4\n"
-                 "(Mitiq ZNE and PEC; ibm_marrakesh ESP≈0.938 vs ibm_fez ESP≈0.859)",
+                 f"(Mitiq ZNE and PEC; {' vs '.join(backend_label(df, b, sep=' ') for b in backends)})",
                  fontsize=11, fontweight="bold")
 
     # ── Subplot 1: ZNE stacked bar ────────────────────────────────────────────
@@ -1522,9 +1572,9 @@ def plot_hardware_qpu_vs_classical(df):
     ax3.set_title("Fidelity vs QPU Cost\n(better hardware → same fidelity for less QPU time)")
     ax3.grid(alpha=0.3)
     h1 = plt.Line2D([0],[0], marker="o", color="w", markerfacecolor="#6b7280", markersize=8,
-                    label="ibm_marrakesh")
+                    label=backends[0])
     h2 = plt.Line2D([0],[0], marker="s", color="w", markerfacecolor="#6b7280", markersize=8,
-                    label="ibm_fez")
+                    label=backends[1])
     ax3.legend(handles=[h1, h2], fontsize=8)
 
     plt.tight_layout()
@@ -1696,7 +1746,7 @@ def plot_zne_comparison(df):
                   incurred by each approach on the same circuits.  Log scale is
                   used because QPU time spans multiple orders of magnitude.
     """
-    df = marrakesh(df)
+    df = primary(df)
 
     techs = ["unmitigated", "zne_ibm", "zne_mitiq"]
 
@@ -1786,7 +1836,7 @@ def plot_shots_per_unit_time(df):
     Log scale on Y because throughput varies by several orders of magnitude
     across techniques (unmitigated ≫ PEC).
     """
-    df = marrakesh(df)
+    df = primary(df)
 
     techniques = ["unmitigated", "readout_error_mitigated", "zne_ibm",
                   "zne_mitiq", "pec_ibm", "pec_mitiq"]
@@ -1795,11 +1845,16 @@ def plot_shots_per_unit_time(df):
     # Compute shots-per-second for every (circuit, technique) row
     df = df.copy()
     mask = df["actual_quantum_seconds"].notna() & (df["actual_quantum_seconds"] > 0) & df["num_shots"].notna()
+    if not mask.any():
+        # Runs profiled without QPU timing report quantum_seconds = 0, which leaves
+        # nothing to put on a log axis.
+        print("  [skip] plot 26: no run reports a non-zero actual_quantum_seconds")
+        return
     df.loc[mask, "shots_per_qpu_s"] = df.loc[mask, "num_shots"] / df.loc[mask, "actual_quantum_seconds"]
 
     fig, ax = plt.subplots(figsize=(16, 6))
     fig.suptitle(
-        "Shot Throughput per Workload & Technique  (shots / QPU second, ibm_marrakesh)",
+        f"Shot Throughput per Workload & Technique  (shots / QPU second, {PRIMARY_BACKEND})",
         fontsize=12, fontweight="bold",
     )
 
@@ -1839,7 +1894,19 @@ def main():
     print("Loading data …")
     df = load_data()
     print(f"  {len(df)} records  |  {df['circuit'].nunique()} circuits  |  "
-          f"{df['technique'].nunique()} techniques\n")
+          f"{df['technique'].nunique()} techniques")
+
+    backends = sorted(df["backend"].unique())
+    print(f"  backends: {', '.join(backends)}  |  primary: {PRIMARY_BACKEND}")
+    if PRIMARY_BACKEND not in backends:
+        # Without this the single-backend plots would all come out empty, with no
+        # indication that the backend selection — not the data — was the problem.
+        raise SystemExit(
+            f"\nPRIMARY_BACKEND = {PRIMARY_BACKEND!r} is not present in {DATA_ROOT}.\n"
+            f"Available: {', '.join(backends)}. Set PRIMARY_BACKEND at the top of "
+            "this script to one of those."
+        )
+    print()
 
     print("Generating plots …")
     plot_fidelity_bar(df)                        # 01
