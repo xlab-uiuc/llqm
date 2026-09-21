@@ -1,16 +1,24 @@
 """
 Plotting script for motivational experiment results.
 
-Data source: "QEM Paper Data - ibm_marrakesh.csv" (repo root)
+Data source: "QEM Paper Data - ibm_marrakesh.csv" (next to this script)
 Generates: outputs/plots/ (PDF files, one per plot)
+           outputs/plots_accessible/ with --accessible
 
 Usage:
     python scripts/plot_motivational_experiments_new.py
+    python scripts/plot_motivational_experiments_new.py --accessible
+
+    --accessible (aliases: --colorblind, --greyscale) renders every plot so it
+    stays readable under colour-vision deficiency and in greyscale print: a
+    CVD-validated palette, plus a non-colour channel for every technique
+    (hatch on bars, marker shape on points, dash pattern on lines).
 
 Requirements:
     pip install matplotlib pandas numpy
 """
 
+import argparse
 import os
 import warnings
 import numpy as np
@@ -25,9 +33,9 @@ warnings.filterwarnings("ignore")
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 
-DATA_CSV = "QEM Paper Data - ibm_marrakesh.csv"
+DATA_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "QEM Paper Data - ibm_marrakesh.csv")
 OUT_DIR  = "outputs/plots"
-os.makedirs(OUT_DIR, exist_ok=True)
 
 # Rows whose "Technique" value is listed here are dropped at load time.
 # "Unmitigated 2" is a second unmitigated run using a different transpilation
@@ -103,27 +111,117 @@ CLASSICAL_PHASE_COLS = [
     "meas_plan_s", "propagation_s", "estimation_s", "extrapolation_s",
 ]
 
-# Per-technique classical phase breakdown: (column, label, colour).
+# Per-technique classical phase breakdown: (column, label).
 # Each technique instruments only the phases it actually runs.
 PHASE_SPECS = {
     "zne_mitiq": [
-        ("folding_s",         "Circuit folding",   "#bae6fd"),
-        ("extrapolation_s",   "Extrapolation",     "#7c3aed"),
+        ("folding_s",         "Circuit folding"),
+        ("extrapolation_s",   "Extrapolation"),
     ],
     "pec_mitiq": [
-        ("noise_model_gen_s", "Noise model gen.",  "#fde68a"),
-        ("sampling_s",        "Circuit sampling",  "#a7f3d0"),
-        ("estimation_s",      "Estimation",        "#fca5a5"),
+        ("noise_model_gen_s", "Noise model gen."),
+        ("sampling_s",        "Circuit sampling"),
+        ("estimation_s",      "Estimation"),
     ],
     "pna_pre": [
-        ("noise_model_gen_s", "Noise model gen.",  "#fde68a"),
-        ("propagation_s",     "Propagation",       "#c4b5fd"),
+        ("noise_model_gen_s", "Noise model gen."),
+        ("propagation_s",     "Propagation"),
     ],
     "pna_post": [
-        ("noise_model_gen_s", "Noise model gen.",  "#fde68a"),
-        ("meas_plan_s",       "Measurement plan",  "#fbcfe8"),
-        ("propagation_s",     "Propagation",       "#c4b5fd"),
+        ("noise_model_gen_s", "Noise model gen."),
+        ("meas_plan_s",       "Measurement plan"),
+        ("propagation_s",     "Propagation"),
     ],
+}
+
+# One colour per phase, shared across techniques so a phase reads the same
+# everywhere it appears.
+PHASE_COLOURS = {
+    "folding_s":         "#bae6fd",
+    "extrapolation_s":   "#7c3aed",
+    "noise_model_gen_s": "#fde68a",
+    "sampling_s":        "#a7f3d0",
+    "estimation_s":      "#fca5a5",
+    "meas_plan_s":       "#fbcfe8",
+    "propagation_s":     "#c4b5fd",
+}
+
+# Colormaps and polarity colours; swapped by apply_accessible_style().
+CMAP_DIVERGING  = "RdYlGn"
+CMAP_SEQUENTIAL = "YlOrRd"
+GOOD_COLOUR     = "#10b981"   # improvement / positive Δ
+BAD_COLOUR      = "#ef4444"   # degradation / negative Δ
+BAD_HATCH       = ""
+INK             = "#1f2328"   # text and outlines
+
+# ─── Accessible (colourblind / greyscale) style ───────────────────────────────
+#
+# Enabled with --accessible.  Colour alone cannot separate eight techniques for
+# every reader: the palette below passes CVD checks for *adjacent* marks (bars
+# in a group, stacked segments), but no 8-colour palette stays distinct across
+# all pairs under colour-vision deficiency, and several slots collapse to the
+# same grey in print (e.g. green #008300 and violet #4a3aa7 are both ~76/255).
+# So every technique also gets a redundant non-colour channel — a hatch on bars,
+# a marker shape on points, a dash pattern on lines — and marks get dark
+# outlines so light slots (yellow, aqua) hold up against the white page.
+
+ACCESSIBLE = False
+
+# Validated categorical palette, in slot order — the order is part of the CVD
+# guarantee (adjacent-pair ΔE >= 9.1 under protan/deutan simulation).
+ACCESSIBLE_PALETTE = {
+    "unmitigated":             "#2a78d6",   # blue
+    "readout_error_mitigated": "#eb6834",   # orange
+    "zne_ibm":                 "#1baf7a",   # aqua
+    "zne_mitiq":               "#eda100",   # yellow
+    "pec_ibm":                 "#e87ba4",   # magenta
+    "pec_mitiq":               "#008300",   # green
+    "pna_pre":                 "#4a3aa7",   # violet
+    "pna_post":                "#e34948",   # red
+}
+
+TECHNIQUE_HATCHES = {
+    "unmitigated":             "",
+    "readout_error_mitigated": "..",
+    "zne_ibm":                 "//",
+    "zne_mitiq":               "\\\\",
+    "pec_ibm":                 "xx",
+    "pec_mitiq":               "++",
+    "pna_pre":                 "--",
+    "pna_post":                "oo",
+}
+
+TECHNIQUE_MARKERS = {
+    "unmitigated":             "o",
+    "readout_error_mitigated": "s",
+    "zne_ibm":                 "^",
+    "zne_mitiq":               "v",
+    "pec_ibm":                 "D",
+    "pec_mitiq":               "P",
+    "pna_pre":                 "X",
+    "pna_post":                "*",
+}
+
+TECHNIQUE_LINESTYLES = {
+    "unmitigated":             "-",
+    "readout_error_mitigated": (0, (1, 1)),
+    "zne_ibm":                 "--",
+    "zne_mitiq":               "-.",
+    "pec_ibm":                 (0, (5, 1)),
+    "pec_mitiq":               (0, (3, 1, 1, 1, 1, 1)),
+    "pna_pre":                 ":",
+    "pna_post":                (0, (8, 2, 2, 2)),
+}
+
+# Each phase gets its own hatch; the QPU segment stacked on top stays solid.
+PHASE_HATCHES = {
+    "folding_s":         "//",
+    "extrapolation_s":   "xx",
+    "noise_model_gen_s": "..",
+    "sampling_s":        "\\\\",
+    "estimation_s":      "oo",
+    "meas_plan_s":       "++",
+    "propagation_s":     "--",
 }
 
 # Populated by load_data(): circuit → transpiled gate count of the Unmitigated
@@ -204,6 +302,63 @@ def savefig(name: str) -> None:
 def tc(t: str) -> str:  return TECHNIQUE_PALETTE.get(t, "#9ca3af")
 def tl(t: str) -> str:  return TECHNIQUE_LABELS.get(t, t)
 
+
+def apply_accessible_style() -> None:
+    """Switch every palette, colormap and output path to the accessible style."""
+    global ACCESSIBLE, OUT_DIR, CMAP_DIVERGING, CMAP_SEQUENTIAL
+    global GOOD_COLOUR, BAD_COLOUR, BAD_HATCH
+    ACCESSIBLE = True
+    OUT_DIR = "outputs/plots_accessible"
+    TECHNIQUE_PALETTE.update(ACCESSIBLE_PALETTE)
+    # Blue ↔ red with a neutral midpoint: the two poles stay apart under
+    # red-green CVD.  Heatmap cells print signed values, so the sign survives
+    # greyscale too.
+    CMAP_DIVERGING  = "RdBu"
+    # Single hue, light → dark: magnitude stays monotonic in greyscale.
+    CMAP_SEQUENTIAL = "Blues"
+    GOOD_COLOUR = ACCESSIBLE_PALETTE["unmitigated"]   # blue
+    BAD_COLOUR  = ACCESSIBLE_PALETTE["pna_post"]      # red
+    BAD_HATCH   = "//"
+    plt.rcParams["hatch.linewidth"] = 0.6
+
+
+# Mark-style helpers.  In the default style they reproduce the original look
+# exactly; in the accessible style they add the technique's hatch / marker /
+# dash pattern and a dark outline.  Call sites must not also pass the keys
+# these return (color, edgecolor(s), linewidth(s), hatch, marker, linestyle).
+
+def bar_kw(t: str) -> dict:
+    if not ACCESSIBLE:
+        return dict(color=tc(t), edgecolor="white", linewidth=0.5)
+    return dict(color=tc(t), edgecolor=INK, linewidth=0.6, hatch=TECHNIQUE_HATCHES[t])
+
+def qpu_bar_kw(t: str) -> dict:
+    """QPU segment on top of a hatched phase stack — kept solid to stand apart."""
+    if not ACCESSIBLE:
+        return dict(color=tc(t), edgecolor="white")
+    return dict(color=tc(t), edgecolor=INK, linewidth=0.6)
+
+def phase_bar_kw(col: str) -> dict:
+    if not ACCESSIBLE:
+        return dict(color=PHASE_COLOURS[col], edgecolor="white")
+    return dict(color=PHASE_COLOURS[col], edgecolor=INK, linewidth=0.6,
+                hatch=PHASE_HATCHES[col])
+
+def scatter_kw(t: str) -> dict:
+    if not ACCESSIBLE:
+        return dict(color=tc(t), edgecolors="white", linewidths=0.4)
+    return dict(color=tc(t), edgecolors=INK, linewidths=0.6,
+                marker=TECHNIQUE_MARKERS[t])
+
+def line_kw(t: str, marker: bool = True) -> dict:
+    """marker=False drops the marker in the default style only; the accessible
+    style always marks points so series stay separable without colour."""
+    if not ACCESSIBLE:
+        return dict(color=tc(t), marker="o" if marker else None)
+    return dict(color=tc(t), marker=TECHNIQUE_MARKERS[t],
+                linestyle=TECHNIQUE_LINESTYLES[t],
+                markeredgecolor=INK, markeredgewidth=0.6)
+
 def marrakesh(df: pd.DataFrame) -> pd.DataFrame:
     """
     Restrict to ibm_marrakesh rows.  The current dataset is marrakesh-only, so
@@ -248,7 +403,7 @@ def plot_fidelity_bar(df):
     for i, t in enumerate(TECHNIQUES):
         if t not in pivot.columns: continue
         ax.bar(x + offsets[i], pivot[t].values, width=w,
-               color=tc(t), label=tl(t), edgecolor="white", linewidth=0.5)
+               label=tl(t), **bar_kw(t))
 
     ax.set_xticks(x)
     ax.set_xticklabels(xlabels(circuits), fontsize=8)
@@ -308,15 +463,14 @@ def plot_quantum_classical_breakdown(df):
         x = np.arange(len(circuits))
         bottom = np.zeros(len(circuits))
 
-        for col, label, colour in PHASE_SPECS[t]:
+        for col, label in PHASE_SPECS[t]:
             vals = sub[col].fillna(0).values.astype(float)
-            ax.bar(x, vals, bottom=bottom, color=colour, label=f"{label} (classical)",
-                   edgecolor="white")
+            ax.bar(x, vals, bottom=bottom, label=f"{label} (classical)",
+                   **phase_bar_kw(col))
             bottom = bottom + vals
 
         qpu = sub["actual_quantum_seconds"].fillna(0).values.astype(float)
-        ax.bar(x, qpu, bottom=bottom, color=tc(t), label="QPU charge (quantum)",
-               edgecolor="white")
+        ax.bar(x, qpu, bottom=bottom, label="QPU charge (quantum)", **qpu_bar_kw(t))
 
         ax.set_xticks(x)
         ax.set_xticklabels(xlabels(circuits), fontsize=7.5)
@@ -347,8 +501,8 @@ def plot_runtime_scaling_gatecounts(df):
             actual_quantum_seconds=("actual_quantum_seconds", "mean")
         ).reset_index().sort_values("n_gates")
         if sub.empty: continue
-        ax.plot(sub["n_gates"], sub["actual_quantum_seconds"], marker="o",
-                color=tc(t), label=tl(t), linewidth=1.8, markersize=6)
+        ax.plot(sub["n_gates"], sub["actual_quantum_seconds"],
+                label=tl(t), linewidth=1.8, markersize=6, **line_kw(t))
 
     ax.set_xscale("log")
     ax.set_yscale("log")
@@ -376,8 +530,8 @@ def plot_runtime_scaling_qubits(df):
             actual_quantum_seconds=("actual_quantum_seconds", "mean")
         ).reset_index().sort_values("n_qubits")
         if sub.empty: continue
-        ax.plot(sub["n_qubits"], sub["actual_quantum_seconds"], marker="o",
-                color=tc(t), label=tl(t), linewidth=1.8, markersize=6)
+        ax.plot(sub["n_qubits"], sub["actual_quantum_seconds"],
+                label=tl(t), linewidth=1.8, markersize=6, **line_kw(t))
 
     ax.set_xlabel("Number of Qubits")
     ax.set_yscale("log")
@@ -413,8 +567,8 @@ def plot_zne_mitiq_time_scaling(df):
 
     # Left: stacked bar (folding + QPU)
     ax = axes[0]
-    ax.bar(x, fold_t, color="#bae6fd", label="Circuit folding (classical)")
-    ax.bar(x, exec_t, bottom=fold_t, color="#0891b2", label="QPU charge (quantum)")
+    ax.bar(x, fold_t, label="Circuit folding (classical)", **phase_bar_kw("folding_s"))
+    ax.bar(x, exec_t, bottom=fold_t, label="QPU charge (quantum)", **qpu_bar_kw("zne_mitiq"))
     ax.set_xticks(x)
     ax.set_xticklabels(xlabels(circuits), fontsize=8)
     ax.set_ylabel("Time (seconds)")
@@ -425,10 +579,11 @@ def plot_zne_mitiq_time_scaling(df):
 
     # Right: folding + QPU vs gate count
     ax2 = axes[1]
-    ax2.scatter(gate_counts, exec_t, color="#0891b2", s=70, zorder=3,
-                label="QPU charge", edgecolors="white")
-    ax2.scatter(gate_counts, fold_t, color="#bae6fd", s=70, zorder=3,
-                label="Circuit folding", edgecolors="#0891b2", linewidth=1)
+    ax2.scatter(gate_counts, exec_t, s=70, zorder=3,
+                label="QPU charge", **scatter_kw("zne_mitiq"))
+    ax2.scatter(gate_counts, fold_t, color=PHASE_COLOURS["folding_s"], s=70, zorder=3,
+                label="Circuit folding", marker="s" if ACCESSIBLE else "o",
+                edgecolors=INK if ACCESSIBLE else tc("zne_mitiq"), linewidth=1)
     for i, c in enumerate(circuits):
         ax2.annotate(c.replace("_", "\n"), (gate_counts[i], exec_t[i]),
                      textcoords="offset points", xytext=(5, 3), fontsize=7)
@@ -461,11 +616,11 @@ def plot_zne_ibm_vs_mitiq_fidelity(df):
     ax = axes[0]
     x = np.arange(len(common)); w = 0.25
     ax.bar(x - w, [unmit.get(c, 0) for c in common], width=w,
-           color=tc("unmitigated"), label=tl("unmitigated"), edgecolor="white")
+           label=tl("unmitigated"), **bar_kw("unmitigated"))
     ax.bar(x,     [float(zne_ibm[c]) for c in common], width=w,
-           color=tc("zne_ibm"), label=tl("zne_ibm"), edgecolor="white")
+           label=tl("zne_ibm"), **bar_kw("zne_ibm"))
     ax.bar(x + w, [float(zne_mitiq[c]) for c in common], width=w,
-           color=tc("zne_mitiq"), label=tl("zne_mitiq"), edgecolor="white")
+           label=tl("zne_mitiq"), **bar_kw("zne_mitiq"))
     ax.set_xticks(x)
     ax.set_xticklabels(xlabels(common), fontsize=8)
     ax.set_ylabel("Fidelity")
@@ -478,12 +633,15 @@ def plot_zne_ibm_vs_mitiq_fidelity(df):
     # Right: scatter (diagonal = equal; above → Mitiq wins)
     ax2 = axes[1]
     ax2.plot([0, 1], [0, 1], "k--", lw=1, alpha=0.4, label="Equal")
-    ax2.fill_between([0, 1], [0, 1], [1, 1], alpha=0.06, color=tc("zne_mitiq"), label="Mitiq better region")
-    ax2.fill_between([0, 1], [0, 0], [0, 1], alpha=0.06, color=tc("zne_ibm"),   label="IBM better region")
+    for t, lo, hi, lbl in [("zne_mitiq", [0, 1], [1, 1], "Mitiq better region"),
+                           ("zne_ibm",   [0, 0], [0, 1], "IBM better region")]:
+        ax2.fill_between([0, 1], lo, hi, color=tc(t), label=lbl, linewidth=0,
+                         alpha=0.15 if ACCESSIBLE else 0.06,
+                         hatch=TECHNIQUE_HATCHES[t] if ACCESSIBLE else None)
     for c in common:
         xi, yi = float(zne_ibm[c]), float(zne_mitiq[c])
-        ax2.scatter(xi, yi, color=(tc("zne_mitiq") if yi > xi else tc("zne_ibm")),
-                    s=70, edgecolors="white", linewidth=0.5, zorder=3)
+        ax2.scatter(xi, yi, s=70, zorder=3,
+                    **scatter_kw("zne_mitiq" if yi > xi else "zne_ibm"))
         ax2.annotate(c.replace("_", "\n"), (xi, yi),
                      textcoords="offset points", xytext=(5, 2), fontsize=7)
     ax2.set_xlabel("ZNE IBM Fidelity")
@@ -528,9 +686,9 @@ def plot_pec_plateau(df):
     offsets = grouped_offsets(len(techs), w)
     for i, t in enumerate(techs):
         vals = [value_for(df, c, t, "mitigated_fidelity_clipped") for c in circuits]
-        ax.bar(x + offsets[i], vals, width=w, color=tc(t),
+        ax.bar(x + offsets[i], vals, width=w,
                label=tl(t) + (" (baseline)" if t == "unmitigated" else ""),
-               edgecolor="white", linewidth=0.5)
+               **bar_kw(t))
     ax.set_xticks(x)
     ax.set_xticklabels(xlabels(circuits), fontsize=8)
     ax.set_ylabel("Fidelity")
@@ -547,14 +705,13 @@ def plot_pec_plateau(df):
     for i, t in enumerate(pec_techs):
         shots = [value_for(df, c, t, "num_shots") for c in circuits]
         fids  = [value_for(df, c, t, "mitigated_fidelity_clipped") for c in circuits]
-        ax2.bar(x + offsets2[i], shots, width=w2, color=tc(t), label=tl(t),
-                edgecolor="white", linewidth=0.5)
+        ax2.bar(x + offsets2[i], shots, width=w2, label=tl(t), **bar_kw(t))
         for xi, (s, f) in zip(x + offsets2[i], zip(shots, fids)):
             if pd.isna(s) or pd.isna(f): continue
             ax2.annotate(f"fid {f:.2f}", (xi, s * 1.15), ha="center",
                          fontsize=6.5, rotation=90,
-                         color="#b91c1c" if f < 0.5 else "#166534")
-    ax2.axhline(SHOT_CAP, color="#ef4444", lw=1.5, ls="--",
+                         color=INK if ACCESSIBLE else ("#b91c1c" if f < 0.5 else "#166534"))
+    ax2.axhline(SHOT_CAP, color=INK if ACCESSIBLE else "#ef4444", lw=1.5, ls="--",
                 label=f"Shot cap ({SHOT_CAP:,})")
     ax2.set_xticks(x)
     ax2.set_xticklabels(xlabels(circuits), fontsize=8)
@@ -585,8 +742,8 @@ def plot_fidelity_vs_gate_count(df):
         if sub.empty: continue
         grp = sub.groupby("circuit").agg(n_gates=("circuit_n_gates", "first"),
                                          fid=("mitigated_fidelity_clipped", "mean")).reset_index()
-        ax.scatter(grp["n_gates"], grp["fid"], color=tc(t), label=tl(t),
-                   s=60, alpha=0.85, edgecolors="white", linewidth=0.4)
+        ax.scatter(grp["n_gates"], grp["fid"], label=tl(t),
+                   s=60, alpha=0.85, **scatter_kw(t))
     ax.set_xscale("log")
     ax.set_xlabel("Transpiled Gate Count (log)")
     ax.set_ylabel("Fidelity")
@@ -602,8 +759,8 @@ def plot_fidelity_vs_gate_count(df):
         if sub.empty: continue
         grp = sub.groupby("circuit").agg(n_qubits=("n_qubits", "first"),
                                          fid=("mitigated_fidelity_clipped", "mean")).reset_index()
-        ax2.scatter(grp["n_qubits"], grp["fid"], color=tc(t), label=tl(t),
-                    s=60, alpha=0.85, edgecolors="white", linewidth=0.4)
+        ax2.scatter(grp["n_qubits"], grp["fid"], label=tl(t),
+                    s=60, alpha=0.85, **scatter_kw(t))
     ax2.set_xlabel("Qubit Count")
     ax2.set_ylabel("Fidelity")
     ax2.set_title("Fidelity vs Qubit Count\n(qubit count alone is not a good predictor)")
@@ -637,7 +794,7 @@ def plot_quantum_time_estimation_discrepancy(df):
         seg = sub[sub["technique"] == t]
         if seg.empty: continue
         ax.scatter(seg["est_quantum_seconds"], seg["actual_quantum_seconds"],
-                   color=tc(t), label=tl(t), s=55, edgecolors="white", linewidth=0.4, zorder=3)
+                   label=tl(t), s=55, zorder=3, **scatter_kw(t))
     ax.set_xlabel("Estimated QPU Seconds")
     ax.set_ylabel("Actual QPU Seconds")
     ax.set_xscale("log"); ax.set_yscale("log")
@@ -650,8 +807,8 @@ def plot_quantum_time_estimation_discrepancy(df):
     for t in TECHNIQUES:
         seg = sub[sub["technique"] == t]
         if seg.empty: continue
-        ax2.scatter(seg["circuit_n_gates"], seg["ratio"], color=tc(t), label=tl(t),
-                    s=60, edgecolors="white", linewidth=0.4, zorder=3)
+        ax2.scatter(seg["circuit_n_gates"], seg["ratio"], label=tl(t),
+                    s=60, zorder=3, **scatter_kw(t))
     ax2.axhline(1.0, color="black", lw=1.2, ls="--", alpha=0.5, label="Accurate estimate")
     ax2.axhspan(0.5, 2.0, alpha=0.06, color="#6b7280")
     ax2.set_xscale("log")
@@ -681,9 +838,9 @@ def plot_rem_vs_unmitigated(df):
     ax = axes[0]
     x = np.arange(len(common)); w = 0.35
     ax.bar(x - w/2, [float(unmit[c]) for c in common], width=w,
-           color=tc("unmitigated"), label="Unmitigated", edgecolor="white")
+           label="Unmitigated", **bar_kw("unmitigated"))
     ax.bar(x + w/2, [float(rem[c]) for c in common], width=w,
-           color=tc("readout_error_mitigated"), label="Readout-EM", edgecolor="white")
+           label="Readout-EM", **bar_kw("readout_error_mitigated"))
     ax.set_xticks(x)
     ax.set_xticklabels(xlabels(common), fontsize=8)
     ax.set_ylabel("Fidelity")
@@ -695,13 +852,19 @@ def plot_rem_vs_unmitigated(df):
     # Right: Δ fidelity (REM − unmitigated), coloured red/green
     ax2 = axes[1]
     deltas = [float(rem[c]) - float(unmit[c]) for c in common]
-    colors = ["#10b981" if d >= 0 else "#ef4444" for d in deltas]
-    ax2.bar(range(len(common)), deltas, color=colors, edgecolor="white")
+    colors = [GOOD_COLOUR if d >= 0 else BAD_COLOUR for d in deltas]
+    bars = ax2.bar(range(len(common)), deltas, color=colors,
+                   edgecolor=INK if ACCESSIBLE else "white")
+    for b, d in zip(bars, deltas):
+        if d < 0:
+            b.set_hatch(BAD_HATCH)
     ax2.axhline(0, color="black", lw=1)
     ax2.set_xticks(range(len(common)))
     ax2.set_xticklabels(xlabels(common), fontsize=8)
     ax2.set_ylabel("Δ Fidelity (REM − Unmitigated)")
-    ax2.set_title("Fidelity Change from Readout-EM\n(green = improvement; red = degradation)")
+    ax2.set_title("Fidelity Change from Readout-EM\n"
+                  + ("(solid blue = improvement; hatched red = degradation)" if ACCESSIBLE
+                     else "(green = improvement; red = degradation)"))
     ax2.grid(axis="y", alpha=0.3)
     for i, d in enumerate(deltas):
         ax2.annotate(f"{d:+.3f}", (i, d + (0.002 if d >= 0 else -0.006)),
@@ -737,7 +900,7 @@ def plot_fidelity_improvement_heatmap(df):
 
     fig, ax = plt.subplots(figsize=(10, 6))
     lim = np.nanmax(np.abs(mat))
-    im = ax.imshow(mat, cmap="RdYlGn", vmin=-lim, vmax=lim, aspect="auto")
+    im = ax.imshow(mat, cmap=CMAP_DIVERGING, vmin=-lim, vmax=lim, aspect="auto")
     ax.set_xticks(range(len(techniques)))
     ax.set_xticklabels([tl(t) for t in techniques], rotation=25, ha="right", fontsize=9)
     ax.set_yticks(range(len(circuits)))
@@ -770,8 +933,7 @@ def plot_cost_quality_pareto(df):
         seg = sub[sub["technique"] == t]
         if seg.empty: continue
         ax.scatter(seg["actual_quantum_seconds"], seg["mitigated_fidelity_clipped"],
-                   label=tl(t), color=tc(t), s=65, alpha=0.85,
-                   edgecolors="white", linewidth=0.4)
+                   label=tl(t), s=65, alpha=0.85, **scatter_kw(t))
 
     ax.set_xscale("log")
     ax.set_xlabel("QPU Time Cost, seconds (log scale)")
@@ -808,7 +970,7 @@ def plot_technique_radar(df):
             seg = df[(df["technique"] == t) & df["circuit"].isin(circuits)]["mitigated_fidelity_clipped"]
             values.append(float(seg.mean()) if len(seg) > 0 else 0.0)
         values += values[:1]
-        ax.plot(angles, values, linewidth=2, color=tc(t), label=tl(t))
+        ax.plot(angles, values, linewidth=2, label=tl(t), **line_kw(t, marker=False))
         ax.fill(angles, values, alpha=0.06, color=tc(t))
 
     ax.set_xticks(angles[:-1])
@@ -860,6 +1022,11 @@ def plot_sampling_postprocessing_breakdown(df):
     for (row, tech, samp_col, samp_lbl, samp_c, samp_dark,
          post_col, post_lbl, post_c, post_mk, title_bar, title_sc) in panels:
 
+        if ACCESSIBLE:
+            # Bars vs line/marker already tell the two axes apart; ink axes
+            # avoid pinning that distinction on colour.
+            samp_dark = post_c = INK
+
         sub = (df[(df["technique"] == tech) & df[samp_col].notna()]
                .sort_values("circuit_n_gates"))
         circuits = sub["circuit"].tolist()
@@ -870,7 +1037,7 @@ def plot_sampling_postprocessing_breakdown(df):
 
         # Left: sampling time bar + post-processing on twin axis
         ax_bar = axes[row, 0]
-        ax_bar.bar(x, samp_t, color=samp_c, edgecolor="white", label=samp_lbl)
+        ax_bar.bar(x, samp_t, label=samp_lbl, **phase_bar_kw(samp_col))
         ax_bar.set_xticks(x)
         ax_bar.set_xticklabels(xlabels(circuits), fontsize=8)
         ax_bar.set_ylabel(f"{samp_lbl.split(' (')[0]} time (seconds)", color=samp_dark)
@@ -946,8 +1113,7 @@ def plot_qpu_seconds_per_technique(df):
     offsets = grouped_offsets(n_t, w)
     for i, t in enumerate(TECHNIQUES):
         vals = [value_for(df, c, t, "actual_quantum_seconds") for c in circuits]
-        ax.bar(x + offsets[i], vals, width=w, color=tc(t), label=tl(t),
-               edgecolor="white", linewidth=0.5)
+        ax.bar(x + offsets[i], vals, width=w, label=tl(t), **bar_kw(t))
     ax.set_xticks(x)
     ax.set_xticklabels(xlabels(circuits), fontsize=8)
     ax.set_ylabel("QPU Seconds")
@@ -969,9 +1135,8 @@ def plot_qpu_seconds_per_technique(df):
             mults.append(v / base)
             ci.append(circuits.index(c))
         if mults:
-            ax2.scatter(ci, mults, color=tc(t), label=tl(t), s=55,
-                        edgecolors="white", zorder=3)
-            ax2.plot(ci, mults, color=tc(t), lw=1.2, alpha=0.6)
+            ax2.scatter(ci, mults, label=tl(t), s=55, zorder=3, **scatter_kw(t))
+            ax2.plot(ci, mults, lw=1.2, alpha=0.6, **line_kw(t, marker=False))
     ax2.axhline(1.0, color="black", lw=1, ls="--", alpha=0.4, label="Unmitigated (1×)")
     ax2.set_xticks(range(len(circuits)))
     ax2.set_xticklabels(xlabels(circuits), fontsize=8)
@@ -1010,8 +1175,7 @@ def plot_hardware_error_vs_fidelity(df):
             if seg.empty: continue
             sz = np.clip(np.log10(seg["n_gates"].fillna(1000).astype(float) + 1) * 20, 20, 200)
             ax.scatter(seg[xcol], seg["mitigated_fidelity_clipped"],
-                       color=tc(t), label=tl(t), s=sz, alpha=0.8,
-                       edgecolors="white", linewidth=0.4, zorder=3)
+                       label=tl(t), s=sz, alpha=0.8, zorder=3, **scatter_kw(t))
         ax.set_xlabel(xlabel)
         ax.set_ylabel("Mitigated Fidelity")
         ax.set_title(f"Fidelity vs {xlabel.split(' (')[0]}\n(point size ∝ log gate count)")
@@ -1048,7 +1212,7 @@ def plot_workload_technique_resource_heatmap(df):
 
     # Left: heatmap
     ax = axes[0]
-    im = ax.imshow(mat, cmap="YlOrRd", aspect="auto", vmin=0, vmax=np.nanmax(mat))
+    im = ax.imshow(mat, cmap=CMAP_SEQUENTIAL, aspect="auto", vmin=0, vmax=np.nanmax(mat))
     ax.set_xticks(range(len(TECHNIQUES)))
     ax.set_xticklabels([tl(t) for t in TECHNIQUES], rotation=30, ha="right", fontsize=9)
     ax.set_yticks(range(len(circuits)))
@@ -1075,8 +1239,8 @@ def plot_workload_technique_resource_heatmap(df):
             qpu_s=("actual_quantum_seconds", "mean")
         ).reset_index().sort_values("n_gates")
         if sub.empty: continue
-        ax2.plot(sub["n_gates"], sub["qpu_s"], marker="o",
-                 color=tc(t), label=tl(t), linewidth=1.8, markersize=6)
+        ax2.plot(sub["n_gates"], sub["qpu_s"],
+                 label=tl(t), linewidth=1.8, markersize=6, **line_kw(t))
     ax2.set_xscale("log"); ax2.set_yscale("log")
     ax2.set_xlabel("Gate Count (log)")
     ax2.set_ylabel("QPU Seconds (log)")
@@ -1109,8 +1273,7 @@ def plot_shots_per_technique(df):
     offsets = grouped_offsets(n_t, w)
     for i, t in enumerate(TECHNIQUES):
         vals = [value_for(df, c, t, "num_shots") for c in circuits]
-        ax.bar(x + offsets[i], vals, width=w, color=tc(t), label=tl(t),
-               edgecolor="white", linewidth=0.5)
+        ax.bar(x + offsets[i], vals, width=w, label=tl(t), **bar_kw(t))
     ax.set_xticks(x)
     ax.set_xticklabels(xlabels(circuits), fontsize=8)
     ax.set_ylabel("Number of Shots")
@@ -1126,8 +1289,7 @@ def plot_shots_per_technique(df):
         seg = sub[sub["technique"] == t]
         if seg.empty: continue
         ax2.scatter(seg["num_shots"].astype(float), seg["actual_quantum_seconds"],
-                    color=tc(t), label=tl(t), s=55, alpha=0.85,
-                    edgecolors="white", zorder=3)
+                    label=tl(t), s=55, alpha=0.85, zorder=3, **scatter_kw(t))
     ax2.set_xlabel("Number of Shots")
     ax2.set_ylabel("QPU Seconds")
     ax2.set_xscale("log"); ax2.set_yscale("log")
@@ -1212,6 +1374,10 @@ def plot_classical_resource_utilisation():
     all_phases   = list(pec_phases.keys()) + list(zne_phases.keys())
     phase_colors = ["#3b82f6", "#10b981", "#ef4444",   # PEC: repr, sampling, executions
                     "#d97706", "#ef4444"]              # ZNE: folding, executions
+    if ACCESSIBLE:
+        # blue / yellow / red / violet stay apart under CVD; every bar is also
+        # named on the x-axis, so identity never rests on colour alone.
+        phase_colors = ["#2a78d6", "#eda100", "#e34948", "#4a3aa7", "#e34948"]
     phase_hatches = ["", "", "", "//", "//"]           # ZNE bars hatched
 
     n_pec = len(pec_phases)
@@ -1226,7 +1392,7 @@ def plot_classical_resource_utilisation():
         vals = pec_vals + zne_vals
 
         bars = ax.bar(x, vals, color=phase_colors, alpha=0.85,
-                      edgecolor="white", width=0.65)
+                      edgecolor=INK if ACCESSIBLE else "white", width=0.65)
         for bar, h in zip(bars, phase_hatches):
             bar.set_hatch(h)
 
@@ -1328,8 +1494,7 @@ def plot_zne_comparison(df):
     offsets = grouped_offsets(len(techs), w)
     for i, t in enumerate(techs):
         vals = [float(fid[t].get(c, np.nan)) for c in fid_circuits]
-        ax.bar(x + offsets[i], vals, width=w,
-               color=tc(t), label=tl(t), edgecolor="white", linewidth=0.5)
+        ax.bar(x + offsets[i], vals, width=w, label=tl(t), **bar_kw(t))
 
     ax.set_xticks(x)
     ax.set_xticklabels(xlabels(fid_circuits), fontsize=8)
@@ -1348,8 +1513,7 @@ def plot_zne_comparison(df):
     for i, t in enumerate(qtime_techs):
         vals = [float(qtime[t].get(c, np.nan)) for c in qtime_circuits]
         bar_vals = [v if (v == v and v > 0) else np.nan for v in vals]
-        ax2.bar(x2 + offsets2[i], bar_vals, width=w,
-                color=tc(t), label=tl(t), edgecolor="white", linewidth=0.5)
+        ax2.bar(x2 + offsets2[i], bar_vals, width=w, label=tl(t), **bar_kw(t))
 
     ax2.set_xticks(x2)
     ax2.set_xticklabels(xlabels(qtime_circuits), fontsize=8)
@@ -1392,8 +1556,7 @@ def plot_shots_per_unit_time(df):
 
     for i, t in enumerate(TECHNIQUES):
         vals = [value_for(df, c, t, "shots_per_qpu_s") for c in circuits]
-        ax.bar(x + offsets[i], vals, width=w,
-               color=tc(t), label=tl(t), edgecolor="white", linewidth=0.5)
+        ax.bar(x + offsets[i], vals, width=w, label=tl(t), **bar_kw(t))
 
     ax.set_xticks(x)
     ax.set_xticklabels(xlabels(circuits), fontsize=8)
@@ -1411,7 +1574,24 @@ def plot_shots_per_unit_time(df):
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Plot the QEM motivational experiments from the ibm_marrakesh CSV.")
+    parser.add_argument(
+        "--accessible", "--colorblind", "--greyscale", dest="accessible",
+        action="store_true",
+        help="colourblind- and greyscale-safe rendering: CVD-validated palette, "
+             "plus hatches / marker shapes / dash patterns per technique. "
+             "Writes to outputs/plots_accessible/.")
+    return parser.parse_args()
+
+
 def main():
+    args = parse_args()
+    if args.accessible:
+        apply_accessible_style()
+    os.makedirs(OUT_DIR, exist_ok=True)
+
     print(f"Loading data from {DATA_CSV} …")
     df = load_data()
     print(f"  {len(df)} records  |  {df['circuit'].nunique()} circuits  |  "
