@@ -1,7 +1,7 @@
 """
 Plotting script for motivational experiment results.
 
-Data source: "QEM Paper Data - ibm_marrakesh.csv" (next to this script)
+Data source: data/qem_paper_data/QEM Paper Data - ibm_marrakesh.csv
 Generates: outputs/plots/ (PDF files, one per plot)
            outputs/plots_accessible/ with --accessible
 
@@ -33,16 +33,12 @@ warnings.filterwarnings("ignore")
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 
-DATA_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                        "QEM Paper Data - ibm_marrakesh.csv")
-OUT_DIR  = "outputs/plots"
-
-# Rows whose "Technique" value is listed here are dropped at load time.
-# "Unmitigated 2" is a second unmitigated run using a different transpilation
-# (far lower gate counts, e.g. 625 vs 1949 for ising_n26).  Mixing it with the
-# primary "Unmitigated" baseline would silently compare different circuits, so
-# it is excluded everywhere.
-EXCLUDED_TECHNIQUES = {"Unmitigated 2"}
+# Every path is anchored at the repo root (the parent of scripts/) so the
+# script produces the same output from any working directory.
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_DIR  = os.path.join(REPO_ROOT, "data", "qem_paper_data")
+DATA_CSV  = os.path.join(DATA_DIR, "QEM Paper Data - ibm_marrakesh.csv")
+OUT_DIR   = os.path.join(REPO_ROOT, "outputs", "plots")
 
 TECHNIQUE_PALETTE = {
     "unmitigated":             "#6b7280",
@@ -84,7 +80,7 @@ TECHNIQUES = list(TECHNIQUE_PALETTE.keys())
 # CSV column → internal column name
 COLUMN_MAP = {
     "Circuit":                     "circuit",
-    "Qubit count":                 "n_qubits",
+    "Transpiled Qubit count":      "n_qubits",
     "Transpiled Gate count":       "n_gates",
     "Fidelity":                    "mitigated_fidelity",
     "QPU time cost (s)":           "actual_quantum_seconds",
@@ -238,9 +234,9 @@ def load_data() -> pd.DataFrame:
     """
     Load the flat per-(circuit, technique) CSV into the shape the plots expect.
 
-    One row per circuit × technique.  Rows for techniques in EXCLUDED_TECHNIQUES
-    ("Unmitigated 2") are dropped before anything else, so no plot can pick them
-    up by accident.
+    One row per circuit × technique.  Rows whose metrics are entirely blank
+    (runs that did not complete, currently PEC Mitiq and both PNA variants on
+    vqe_uccsd_n8) are dropped, so no plot has to special-case an all-NaN cell.
 
     Two gate-count columns are exposed:
       n_gates         — the transpiled gate count of *this* row's technique
@@ -251,13 +247,25 @@ def load_data() -> pd.DataFrame:
     the phases it runs.  classical_total_s sums whatever phases are present.
     """
     df = pd.read_csv(DATA_CSV)
-    df = df[~df["Technique"].isin(EXCLUDED_TECHNIQUES)].copy()
-
     df = df.rename(columns=COLUMN_MAP)
     df["technique"] = df["Technique"].map(TECHNIQUE_MAP)
     unknown = df[df["technique"].isna()]["Technique"].unique()
     if len(unknown):
         raise ValueError(f"Unrecognised technique(s) in {DATA_CSV}: {list(unknown)}")
+    # Runs that did not complete appear as placeholder rows with every metric
+    # blank (PEC Mitiq and both PNA variants on vqe_uccsd_n8).  They must be
+    # dropped rather than carried as NaN, because mitigated_fidelity_clipped
+    # fills NaN with 0.0 and a never-run technique would otherwise be plotted as
+    # a genuine zero-fidelity result.
+    metric_cols = (["mitigated_fidelity", "actual_quantum_seconds",
+                    "est_quantum_seconds", "num_shots"] + CLASSICAL_PHASE_COLS)
+    incomplete = df[metric_cols].isna().all(axis=1)
+    if incomplete.any():
+        dropped = ", ".join(f"{r.circuit}/{r.Technique}"
+                            for r in df[incomplete].itertuples())
+        print(f"  Dropping {int(incomplete.sum())} incomplete run(s): {dropped}")
+        df = df[~incomplete].copy()
+
     df = df.drop(columns=["Technique"])
 
     for c in ["n_qubits", "n_gates", "num_shots"]:
@@ -308,7 +316,7 @@ def apply_accessible_style() -> None:
     global ACCESSIBLE, OUT_DIR, CMAP_DIVERGING, CMAP_SEQUENTIAL
     global GOOD_COLOUR, BAD_COLOUR, BAD_HATCH
     ACCESSIBLE = True
-    OUT_DIR = "outputs/plots_accessible"
+    OUT_DIR = os.path.join(REPO_ROOT, "outputs", "plots_accessible")
     TECHNIQUE_PALETTE.update(ACCESSIBLE_PALETTE)
     # Blue ↔ red with a neutral midpoint: the two poles stay apart under
     # red-green CVD.  Heatmap cells print signed values, so the sign survives
@@ -333,7 +341,7 @@ def bar_kw(t: str) -> dict:
     return dict(color=tc(t), edgecolor=INK, linewidth=0.6, hatch=TECHNIQUE_HATCHES[t])
 
 def qpu_bar_kw(t: str) -> dict:
-    """QPU segment on top of a hatched phase stack — kept solid to stand apart."""
+    """QPU bar beside the hatched phase bars — kept solid to stand apart."""
     if not ACCESSIBLE:
         return dict(color=tc(t), edgecolor="white")
     return dict(color=tc(t), edgecolor=INK, linewidth=0.6)
@@ -428,12 +436,20 @@ def plot_fidelity_bar(df):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  PLOT 03 — Quantum vs Classical time breakdown (stacked bars, per technique)
+#  PLOT 03 — Quantum vs Classical time breakdown (grouped bars, log y)
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_quantum_classical_breakdown(df):
     """
-    One stacked-bar panel per instrumented technique: its classical phases
-    (from PHASE_SPECS) stacked under the QPU time it charged.
+    One panel per instrumented technique: its classical phases (from
+    PHASE_SPECS) beside the QPU time it charged, on a log y-axis.
+
+    The phases within a single technique span five to eight decades — PEC Mitiq
+    on vqe_uccsd_n6 spends 21 474 s sampling and 0.0004 s estimating — so a
+    linear axis renders the cheap phases as nothing at all.  The bars are
+    grouped rather than stacked because a stacked segment on a log axis is
+    drawn log(bottom + value) − log(bottom) tall, so its height would no longer
+    represent its value.  Totals are therefore not shown; per-phase comparison
+    is.
 
     ZNE Mitiq:       folding + extrapolation      + QPU
     PEC Mitiq:       noise model gen + sampling + estimation + QPU
@@ -449,7 +465,7 @@ def plot_quantum_classical_breakdown(df):
 
     fig, axes = plt.subplots(2, 2, figsize=(15, 10))
     fig.suptitle("Quantum vs Classical Time Breakdown per Technique — ibm_marrakesh\n"
-                 "(classical phases stacked below QPU charge; queue wait excluded)",
+                 "(classical phases beside QPU charge, log scale; queue wait excluded)",
                  fontsize=12, fontweight="bold")
 
     for ax, t in zip(axes.flat, techs):
@@ -461,23 +477,26 @@ def plot_quantum_classical_breakdown(df):
 
         circuits = sub["circuit"].tolist()
         x = np.arange(len(circuits))
-        bottom = np.zeros(len(circuits))
 
-        for col, label in PHASE_SPECS[t]:
-            vals = sub[col].fillna(0).values.astype(float)
-            ax.bar(x, vals, bottom=bottom, label=f"{label} (classical)",
-                   **phase_bar_kw(col))
-            bottom = bottom + vals
+        series = [(col, f"{label} (classical)", phase_bar_kw(col))
+                  for col, label in PHASE_SPECS[t]]
+        series.append(("actual_quantum_seconds", "QPU charge (quantum)", qpu_bar_kw(t)))
 
-        qpu = sub["actual_quantum_seconds"].fillna(0).values.astype(float)
-        ax.bar(x, qpu, bottom=bottom, label="QPU charge (quantum)", **qpu_bar_kw(t))
+        w = 0.82 / len(series)
+        for off, (col, label, kw) in zip(grouped_offsets(len(series), w), series):
+            vals = sub[col].astype(float).values
+            # A missing or zero phase gets no bar at all, rather than one drawn
+            # down to whatever floor the log axis happens to pick.
+            vals = np.where(np.isfinite(vals) & (vals > 0), vals, np.nan)
+            ax.bar(x + off, vals, width=w, label=label, **kw)
 
+        ax.set_yscale("log")
         ax.set_xticks(x)
         ax.set_xticklabels(xlabels(circuits), fontsize=7.5)
-        ax.set_ylabel("Time (seconds)")
+        ax.set_ylabel("Time, seconds (log scale)")
         ax.set_title(f"{tl(t)}")
-        ax.legend(fontsize=7.5)
-        ax.grid(axis="y", alpha=0.3)
+        ax.legend(fontsize=7.5, ncol=2)
+        ax.grid(axis="y", alpha=0.3, which="both")
 
     for ax in axes.flat[len(techs):]:
         ax.set_visible(False)
@@ -516,9 +535,18 @@ def plot_runtime_scaling_gatecounts(df):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  PLOT 05 — Runtime scaling with qubit count per technique
+#  PLOT 05 — Runtime scaling with transpiled qubit count per technique
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_runtime_scaling_qubits(df):
+    """
+    Scatter (not a line) of QPU seconds against transpiled qubit count.
+
+    Several circuits share a transpiled qubit count while differing by orders of
+    magnitude in gates — vqe_n4 (414), vqe_uccsd_n4 (1832) and basis_trotter_n4
+    (12 732) all transpile to 4 qubits — so joining them per technique would
+    draw a trend line through unrelated workloads.  The vertical spread at a
+    fixed x is exactly the point: qubit count does not set the QPU cost.
+    """
     df = marrakesh(df)
     fig, ax = plt.subplots(figsize=(9, 6))
 
@@ -533,10 +561,12 @@ def plot_runtime_scaling_qubits(df):
         ax.plot(sub["n_qubits"], sub["actual_quantum_seconds"],
                 label=tl(t), linewidth=1.8, markersize=6, **line_kw(t))
 
-    ax.set_xlabel("Number of Qubits")
+    ax.set_xlabel("Transpiled Qubit Count")
     ax.set_yscale("log")
     ax.set_ylabel("QPU Time Cost, seconds (log scale)")
-    ax.set_title("QPU Time Scaling with Qubit Count\n(contrast with gate-count scaling)")
+    ax.set_title("QPU Time vs Transpiled Qubit Count\n"
+                 "(vertical spread at one qubit count = gate-count variation; "
+                 "contrast with gate-count scaling)")
     ax.legend(fontsize=9, ncol=2)
     ax.grid(alpha=0.3, which="both")
     plt.tight_layout()
@@ -663,7 +693,8 @@ def plot_pec_plateau(df):
     PEC IBM and PEC Mitiq side by side, circuits ordered by gate count.
 
     Left:  fidelity per circuit against the unmitigated baseline — shows where
-           PEC stops buying anything, and where PEC Mitiq collapses to 0.
+           PEC stops buying anything, where PEC Mitiq collapses to 0 (from
+           ising_n26 upwards), and where PEC IBM follows it (vqe_uccsd_n6/n8).
     Right: the shot budget each variant spent to get there, with the 409 600-shot
            cap marked; bars are annotated with the fidelity those shots bought.
 
@@ -694,7 +725,8 @@ def plot_pec_plateau(df):
     ax.set_ylabel("Fidelity")
     ax.set_ylim(0, 1.1)
     ax.axhline(1.0, color="black", lw=0.8, ls="--", alpha=0.3)
-    ax.set_title("PEC Fidelity vs Circuit Size\n(PEC Mitiq collapses to 0 on the larger circuits)")
+    ax.set_title("PEC Fidelity vs Circuit Size\n"
+                 "(PEC Mitiq collapses to 0 from ising_n26 up; PEC IBM follows on the UCCSD n6/n8)")
     ax.legend(fontsize=8)
     ax.grid(axis="y", alpha=0.3)
 
@@ -751,7 +783,7 @@ def plot_fidelity_vs_gate_count(df):
     ax.legend(fontsize=8, ncol=2)
     ax.grid(alpha=0.3, which="both")
 
-    # Right: x = qubit count
+    # Right: x = transpiled qubit count
     ax2 = axes[1]
     for t in TECHNIQUES:
         sub = df[(df["technique"] == t) & df["n_qubits"].notna()
@@ -761,9 +793,10 @@ def plot_fidelity_vs_gate_count(df):
                                          fid=("mitigated_fidelity_clipped", "mean")).reset_index()
         ax2.scatter(grp["n_qubits"], grp["fid"], label=tl(t),
                     s=60, alpha=0.85, **scatter_kw(t))
-    ax2.set_xlabel("Qubit Count")
+    ax2.set_xlabel("Transpiled Qubit Count")
     ax2.set_ylabel("Fidelity")
-    ax2.set_title("Fidelity vs Qubit Count\n(qubit count alone is not a good predictor)")
+    ax2.set_title("Fidelity vs Transpiled Qubit Count\n"
+                  "(qubit count alone is not a good predictor: r = +0.11 vs −0.72 for gates)")
     ax2.legend(fontsize=8, ncol=2)
     ax2.grid(alpha=0.3)
     plt.tight_layout()
@@ -959,6 +992,12 @@ def plot_technique_radar(df):
         "Ising\nMedium\n(n34-66)": ["ising_n34", "ising_n66"],
         "Ising\nLarge\n(n98)":     ["ising_n98"],
     }
+    # A circuit added to the CSV but not to a family above would be silently
+    # absent from this plot only, while appearing in every other one.
+    unassigned = set(df["circuit"].unique()) - {c for cs in families.values() for c in cs}
+    if unassigned:
+        raise ValueError(f"Circuit(s) missing from the radar families: {sorted(unassigned)}")
+
     cats = list(families.keys())
     N = len(cats)
     angles = np.linspace(0, 2*np.pi, N, endpoint=False).tolist() + [0]
@@ -1335,15 +1374,17 @@ def plot_classical_resource_utilisation():
     """
     import json
 
-    pec_csv = "data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/motivational_exp_pec.csv"
-    zne_csv = "data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/motivational_exp_zne.csv"
+    prof_dir = os.path.join(REPO_ROOT, "data", "relevant_exp",
+                            "e2e_run_vqe", "ibm_fez", "vqe_n4")
+    pec_csv = os.path.join(prof_dir, "motivational_exp_pec.csv")
+    zne_csv = os.path.join(prof_dir, "motivational_exp_zne.csv")
 
     try:
         pec_df = pd.read_csv(pec_csv)
         zne_df = pd.read_csv(zne_csv)
-        pec_etm = json.load(open("data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/pec_mitiq_result.json")
+        pec_etm = json.load(open(os.path.join(prof_dir, "pec_mitiq_result.json"))
                             ).get("execution_time_milestones", {})
-        zne_etm = json.load(open("data/relevant_exp/e2e_run_vqe/ibm_fez/vqe_n4/zne_mitiq_result.json")
+        zne_etm = json.load(open(os.path.join(prof_dir, "zne_mitiq_result.json"))
                             ).get("execution_time_milestones", {})
     except Exception:
         print("  [skip] plot 24: profiler data not found in data/relevant_exp/e2e_run_vqe/")
@@ -1595,8 +1636,7 @@ def main():
     print(f"Loading data from {DATA_CSV} …")
     df = load_data()
     print(f"  {len(df)} records  |  {df['circuit'].nunique()} circuits  |  "
-          f"{df['technique'].nunique()} techniques  "
-          f"(excluded: {', '.join(sorted(EXCLUDED_TECHNIQUES))})\n")
+          f"{df['technique'].nunique()} techniques\n")
 
     print("Generating plots …")
     plot_fidelity_bar(df)                        # 01
