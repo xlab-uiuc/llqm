@@ -33,6 +33,12 @@ import matplotlib.colors as mcolors
 
 warnings.filterwarnings("ignore")
 
+# ACM does not accept Type 3 fonts, and matplotlib emits them by default.
+# Set globally so every figure this script writes is safe, not just the
+# ones drawn under PAPER_RC.
+matplotlib.rcParams["pdf.fonttype"] = 42
+matplotlib.rcParams["ps.fonttype"] = 42
+
 # ─── Config ───────────────────────────────────────────────────────────────────
 
 # Every path is anchored at the repo root (the parent of scripts/) so the
@@ -130,7 +136,48 @@ PAPER_WIDTH_IN = 7.00
 PAPER_COL_WIDTH_IN = 3.334
 PAPER_FONT_PT  = 10
 
+def _paper_font_family() -> list:
+    """
+    Font stack for paper figures, matching the document's body face.
+
+    The paper sets its text in Linux Libertine (acmart's sigplan format) at
+    10pt.  Matplotlib's default DejaVu Sans at the same nominal 10pt reads far
+    bigger on the page, because size is not what the eye measures: DejaVu Sans
+    carries an x-height near 0.55em against Libertine's ~0.43em, and it is a
+    sans in a serif document.  Matching the face is what makes figure text sit
+    at body size; shrinking the points below 10 would break the submission
+    floor instead.  TeX ships the OTFs, so register those; failing that, fall
+    back to a Times-like serif rather than to the sans default.
+    """
+    import glob
+    from matplotlib import font_manager as fm
+    for pattern in ("/usr/share/texmf-dist/fonts/opentype/public/libertine/LinLibertine_R*.otf",
+                    "/usr/share/texlive/texmf-dist/fonts/opentype/public/libertine/LinLibertine_R*.otf",
+                    "/usr/share/fonts/**/LinLibertine_R*.otf"):
+        for path in glob.glob(pattern, recursive=True):
+            try:
+                fm.fontManager.addfont(path)
+            except Exception:
+                pass
+    available = {f.name for f in fm.fontManager.ttflist}
+    for name in ("Linux Libertine O", "Libertinus Serif", "Nimbus Roman",
+                 "Liberation Serif", "DejaVu Serif"):
+        if name in available:
+            return [name]
+    return ["serif"]
+
+
+PAPER_FONT_FAMILY = _paper_font_family()
+
 PAPER_RC = {
+    "font.family":      PAPER_FONT_FAMILY,
+    # Keep mathtext on the same face, so a $\times$ in a tick label does not
+    # arrive in a different font from the digits beside it.
+    "mathtext.fontset": "custom",
+    "mathtext.rm":      PAPER_FONT_FAMILY[0],
+    "mathtext.it":      f"{PAPER_FONT_FAMILY[0]}:italic",
+    "mathtext.bf":      f"{PAPER_FONT_FAMILY[0]}:bold",
+    "mathtext.default": "regular",
     "font.size":        PAPER_FONT_PT,
     "axes.titlesize":   PAPER_FONT_PT,
     "axes.labelsize":   PAPER_FONT_PT,
@@ -172,25 +219,38 @@ CLASSICAL_PHASE_COLS = [
     "meas_plan_s", "propagation_s", "estimation_s", "extrapolation_s",
 ]
 
-# Per-technique classical phase breakdown: (column, label).
-# Each technique instruments only the phases it actually runs.
+# Per-technique pipeline: (column, label), in the order the phases actually
+# run, with the QPU stage sitting at its real position in the sequence rather
+# than being appended at the end.  Where it sits is the whole point of the
+# pre-heavy / post-heavy distinction, so a plot that always drew it last would
+# contradict the pipeline figures of Section 2.  The orders below are those
+# figures: ZNE folds, executes, then extrapolates; PEC builds a noise model,
+# samples, executes, then estimates; PNA pre-heavy propagates before executing
+# and PNA post-heavy propagates after.  Each technique instruments only the
+# phases it actually runs.
+QPU_PHASE = "actual_quantum_seconds"
+
 PHASE_SPECS = {
     "zne_mitiq": [
         ("folding_s",         "Circuit folding"),
+        (QPU_PHASE,           "QPU execution"),
         ("extrapolation_s",   "Extrapolation"),
     ],
     "pec_mitiq": [
         ("noise_model_gen_s", "Noise model gen."),
         ("sampling_s",        "Circuit sampling"),
+        (QPU_PHASE,           "QPU execution"),
         ("estimation_s",      "Estimation"),
     ],
     "pna_pre": [
         ("noise_model_gen_s", "Noise model gen."),
         ("propagation_s",     "Propagation"),
+        (QPU_PHASE,           "QPU execution"),
     ],
     "pna_post": [
         ("noise_model_gen_s", "Noise model gen."),
         ("meas_plan_s",       "Measurement plan"),
+        (QPU_PHASE,           "QPU execution"),
         ("propagation_s",     "Propagation"),
     ],
 }
@@ -617,8 +677,8 @@ def plot_fidelity_heatmap(df):
     norm = mcolors.PowerNorm(gamma=FIDELITY_HEATMAP_GAMMA, vmin=0.0, vmax=1.0)
 
     with plt.rc_context(PAPER_RC):
-        fig, ax = plt.subplots(figsize=(PAPER_WIDTH_IN, 4.0))
-        fig.subplots_adjust(left=0.180, right=0.885, top=0.775, bottom=0.030)
+        fig, ax = plt.subplots(figsize=(PAPER_WIDTH_IN, 3.40))
+        fig.subplots_adjust(left=0.142, right=0.900, top=0.845, bottom=0.035)
 
         im = ax.imshow(M, cmap=CMAP_SEQUENTIAL, norm=norm, aspect="auto")
 
@@ -693,10 +753,17 @@ def plot_quantum_classical_breakdown(df):
     represent its value.  Totals are therefore not shown; per-phase comparison
     is.
 
-    ZNE Mitiq:       folding + extrapolation      + QPU
-    PEC Mitiq:       noise model gen + sampling + estimation + QPU
-    PNA Pre-heavy:   noise model gen + propagation + QPU
-    PNA Post-heavy:  noise model gen + measurement plan + propagation + QPU
+    Bars run left to right in the order the phases execute, taken from the
+    pipeline figures of Section 2, so the QPU bar sits where the hardware
+    actually runs rather than at the end of every group:
+
+    ZNE Mitiq:       folding -> QPU -> extrapolation
+    PEC Mitiq:       noise model gen -> sampling -> QPU -> estimation
+    PNA Pre-heavy:   noise model gen -> propagation -> QPU
+    PNA Post-heavy:  noise model gen -> measurement plan -> QPU -> propagation
+
+    The last two are the same technique either side of the QPU, which is what
+    "pre-heavy" and "post-heavy" name, and only a time-ordered x axis shows it.
 
     IBM-side techniques report no phase breakdown, so they are not shown here.
     Quantum cost is "QPU time cost (s)" — the hardware charge, not the
@@ -720,9 +787,11 @@ def plot_quantum_classical_breakdown(df):
         circuits = sub["circuit"].tolist()
         x = np.arange(len(circuits))
 
-        series = [(col, f"{label} (classical)", phase_bar_kw(col))
-                  for col, label in PHASE_SPECS[t]]
-        series.append(("actual_quantum_seconds", "QPU charge (quantum)", qpu_bar_kw(t)))
+        series = [
+            (col, f"{label} (quantum)", qpu_bar_kw(t)) if col == QPU_PHASE
+            else (col, f"{label} (classical)", phase_bar_kw(col))
+            for col, label in PHASE_SPECS[t]
+        ]
 
         w = 0.82 / len(series)
         for off, (col, label, kw) in zip(grouped_offsets(len(series), w), series):
@@ -737,7 +806,11 @@ def plot_quantum_classical_breakdown(df):
         ax.set_xticklabels(xlabels(circuits), fontsize=7.5)
         ax.set_ylabel("Time, seconds (log scale)")
         ax.set_title(f"{tl(t)}")
-        ax.legend(fontsize=7.5, ncol=2)
+        # One row, so the legend reads left to right in the same pipeline order
+        # as the bars.  A two-column legend fills column-major and would list
+        # the phases out of sequence, which is the thing this plot is for.
+        ax.legend(fontsize=7.5, ncol=len(series), columnspacing=1.0,
+                  handletextpad=0.4, loc="upper left")
         ax.grid(axis="y", alpha=0.3, which="both")
 
     for ax in axes.flat[len(techs):]:
@@ -1878,8 +1951,8 @@ def plot_qpu_overhead_multiplier(df):
             .groupby("circuit")["actual_quantum_seconds"].mean())
 
     with plt.rc_context(PAPER_RC):
-        fig, ax = plt.subplots(figsize=(PAPER_COL_WIDTH_IN, 3.72))
-        fig.subplots_adjust(left=0.255, right=0.985, top=0.985, bottom=0.485)
+        fig, ax = plt.subplots(figsize=(PAPER_COL_WIDTH_IN, 3.25))
+        fig.subplots_adjust(left=0.168, right=0.990, top=0.985, bottom=0.455)
 
         for t in TECHNIQUES:
             if t == "unmitigated":
@@ -1953,9 +2026,9 @@ def plot_pna_config_tradeoff():
     y = np.arange(len(d))
 
     with plt.rc_context(PAPER_RC):
-        fig, axes = plt.subplots(2, 1, figsize=(PAPER_COL_WIDTH_IN, 3.05),
+        fig, axes = plt.subplots(2, 1, figsize=(PAPER_COL_WIDTH_IN, 2.75),
                                  sharey=True)
-        fig.subplots_adjust(left=0.330, right=0.985, top=0.905, bottom=0.135,
+        fig.subplots_adjust(left=0.255, right=0.990, top=0.910, bottom=0.145,
                             hspace=0.62)
 
         # Fidelity is a bar: linear, zero-based, so length is the value.  Cost
@@ -2071,13 +2144,13 @@ def plot_qubit_selection(techniques=("zne_ibm", "pec_ibm", "pna_pre", "pna_post"
         return float(r[col].iloc[0]) if len(r) else np.nan
 
     with plt.rc_context(PAPER_RC):
-        fig = plt.figure(figsize=(PAPER_COL_WIDTH_IN, 3.30))
+        fig = plt.figure(figsize=(PAPER_COL_WIDTH_IN, 2.95))
         gs = fig.add_gridspec(2, 2, height_ratios=[1.0, 0.82], hspace=0.95,
                               wspace=0.12)
         ax_good = fig.add_subplot(gs[0, 0])
         ax_bad  = fig.add_subplot(gs[0, 1], sharey=ax_good)
         ax_cost = fig.add_subplot(gs[1, :], sharey=ax_good)
-        fig.subplots_adjust(left=0.295, right=0.985, top=0.910, bottom=0.165)
+        fig.subplots_adjust(left=0.228, right=0.990, top=0.912, bottom=0.180)
 
         for ax, layout in ((ax_good, "Good"), (ax_bad, "Bad")):
             for yi, t in enumerate(rows):
