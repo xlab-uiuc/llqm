@@ -43,6 +43,9 @@ DATA_CSV  = os.path.join(DATA_DIR, "QEM Paper Data - ibm_marrakesh.csv")
 # One-off sweep: PNA pre-heavy on ising_n10 under two truncation settings,
 # with the post-heavy run on the same circuit as a cross-check.
 PNA_CONFIG_CSV = os.path.join(DATA_DIR, "QEM Paper Data - PNA Configuration change.csv")
+# Controlled contrast: one circuit, one backend, one submission window, two
+# deliberately chosen qubit layouts.
+QUBIT_SEL_CSV  = os.path.join(DATA_DIR, "QEM Paper Data - Qubit Selection.csv")
 OUT_DIR   = os.path.join(REPO_ROOT, "outputs", "plots")
 
 TECHNIQUE_PALETTE = {
@@ -1995,6 +1998,138 @@ def plot_pna_config_tradeoff():
         savefig("28_pna_config_fidelity_and_cost.pdf", tight=False)
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 29 — Good vs bad qubit layout, per technique (paper: Finding 3)
+# ─────────────────────────────────────────────────────────────────────────────
+def load_qubit_selection() -> pd.DataFrame:
+    """
+    The good-layout / bad-layout contrast, one row per (technique, layout).
+
+    The cost column is not the same resource for every technique, which is the
+    point of the figure rather than an inconsistency: ZNE and PEC pay in QPU
+    seconds, PNA pays in classical propagation seconds and spends no extra
+    quantum time at all.  Both are carried, and `cost_kind` records which one a
+    row used so a caller cannot silently average them.
+    """
+    d = pd.read_csv(QUBIT_SEL_CSV).rename(columns={
+        "Circuit": "circuit", "Fidelity": "fidelity",
+        "QPU time cost (s)": "qpu_s", "Propagation (s)": "propagation_s",
+        "Qubit Selection": "layout", "ESP": "esp"})
+    d["technique"] = d["Technique"].map(TECHNIQUE_MAP)
+    unknown = d[d["technique"].isna()]["Technique"].unique()
+    if len(unknown):
+        raise ValueError(f"Unrecognised technique(s) in {QUBIT_SEL_CSV}: {list(unknown)}")
+    d["cost_s"] = d["qpu_s"].fillna(d["propagation_s"])
+    d["cost_kind"] = np.where(d["qpu_s"].notna(), "QPU", "classical")
+    return d
+
+
+def qubit_selection_esp_ratio(d: pd.DataFrame, tol: float = 0.01):
+    """
+    How much worse the bad layout is, as good ESP / bad ESP.
+
+    Returns the single shared ratio when every circuit in the contrast degraded
+    by the same factor, and None otherwise.  The two circuits were deliberately
+    given equally bad layouts, and that is what lets a figure state one number
+    and what lets ZNE/PEC on one circuit be compared with PNA on another; if a
+    later export breaks the equality, the claim is no longer true and the
+    caller drops it rather than quoting an average.
+    """
+    ratios = []
+    for _, g in d.groupby("circuit"):
+        good = g[g["layout"] == "Good"]["esp"]
+        bad  = g[g["layout"] == "Bad"]["esp"]
+        if good.empty or bad.empty or pd.isna(good.iloc[0]) or pd.isna(bad.iloc[0]):
+            return None
+        ratios.append(good.iloc[0] / bad.iloc[0])
+    if not ratios or (max(ratios) - min(ratios)) > tol:
+        return None
+    return float(np.mean(ratios))
+
+
+def plot_qubit_selection(techniques=("zne_ibm", "pec_ibm", "pna_pre", "pna_post")):
+    """
+    What a bad qubit layout costs each technique, in fidelity and in compute.
+
+    Layout quality is faceted, not encoded: the two fidelity panels are
+    titled "good layout" and "bad layout" and hold the same four bars, so the
+    contrast is read off the panel a bar is in rather than off its fill.  That
+    leaves colour and hatch free to mean what they mean everywhere else in the
+    paper, which is the technique, via bar_kw and the accessible markers.
+
+    The cost panel plots a ratio rather than seconds so ZNE and PEC, which pay
+    in QPU time, sit on the same axis as PNA, which pays in classical
+    propagation time.  Absolute seconds belong in the caption; two different
+    resources on one seconds axis would not mean anything.
+    """
+    d = load_qubit_selection()
+    rows = [t for t in techniques if t in set(d["technique"])]
+    y = np.arange(len(rows))
+
+    def cell(t, layout, col):
+        r = d[(d["technique"] == t) & (d["layout"] == layout)]
+        return float(r[col].iloc[0]) if len(r) else np.nan
+
+    with plt.rc_context(PAPER_RC):
+        fig = plt.figure(figsize=(PAPER_COL_WIDTH_IN, 3.30))
+        gs = fig.add_gridspec(2, 2, height_ratios=[1.0, 0.82], hspace=0.95,
+                              wspace=0.12)
+        ax_good = fig.add_subplot(gs[0, 0])
+        ax_bad  = fig.add_subplot(gs[0, 1], sharey=ax_good)
+        ax_cost = fig.add_subplot(gs[1, :], sharey=ax_good)
+        fig.subplots_adjust(left=0.295, right=0.985, top=0.910, bottom=0.165)
+
+        for ax, layout in ((ax_good, "Good"), (ax_bad, "Bad")):
+            for yi, t in enumerate(rows):
+                v = cell(t, layout, "fidelity")
+                ax.barh(yi, v, height=0.66, zorder=3, **bar_kw(t))
+                ax.annotate(f"{v:.2f}", (v, yi), xytext=(3, 0), va="center",
+                            textcoords="offset points", color=INK)
+            ax.set_title(f"{layout.lower()} layout", pad=3)
+            ax.set_xlim(0, 1.42)
+            ax.set_xticks([0, 0.5, 1.0])
+            ax.set_xticklabels(["0", ".5", "1"])
+            ax.grid(axis="x", color=GRIDLINE, lw=0.5, zorder=0)
+        plt.setp(ax_bad.get_yticklabels(), visible=False)
+        # One axis label under the pair: both panels are the same measure.
+        mid = 0.5 * (ax_good.get_position().x0 + ax_bad.get_position().x1)
+        fig.text(mid, ax_good.get_position().y0 - 0.105, "Fidelity",
+                 ha="center", va="center")
+        # How much worse "bad" actually is.  Without it the panel titles are
+        # bare labels, and the reader cannot see that both circuits were handed
+        # the same degradation, which is what makes the four rows comparable
+        # even though they are not all the same circuit.
+        esp_ratio = qubit_selection_esp_ratio(d)
+        if esp_ratio is not None:
+            fig.text(mid, ax_good.get_position().y0 - 0.163,
+                     f"bad layout: {esp_ratio:.1f}$\\times$ lower ESP",
+                     ha="center", va="center", color=MUTED)
+
+        for yi, t in enumerate(rows):
+            m = cell(t, "Bad", "cost_s") / cell(t, "Good", "cost_s")
+            ax_cost.plot([1.0, m], [yi, yi], color=GRIDLINE, lw=0.8, zorder=2)
+            ax_cost.plot(m, yi, ms=8, ls="none", zorder=3, **scatter_kw_line(t))
+            ax_cost.annotate(f"{m:.2f}$\\times$" if m < 1.1 else f"{m:.1f}$\\times$",
+                             (m, yi), xytext=(7, 0), va="center",
+                             textcoords="offset points", color=INK)
+        ax_cost.axvline(1.0, color=INK, lw=0.9, ls=(0, (1, 1.5)), zorder=1)
+        ax_cost.set_xlabel("Cost, bad vs good layout", labelpad=1)
+        ax_cost.set_xlim(0.4, 5.4)
+        ax_cost.set_xticks([1, 2, 3, 4])
+        ax_cost.set_xticklabels([r"1$\times$", r"2$\times$", r"3$\times$", r"4$\times$"])
+        ax_cost.grid(axis="x", color=GRIDLINE, lw=0.5, zorder=0)
+
+        for a in (ax_good, ax_bad, ax_cost):
+            a.set_ylim(len(rows) - 0.5, -0.5)
+            a.set_axisbelow(True)
+            for side in ("top", "right"):
+                a.spines[side].set_visible(False)
+
+        ax_good.set_yticks(y)
+        ax_good.set_yticklabels([ts(t) for t in rows])
+        savefig("29_qubit_selection.pdf", tight=False)
+
+
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
 def parse_args() -> argparse.Namespace:
@@ -2049,6 +2184,7 @@ def main():
     plot_shots_per_unit_time(df)                 # 26 — shots per QPU second
     plot_qpu_overhead_multiplier(df)             # 27 — QPU overhead multiplier
     plot_pna_config_tradeoff()                   # 28 — PNA truncation sweep
+    plot_qubit_selection()                       # 29 — good vs bad qubit layout
 
     print(f"\nDone. All plots written to {OUT_DIR}/")
 
