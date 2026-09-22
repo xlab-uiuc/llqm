@@ -27,7 +27,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
+import matplotlib.patheffects as mpe
 import matplotlib.ticker as mticker
+import matplotlib.colors as mcolors
 
 warnings.filterwarnings("ignore")
 
@@ -38,6 +40,9 @@ warnings.filterwarnings("ignore")
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR  = os.path.join(REPO_ROOT, "data", "qem_paper_data")
 DATA_CSV  = os.path.join(DATA_DIR, "QEM Paper Data - ibm_marrakesh.csv")
+# One-off sweep: PNA pre-heavy on ising_n10 under two truncation settings,
+# with the post-heavy run on the same circuit as a cross-check.
+PNA_CONFIG_CSV = os.path.join(DATA_DIR, "QEM Paper Data - PNA Configuration change.csv")
 OUT_DIR   = os.path.join(REPO_ROOT, "outputs", "plots")
 
 TECHNIQUE_PALETTE = {
@@ -62,6 +67,20 @@ TECHNIQUE_LABELS = {
     "pna_post":                "PNA (Post-heavy)",
 }
 
+# Short forms, for panel titles and any other slot too narrow for the full
+# label.  Submission rules put every glyph in a figure at >= 10pt, so a facet
+# title has to fit its panel at body-text size.
+TECHNIQUE_LABELS_SHORT = {
+    "unmitigated":             "Unmitigated",
+    "readout_error_mitigated": "REM",
+    "zne_ibm":                 "ZNE (IBM)",
+    "zne_mitiq":               "ZNE (Mitiq)",
+    "pec_ibm":                 "PEC (IBM)",
+    "pec_mitiq":               "PEC (Mitiq)",
+    "pna_pre":                 "PNA (pre)",
+    "pna_post":                "PNA (post)",
+}
+
 # CSV "Technique" column → internal technique key
 TECHNIQUE_MAP = {
     "Unmitigated":      "unmitigated",
@@ -76,6 +95,49 @@ TECHNIQUE_MAP = {
 
 # Canonical technique ordering used by every cross-technique plot.
 TECHNIQUES = list(TECHNIQUE_PALETTE.keys())
+
+# Panel layout for the per-circuit fidelity figure (plot 01): one column per
+# technique family, one row per implementation of it.  REM has a single
+# implementation, so its lower cell stays empty and holds nothing.  Reading a
+# column top-to-bottom is the implementation comparison (vendor vs open source,
+# pre- vs post-heavy); reading across compares families.
+FIDELITY_PANELS = [
+    ["readout_error_mitigated", "zne_ibm",   "pec_ibm",   "pna_pre"],
+    [None,                      "zne_mitiq", "pec_mitiq", "pna_post"],
+]
+
+# Fidelity a circuit has to reach to count as a usable result; drawn as a
+# reference line in the fidelity figure and quoted in the paper text.
+FIDELITY_TARGET = 0.8
+
+# Exponent for the fidelity heatmap's colour ramp (matplotlib PowerNorm).
+# gamma = 1 is a linear ramp, which wastes most of the scale: two thirds of the
+# matrix sits above 0.7 and the rest is at or near 0, so a linear ramp paints
+# every usable result the same dark shade.  gamma > 1 stretches the top of the
+# ramp, where a 0.82 and a 0.99 are a real difference, and flattens the failures
+# into one pale block.
+FIDELITY_HEATMAP_GAMMA = 2.0
+
+# Figures that go straight into the paper are drawn to the submission rules:
+# the two-column text block is 505.89pt = 7.00in wide, so a figure* included at
+# \textwidth is placed 1:1 and every font size below is also its printed size.
+# The floor is 10pt on every glyph, including tick labels and the legend.
+PAPER_WIDTH_IN = 7.00
+# \columnwidth = 240.945pt = 3.334in, for a figure that sits in one column.
+PAPER_COL_WIDTH_IN = 3.334
+PAPER_FONT_PT  = 10
+
+PAPER_RC = {
+    "font.size":        PAPER_FONT_PT,
+    "axes.titlesize":   PAPER_FONT_PT,
+    "axes.labelsize":   PAPER_FONT_PT,
+    "xtick.labelsize":  PAPER_FONT_PT,
+    "ytick.labelsize":  PAPER_FONT_PT,
+    "legend.fontsize":  PAPER_FONT_PT,
+    "figure.titlesize": PAPER_FONT_PT,
+    "pdf.fonttype":     42,   # embed TrueType, not Type 3 — required by ACM
+    "ps.fonttype":      42,
+}
 
 # CSV column → internal column name
 COLUMN_MAP = {
@@ -149,6 +211,8 @@ GOOD_COLOUR     = "#10b981"   # improvement / positive Δ
 BAD_COLOUR      = "#ef4444"   # degradation / negative Δ
 BAD_HATCH       = ""
 INK             = "#1f2328"   # text and outlines
+MUTED           = "#6b7280"   # secondary text, reference lines
+GRIDLINE        = "#d4d4d8"   # recessive grid
 
 # ─── Accessible (colourblind / greyscale) style ───────────────────────────────
 #
@@ -301,14 +365,25 @@ def load_data() -> pd.DataFrame:
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
-def savefig(name: str) -> None:
+def savefig(name: str, tight: bool = True) -> None:
+    r"""
+    Write the current figure to OUT_DIR.
+
+    tight=False keeps the canvas at exactly the requested figsize instead of
+    cropping to the drawn content.  Paper figures need it: a cropped PDF is no
+    longer 7.00in wide, so \includegraphics[width=\textwidth] rescales it and
+    every font size goes with it — a 10pt label on a 525pt canvas prints at
+    9.6pt, under the submission floor.  Such a figure has to reserve its own
+    margins via subplots_adjust.
+    """
     path = os.path.join(OUT_DIR, name)
-    plt.savefig(path, dpi=150, bbox_inches="tight")
+    plt.savefig(path, dpi=150, bbox_inches="tight" if tight else None)
     plt.close()
     print(f"  Saved: {path}")
 
 def tc(t: str) -> str:  return TECHNIQUE_PALETTE.get(t, "#9ca3af")
 def tl(t: str) -> str:  return TECHNIQUE_LABELS.get(t, t)
+def ts(t: str) -> str:  return TECHNIQUE_LABELS_SHORT.get(t, tl(t))
 
 
 def apply_accessible_style() -> None:
@@ -352,6 +427,14 @@ def phase_bar_kw(col: str) -> dict:
     return dict(color=PHASE_COLOURS[col], edgecolor=INK, linewidth=0.6,
                 hatch=PHASE_HATCHES[col])
 
+def scatter_kw_line(t: str) -> dict:
+    """scatter_kw for Axes.plot, which spells the outline kwargs differently."""
+    if not ACCESSIBLE:
+        return dict(color=tc(t), markeredgecolor="white", markeredgewidth=0.4,
+                    marker="o")
+    return dict(color=tc(t), markeredgecolor=INK, markeredgewidth=0.6,
+                marker=TECHNIQUE_MARKERS[t])
+
 def scatter_kw(t: str) -> dict:
     if not ACCESSIBLE:
         return dict(color=tc(t), edgecolors="white", linewidths=0.4)
@@ -383,6 +466,12 @@ def circuits_in(df: pd.DataFrame) -> list[str]:
 def xlabels(circuits):
     return [c.replace("_", "\n") for c in circuits]
 
+def circuit_size_labels(circuits):
+    """`name (size)` tick labels, with the transpiled gate count abbreviated."""
+    def k(g):
+        return f"{g/1000:.0f}k" if g >= 10_000 else f"{g/1000:.1f}k"
+    return [f"{c}  ({k(CIRCUIT_GATE_COUNTS[c])})" for c in circuits]
+
 def grouped_offsets(n, w):
     return np.linspace(-(n - 1) / 2 * w, (n - 1) / 2 * w, n)
 
@@ -398,31 +487,181 @@ def value_for(df, circuit, technique, col):
 #  PLOT 01 — Fidelity grouped bar: all circuits × all techniques
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_fidelity_bar(df):
+    """
+    Fidelity of every technique on every circuit, faceted one panel per
+    technique, with the unmitigated baseline repeated as a tick on every bar.
+
+    The single grouped bar chart this replaces put 8 techniques x 10 circuits =
+    80 bars on one axis; at figure width each bar was ~2pt wide and neither
+    comparison the section makes survived.  Faceting leaves at most two marks
+    competing anywhere — the technique's bar and the baseline tick it has to
+    beat — and the column layout of FIDELITY_PANELS turns the implementation
+    comparison into a vertical one.
+
+    Two kinds of empty cell are drawn differently on purpose: a measured
+    fidelity of 0 (the estimator diverged, the run is worthless) gets a cross at
+    the origin, a run that never completed gets "not run".  The grouped bar
+    chart rendered both as an absent bar.
+
+    Drawn to the submission rules — 7.00in wide, every glyph >= 10pt — so the
+    PDF can be included at \textwidth in a figure* without being rescaled.
+    """
     df = marrakesh(df)
     circuits = circuits_in(df)
+    y = np.arange(len(circuits))
     pivot = df.pivot_table(index="circuit", columns="technique",
-                           values="mitigated_fidelity_clipped", aggfunc="mean").reindex(circuits)
+                           values="mitigated_fidelity_clipped",
+                           aggfunc="mean").reindex(circuits)
+    baseline = pivot["unmitigated"].values
 
-    n_t = len(TECHNIQUES)
-    x = np.arange(len(circuits)); w = 0.10
-    offsets = grouped_offsets(n_t, w)
+    n_rows, n_cols = len(FIDELITY_PANELS), len(FIDELITY_PANELS[0])
 
-    fig, ax = plt.subplots(figsize=(16, 5))
-    for i, t in enumerate(TECHNIQUES):
-        if t not in pivot.columns: continue
-        ax.bar(x + offsets[i], pivot[t].values, width=w,
-               label=tl(t), **bar_kw(t))
+    with plt.rc_context(PAPER_RC):
+        fig, axes = plt.subplots(n_rows, n_cols,
+                                 figsize=(PAPER_WIDTH_IN, 5.0),
+                                 sharex=True, sharey=True)
+        # Explicit margins, because this figure is saved uncropped so that it
+        # lands in the paper at 1:1.  left reserves the circuit labels, bottom
+        # the x scale, the axis label and the legend.
+        fig.subplots_adjust(left=0.180, right=0.995, top=0.950, bottom=0.150,
+                            wspace=0.10, hspace=0.40)
 
-    ax.set_xticks(x)
-    ax.set_xticklabels(xlabels(circuits), fontsize=8)
-    ax.set_ylabel("Mitigated Fidelity")
-    ax.set_title("Fidelity by Technique and Circuit — ibm_marrakesh")
-    ax.set_ylim(0, 1.08)
-    ax.axhline(1.0, color="black", lw=0.8, ls="--", alpha=0.35)
-    ax.legend(loc="upper right", fontsize=8, ncol=4)
-    ax.grid(axis="y", alpha=0.3)
-    plt.tight_layout()
-    savefig("01_fidelity_bar_by_circuit_technique.pdf")
+        for r, row in enumerate(FIDELITY_PANELS):
+            for c, t in enumerate(row):
+                ax = axes[r][c]
+                if t is None:
+                    ax.axis("off")
+                    continue
+                vals = (pivot[t].values if t in pivot.columns
+                        else np.full(len(circuits), np.nan))
+
+                ax.barh(y, np.nan_to_num(vals), height=0.7, zorder=3, **bar_kw(t))
+                # Baseline tick on every row: beating it is the bar's only job.
+                # The white halo keeps the tick legible where it falls inside
+                # a dark fill, which in greyscale is most of the PNA panels.
+                halo = [mpe.withStroke(linewidth=2.8, foreground="white")]
+                for yi, b in zip(y, baseline):
+                    ax.plot([b, b], [yi - 0.46, yi + 0.46], color=INK, lw=1.3,
+                            zorder=5, solid_capstyle="butt", path_effects=halo)
+                for yi, v in zip(y, vals):
+                    if np.isnan(v):
+                        ax.text(0.06, yi, "not run", va="center", style="italic",
+                                color=MUTED, zorder=6)
+                    elif v == 0:
+                        ax.plot(0.03, yi, marker="x", ms=5, mew=1.3,
+                                color=INK, ls="none", zorder=6)
+
+                ax.axvline(FIDELITY_TARGET, color=MUTED, lw=0.9,
+                           ls=(0, (3, 2)), zorder=2)
+                ax.set_title(ts(t), pad=4)
+                ax.set_xlim(0, 1.03)
+                ax.set_ylim(len(circuits) - 0.5, -0.5)
+                ax.set_xticks([0, 0.5, 1.0])
+                ax.set_xticklabels(["0", ".5", "1"])
+                # sharex hides the upper row's tick labels; the two rows are
+                # far enough apart that the upper one needs its own scale.
+                ax.tick_params(pad=2, labelbottom=True)
+                ax.grid(axis="x", color=GRIDLINE, lw=0.5, zorder=0)
+                ax.set_axisbelow(True)
+                for side in ("top", "right"):
+                    ax.spines[side].set_visible(False)
+
+        # Circuit labels once per panel row, on the leftmost panel that is drawn.
+        for r, row in enumerate(FIDELITY_PANELS):
+            c = next(i for i, t in enumerate(row) if t is not None)
+            axes[r][c].set_yticks(y)
+            axes[r][c].set_yticklabels(circuits)
+            axes[r][c].tick_params(axis="y", labelleft=True)
+
+        handles = [
+            plt.Line2D([], [], color=INK, lw=1.3, label="Unmitigated baseline"),
+            plt.Line2D([], [], color=MUTED, lw=0.9, ls=(0, (3, 2)),
+                       label=f"{FIDELITY_TARGET:g} fidelity target"),
+            plt.Line2D([], [], color=INK, marker="x", ls="none", ms=5, mew=1.3,
+                       label="fidelity collapsed to 0"),
+        ]
+        fig.legend(handles=handles, ncol=3, frameon=False, loc="lower center",
+                   bbox_to_anchor=(0.55, 0.0), handlelength=1.8,
+                   columnspacing=2.2, handletextpad=0.5)
+        fig.supxlabel("Fidelity", y=0.062)
+        savefig("01_fidelity_bar_by_circuit_technique.pdf", tight=False)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 01b — Fidelity heatmap: all circuits × all techniques, exact values
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_fidelity_heatmap(df):
+    """
+    The same matrix as plot 01, as a table the reader can quote from: every
+    fidelity is printed, and the fill is only there to make the shape of the
+    result visible at a glance.
+
+    The ramp is a PowerNorm of exponent FIDELITY_HEATMAP_GAMMA rather than
+    linear.  Fidelity is not uniformly distributed here — most cells are either
+    above 0.7 or at 0 — so a linear ramp spends most of its range on a band
+    nothing lands in, and 0.82 and 0.99 come out the same colour.
+
+    Same paper geometry as plot 01: 7.00in wide, >= 10pt on every glyph, saved
+    uncropped.
+    """
+    df = marrakesh(df)
+    circuits = circuits_in(df)
+    pivot = (df.pivot_table(index="circuit", columns="technique",
+                            values="mitigated_fidelity_clipped", aggfunc="mean")
+               .reindex(index=circuits, columns=TECHNIQUES))
+    M = pivot.values.astype(float)
+
+    norm = mcolors.PowerNorm(gamma=FIDELITY_HEATMAP_GAMMA, vmin=0.0, vmax=1.0)
+
+    with plt.rc_context(PAPER_RC):
+        fig, ax = plt.subplots(figsize=(PAPER_WIDTH_IN, 4.0))
+        fig.subplots_adjust(left=0.180, right=0.885, top=0.775, bottom=0.030)
+
+        im = ax.imshow(M, cmap=CMAP_SEQUENTIAL, norm=norm, aspect="auto")
+
+        for i in range(M.shape[0]):
+            for j in range(M.shape[1]):
+                v = M[i, j]
+                if np.isnan(v):
+                    # Never run, which is not the same result as a fidelity of
+                    # 0 and must not be readable as one.
+                    ax.add_patch(mpatches.Rectangle(
+                        (j - .5, i - .5), 1, 1, facecolor="#f4f4f5",
+                        edgecolor="white", hatch="///", lw=0.8, zorder=2))
+                    ax.text(j, i, "n/a", ha="center", va="center", zorder=3,
+                            color=MUTED, style="italic")
+                else:
+                    ax.text(j, i, f"{v:.2f}", ha="center", va="center", zorder=3,
+                            color="white" if norm(v) > 0.6 else INK,
+                            fontweight="bold" if v >= FIDELITY_TARGET else "normal")
+
+        ax.set_xticks(range(len(TECHNIQUES)))
+        ax.set_xticklabels([ts(t) for t in TECHNIQUES], rotation=30, ha="left",
+                           rotation_mode="anchor")
+        ax.xaxis.set_ticks_position("top")
+        ax.set_yticks(range(len(circuits)))
+        ax.set_yticklabels(circuits)
+        ax.tick_params(length=0, pad=3)
+
+        # White gaps between cells, and a heavier rule after the unmitigated
+        # column: everything to its right has to beat it.
+        ax.set_xticks(np.arange(-.5, len(TECHNIQUES), 1), minor=True)
+        ax.set_yticks(np.arange(-.5, len(circuits), 1), minor=True)
+        ax.grid(which="minor", color="white", lw=1.2)
+        ax.tick_params(which="minor", length=0)
+        ax.axvline(0.5, color=INK, lw=1.2, zorder=4)
+        for side in ax.spines.values():
+            side.set_visible(False)
+
+        # Ticks at the thresholds that mean something rather than at even
+        # intervals: an even-interval scale bunches its low labels together
+        # once the ramp is non-linear.
+        cb = fig.colorbar(im, ax=ax, pad=0.015, fraction=0.045,
+                          ticks=[0, 0.5, FIDELITY_TARGET, 0.9, 1.0])
+        cb.set_label("Fidelity")
+        cb.outline.set_visible(False)
+
+        savefig("01b_fidelity_heatmap_by_circuit_technique.pdf", tight=False)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1613,6 +1852,149 @@ def plot_shots_per_unit_time(df):
     savefig("26_shots_per_unit_qpu_time.pdf")
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 27 — QPU overhead multiplier per technique (paper: Finding 2, cost half)
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_qpu_overhead_multiplier(df):
+    """
+    QPU seconds of each technique as a multiple of the unmitigated run on the
+    same circuit, one line per technique.
+
+    Normalising against the unmitigated run is what makes the implementation
+    comparison legible: absolute QPU seconds are dominated by how big the
+    circuit is, the multiplier is not, so each technique turns into a flat band
+    and the vertical distance between the two members of a pair is the price of
+    picking one implementation over the other.
+
+    Single column: 3.334in wide, >= 10pt on every glyph, saved uncropped.
+    """
+    df = marrakesh(df)
+    circuits = circuits_in(df)
+    x = np.arange(len(circuits))
+    base = (df[df["technique"] == "unmitigated"]
+            .groupby("circuit")["actual_quantum_seconds"].mean())
+
+    with plt.rc_context(PAPER_RC):
+        fig, ax = plt.subplots(figsize=(PAPER_COL_WIDTH_IN, 3.72))
+        fig.subplots_adjust(left=0.255, right=0.985, top=0.985, bottom=0.485)
+
+        for t in TECHNIQUES:
+            if t == "unmitigated":
+                continue
+            xs, ys = [], []
+            for i, c in enumerate(circuits):
+                b, v = base.get(c, np.nan), value_for(df, c, t, "actual_quantum_seconds")
+                if pd.isna(b) or b == 0 or pd.isna(v):
+                    continue
+                xs.append(i); ys.append(v / b)
+            if xs:
+                ax.plot(xs, ys, label=ts(t), lw=1.4, ms=5, **line_kw(t))
+
+        ax.axhline(1.0, color=INK, lw=1.0, ls=(0, (1, 1.5)), zorder=1)
+        # PNA post-heavy sits exactly on this line, which is the point of it.
+        ax.text(len(circuits) - 0.6, 0.93, "unmitigated", ha="right", va="top",
+                color=INK)
+
+        ax.set_yscale("log")
+        ax.set_ylim(0.52, 400)
+        ax.set_yticks([1, 10, 100])
+        ax.set_yticklabels([r"1$\times$", r"10$\times$", r"100$\times$"])
+        ax.yaxis.set_minor_formatter(mticker.NullFormatter())
+        ax.set_ylabel("QPU cost vs unmitigated")
+        ax.set_xticks(x)
+        ax.set_xticklabels(circuits, rotation=45, ha="right", rotation_mode="anchor")
+        ax.set_xlim(-0.4, len(circuits) - 0.6)
+        ax.grid(axis="y", color=GRIDLINE, lw=0.5, which="major")
+        ax.set_axisbelow(True)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+
+        ax.legend(ncol=2, frameon=False, loc="upper center",
+                  bbox_to_anchor=(0.42, -0.42), handlelength=2.2,
+                  columnspacing=1.0, handletextpad=0.4, labelspacing=0.3)
+        savefig("27_qpu_overhead_multiplier.pdf", tight=False)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 28 — PNA truncation sweep: fidelity and QPU cost (paper: Finding 2)
+# ─────────────────────────────────────────────────────────────────────────────
+def load_pna_config() -> pd.DataFrame:
+    """
+    The PNA configuration sweep, ordered most to least expensive.
+
+    Its own CSV, and its own technique spellings ("PNA pre-heavy" rather than
+    "PNA (Pre-heavy)"), so it is loaded here instead of through TECHNIQUE_MAP.
+    """
+    d = pd.read_csv(PNA_CONFIG_CSV).rename(columns={
+        "Fidelity": "fidelity", "QPU time cost (s)": "qpu_s",
+        "Truncation Param": "truncation", "Circuit": "circuit"})
+    d["technique"] = np.where(d["Technique"].str.contains("ost"), "pna_post", "pna_pre")
+    d["label"] = [
+        f"pre-heavy\ntrunc. {int(float(tr)):,}" if tech == "pna_pre" else "post-heavy"
+        for tech, tr in zip(d["technique"], d["truncation"].replace("N/A", np.nan))
+    ]
+    return d.sort_values("qpu_s", ascending=False).reset_index(drop=True)
+
+
+def plot_pna_config_tradeoff():
+    """
+    One technique, one circuit, one knob: PNA pre-heavy on ising_n10 with its
+    truncation set to 10,000 and to 500, plus post-heavy on the same circuit.
+
+    Fidelity and QPU cost get a panel each rather than two y-axes on one set of
+    bars.  They share no scale, and the point of the figure is that the knob
+    moves them by very different factors, which a twin axis invites the reader
+    to misjudge.
+    """
+    d = load_pna_config()
+    y = np.arange(len(d))
+
+    with plt.rc_context(PAPER_RC):
+        fig, axes = plt.subplots(2, 1, figsize=(PAPER_COL_WIDTH_IN, 3.05),
+                                 sharey=True)
+        fig.subplots_adjust(left=0.330, right=0.985, top=0.905, bottom=0.135,
+                            hspace=0.62)
+
+        # Fidelity is a bar: linear, zero-based, so length is the value.  Cost
+        # is a marker on a log axis instead — the three runs span 3s to 485s,
+        # and a bar drawn on a log axis has a length that is no longer
+        # proportional to what it represents.
+        ax = axes[0]
+        for yi, (v, t) in enumerate(zip(d["fidelity"].values, d["technique"])):
+            ax.barh(yi, v, height=0.62, zorder=3, **bar_kw(t))
+            ax.annotate(f"{v:.2f}", (v, yi), xytext=(4, 0),
+                        textcoords="offset points", va="center", color=INK)
+        ax.set_title("Fidelity", pad=3)
+        ax.set_xlim(0, 1.0)
+        ax.set_xticks([0, 0.5, 1.0])
+        ax.set_xticklabels(["0", ".5", "1"])
+        ax.grid(axis="x", color=GRIDLINE, lw=0.5, zorder=0)
+
+        ax = axes[1]
+        for yi, (v, t) in enumerate(zip(d["qpu_s"].values.astype(float), d["technique"])):
+            ax.plot([0.9, v], [yi, yi], color=GRIDLINE, lw=0.8, zorder=2)
+            ax.plot(v, yi, ms=8, ls="none", zorder=3, **scatter_kw_line(t))
+            ax.annotate(f"{v:.0f}", (v, yi), xytext=(7, 0),
+                        textcoords="offset points", va="center", color=INK)
+        ax.set_title("QPU cost (s)", pad=3)
+        ax.set_xscale("log")
+        ax.set_xlim(0.9, 4000)
+        ax.set_xticks([1, 10, 100, 1000])
+        ax.set_xticklabels(["1", "10", "100", "1k"])
+        ax.xaxis.set_minor_formatter(mticker.NullFormatter())
+        ax.grid(axis="x", color=GRIDLINE, lw=0.5, which="major", zorder=0)
+
+        for ax in axes:
+            ax.set_ylim(len(d) - 0.5, -0.5)
+            ax.set_axisbelow(True)
+            for side in ("top", "right"):
+                ax.spines[side].set_visible(False)
+
+        axes[0].set_yticks(y)
+        axes[0].set_yticklabels(d["label"])
+        savefig("28_pna_config_fidelity_and_cost.pdf", tight=False)
+
+
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
 def parse_args() -> argparse.Namespace:
@@ -1640,6 +2022,7 @@ def main():
 
     print("Generating plots …")
     plot_fidelity_bar(df)                        # 01
+    plot_fidelity_heatmap(df)                    # 01b — same matrix, exact values
     # 02 removed — needs raw un-clipped mitigated value
     plot_quantum_classical_breakdown(df)         # 03 — Q vs C time breakdown per technique
     plot_runtime_scaling_gatecounts(df)          # 04 — runtime vs gate count
@@ -1664,6 +2047,8 @@ def main():
     plot_classical_resource_utilisation()        # 24 — perf/PCM host resource: ZNE vs PEC
     plot_zne_comparison(df)                      # 25 — ZNE IBM vs Mitiq vs Unmitigated
     plot_shots_per_unit_time(df)                 # 26 — shots per QPU second
+    plot_qpu_overhead_multiplier(df)             # 27 — QPU overhead multiplier
+    plot_pna_config_tradeoff()                   # 28 — PNA truncation sweep
 
     print(f"\nDone. All plots written to {OUT_DIR}/")
 
