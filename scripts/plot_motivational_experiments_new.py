@@ -1668,151 +1668,12 @@ def plot_shots_per_technique(df):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  PLOT 24 — Classical host resource utilisation: ZNE vs PEC Mitiq (ibm_fez)
+#  PLOT 24 — removed
 #
-#  Source: perf + Intel PCM profiler CSVs collected during the e2e_run_vqe run
-#  on ibm_fez.  This is the only run with profiler data, and it is independent
-#  of the QEM Paper Data CSV.
-#
-#  Key inferences:
-#   1. ZNE is CPU-bound throughout  (PhysIPC% ≈ 66%); PEC is mostly I/O-wait
-#      (PhysIPC% ≈ 31%) because the QPU queue wait (91.8% of wall time) has
-#      the CPU constantly polling but not computing.
-#   2. PEC sustains 8× more DRAM bandwidth than ZNE, because all 409,600
-#      sampled circuits remain in RAM while the job queue is polled.
-#   3. The PEC repr-generation phase briefly spikes to >2 GB/s READ (building
-#      noise representations), then drops to a steady 0.7 GB/s during wait.
+#  Was: perf/PCM host counters per phase for ZNE and PEC Mitiq on ibm_fez,
+#  vqe_n4.  Those runs are superseded by the phase-resolved profiler dataset
+#  (data/qem_paper_data/qem_profiler_summary.csv); plots 33 and 34 replace it.
 # ─────────────────────────────────────────────────────────────────────────────
-def plot_classical_resource_utilisation():
-    """
-    Three-panel bar chart — IPC%, DRAM READ, L3 cache hit rate — across PEC and ZNE
-    Mitiq phases (ibm_fez, vqe_n4).  Each panel shares the same 5-bar x-axis; a
-    dashed divider separates PEC phases from ZNE phases.
-    Only produced when the profiler CSVs are present.
-    """
-    import json
-
-    prof_dir = os.path.join(REPO_ROOT, "data", "relevant_exp",
-                            "e2e_run_vqe", "ibm_fez", "vqe_n4")
-    pec_csv = os.path.join(prof_dir, "motivational_exp_pec.csv")
-    zne_csv = os.path.join(prof_dir, "motivational_exp_zne.csv")
-
-    try:
-        pec_df = pd.read_csv(pec_csv)
-        zne_df = pd.read_csv(zne_csv)
-        pec_etm = json.load(open(os.path.join(prof_dir, "pec_mitiq_result.json"))
-                            ).get("execution_time_milestones", {})
-        zne_etm = json.load(open(os.path.join(prof_dir, "zne_mitiq_result.json"))
-                            ).get("execution_time_milestones", {})
-    except Exception:
-        print("  [skip] plot 24: profiler data not found in data/relevant_exp/e2e_run_vqe/")
-        return
-
-    def phase_mean(d, t0, t1, col):
-        seg = d[(d["elapsed_s"] >= t0) & (d["elapsed_s"] < t1)]
-        return seg[col].mean() if len(seg) > 0 else np.nan
-
-    # ── Phase definitions (exact ETM boundaries) ─────────────────────────────
-    pec_phases = {
-        "PEC\nRepr. gen.\n(19s)":               (pec_etm["start_transpilation_representations"], pec_etm["end_transpilation_representations"]),
-        "PEC\nCircuit\nsampling\n(423s)":       (pec_etm["start_circuit_sampling"],              pec_etm["end_circuit_sampling"]),
-        "PEC\nExecutions\n(QPU wait)\n(5100s)": (pec_etm["start_executions"],                    pec_etm["end_executions"]),
-    }
-    # ZNE phases (pre-fold excluded — transpile/submit overhead, not technique work)
-    zne_phases = {
-        "ZNE\nFolding\n(0.54s)":               (zne_etm["start_folding"],    zne_etm["end_folding"]),
-        "ZNE\nExecutions\n(QPU wait)\n(137s)": (zne_etm["start_executions"], zne_etm["end_executions"]),
-    }
-
-    metrics = [
-        ("pcm_System_PhysIPC%", "Physical IPC\nUtilisation (%)", 0,   80,  True,  50),
-        ("pcm_System_READ",     "DRAM READ\nBandwidth (GB/s)",   0,  1.5,  False, None),
-        ("pcm_System_L3HIT",    "L3 Cache\nHit Rate (0–1)",      0,  1.0,  False, None),
-    ]
-
-    all_phases   = list(pec_phases.keys()) + list(zne_phases.keys())
-    phase_colors = ["#3b82f6", "#10b981", "#ef4444",   # PEC: repr, sampling, executions
-                    "#d97706", "#ef4444"]              # ZNE: folding, executions
-    if ACCESSIBLE:
-        # blue / yellow / red / violet stay apart under CVD; every bar is also
-        # named on the x-axis, so identity never rests on colour alone.
-        phase_colors = ["#2a78d6", "#eda100", "#e34948", "#4a3aa7", "#e34948"]
-    phase_hatches = ["", "", "", "//", "//"]           # ZNE bars hatched
-
-    n_pec = len(pec_phases)
-    x = np.arange(len(all_phases))
-
-    fig, axes = plt.subplots(1, 3, figsize=(13, 5), sharey=False,
-                             gridspec_kw={"wspace": 0.42})
-
-    for ax, (col, ylabel, ylo, yhi, draw_hline, hval) in zip(axes, metrics):
-        pec_vals = [phase_mean(pec_df, t0, t1, col) for t0, t1 in pec_phases.values()]
-        zne_vals = [phase_mean(zne_df, t0, t1, col) for t0, t1 in zne_phases.values()]
-        vals = pec_vals + zne_vals
-
-        bars = ax.bar(x, vals, color=phase_colors, alpha=0.85,
-                      edgecolor=INK if ACCESSIBLE else "white", width=0.65)
-        for bar, h in zip(bars, phase_hatches):
-            bar.set_hatch(h)
-
-        fmt = ".0f" if col == "pcm_System_PhysIPC%" else ".3f" if col == "pcm_System_L3HIT" else ".2f"
-        suffix = "%" if col == "pcm_System_PhysIPC%" else ""
-        for bar, v in zip(bars, vals):
-            if not np.isnan(v):
-                ax.text(bar.get_x() + bar.get_width() / 2,
-                        v + (yhi - ylo) * 0.025,
-                        f"{v:{fmt}}{suffix}",
-                        ha="center", va="bottom", fontsize=8, fontweight="bold")
-
-        if draw_hline and hval is not None:
-            ax.axhline(hval, color="#9ca3af", lw=0.9, ls="--", alpha=0.7,
-                       label=f"{hval}% ref")
-            ax.legend(fontsize=8)
-
-        # PEC/ZNE divider
-        ax.axvline(n_pec - 0.5, color="#374151", lw=1.5, ls="--")
-        ax.text(n_pec - 0.5 - 0.08, yhi * 0.97, "◀ PEC",
-                ha="right", fontsize=8, color="#374151", fontweight="bold")
-        ax.text(n_pec - 0.5 + 0.08, yhi * 0.97, "ZNE ▶",
-                ha="left",  fontsize=8, color="#374151", fontweight="bold")
-
-        # Shade executions bars — QPU wait, no classical work
-        for exec_bar_idx in [n_pec - 1, n_pec + 1]:
-            ax.axvspan(exec_bar_idx - 0.42, exec_bar_idx + 0.42,
-                       alpha=0.07, color="#ef4444", lw=0)
-
-        ax.set_xticks(x)
-        ax.set_xticklabels(all_phases, fontsize=7.5, ha="center")
-        ax.tick_params(axis="x", pad=3)
-        ax.set_ylabel(ylabel, fontsize=9)
-        ax.set_ylim(ylo, yhi)
-        ax.set_title(ylabel.replace("\n", " "), fontsize=9, fontweight="bold")
-        ax.grid(axis="y", alpha=0.3)
-
-    # "No classical work" annotation on executions bars — once, on the middle panel
-    ax_mid = axes[1]
-    for exec_bar_idx in [n_pec - 1, n_pec + 1]:
-        ax_mid.annotate(
-            "QPU wait\n(no classical\nwork)",
-            xy=(exec_bar_idx, 0.05), xytext=(exec_bar_idx - 0.9, 0.55),
-            fontsize=7, color="#ef4444",
-            arrowprops=dict(arrowstyle="->", color="#ef4444", lw=0.8),
-        )
-
-    pec_p  = mpatches.Patch(facecolor="#6b7280", alpha=0.8, label="PEC Mitiq (solid)")
-    zne_p  = mpatches.Patch(facecolor="#6b7280", alpha=0.8, hatch="//", label="ZNE Mitiq (hatched)")
-    exec_p = mpatches.Patch(facecolor="#ef4444", alpha=0.18, label="Executions / QPU wait (shaded)")
-    fig.legend(handles=[pec_p, zne_p, exec_p], loc="lower center", ncol=3,
-               fontsize=8.5, bbox_to_anchor=(0.5, -0.01))
-
-    fig.suptitle(
-        "Plot 24 — Host Resource Utilisation per Phase: ZNE vs PEC Mitiq  (ibm_fez, vqe_n4)\n"
-        "Intel PCM + perf profiler — averages over phase window  |  "
-        "Shaded bars = QPU queue wait (no classical work)",
-        fontsize=10, fontweight="bold",
-    )
-    fig.tight_layout(rect=[0, 0.08, 1, 0.95])
-    savefig("24_classical_resource_utilisation.pdf")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2501,6 +2362,332 @@ def plot_pec_model_validity(df):
         savefig("32_pec_model_validity.pdf", tight=False)
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  Phase-resolved host profiling  (paper: Findings 7 and 12)
+#
+#  Source: data/qem_paper_data/qem_profiler_summary.csv — one row per
+#  (circuit, technique, phase) for two circuits x four instrumented techniques
+#  on ibm_marrakesh.  See PROFILING.md beside it for provenance and caveats.
+#
+#  Two caveats the plots below are built around:
+#
+#   1. The sampler runs at 1 Hz, so a phase shorter than ~2s has no counter
+#      data at all.  Rows are filtered on Samples / Sample Coverage rather
+#      than plotted as if their one sample meant something.
+#   2. IPC, cache and DRAM counters are host-wide (perf -a, PCM uncore); the
+#      CPU and RAM columns are process-scoped.  The runs had the machine to
+#      themselves, so the host-wide numbers are the workload plus an idle
+#      baseline, but they are only safe to read as differences between phases
+#      of the same run.  Both plots do exactly that.
+# ─────────────────────────────────────────────────────────────────────────────
+
+PROFILER_CSV = os.path.join(DATA_DIR, "qem_profiler_summary.csv")
+
+# The profiling host: dual-socket, 96 physical cores, 192 hardware threads.
+# Quoted in the paper's methodology and drawn as the capacity reference in
+# plot 34.
+HOST_CORES   = 96
+HOST_THREADS = 192
+
+# A phase needs at least this many 1 Hz samples, covering at least this much
+# of its window, before its counters mean anything.  Both thresholds have to
+# hold: a 0.8s phase can report 8% coverage from a single sample.
+MIN_PHASE_SAMPLES  = 3
+MIN_PHASE_COVERAGE = 80.0
+
+# Bytes of DRAM traffic per retired instruction above which a phase is moving
+# memory rather than computing.  The observed values straddle this by an order
+# of magnitude in both directions — the largest non-streaming phase is 0.76 and
+# the smallest streaming one 7.15 — so the exact threshold is not load-bearing.
+STREAMING_B_PER_INSTR = 2.0
+
+# Retire rate below which a phase is not doing classical work at the rate its
+# compute phases do.  Same story: the compute phases sit at 2.3-8.2 G instr/s
+# and the executions phases at 0.11-1.02, so the line has an order of magnitude
+# of slack on each side.
+COMPUTE_G_INSTR_PER_S = 2.0
+
+# Three kinds of phase, with a light / mid / dark ramp so the stacked bars of
+# plot 33(b) survive greyscale, plus a hatch each so they survive it without
+# colour at all.
+PHASE_KIND_STYLE = {
+    "compute":   ("Classical compute",        "#cfe3f7", ""),
+    "streaming": ("Executions, DRAM-streaming", "#e34948", "xx"),
+    "idle":      ("Executions, idle",         "#4a4a4a", "//"),
+}
+PHASE_KIND_ORDER = ["compute", "streaming", "idle"]
+
+
+def load_profiler_summary() -> pd.DataFrame:
+    """
+    Phase-level profiler rows, with the technique column mapped to the internal
+    keys the rest of this script uses and two derived columns added:
+
+      kind      — compute / streaming / idle, per the thresholds above.
+      measured  — whether the row has enough 1 Hz samples to plot a counter.
+
+    Every phase keeps its duration whether or not it was sampled, because the
+    wall-time composition of plot 33(b) must add to the whole run; only the
+    counter columns are gated on `measured`.
+    """
+    d = pd.read_csv(PROFILER_CSV)
+    d["technique"] = d["Technique"].map(TECHNIQUE_MAP)
+    d = d[d["technique"].notna()].copy()
+
+    d["measured"] = (
+        (d["Samples"].fillna(0) >= MIN_PHASE_SAMPLES)
+        & (d["Sample Coverage (%)"].fillna(0) >= MIN_PHASE_COVERAGE)
+        & d["Bytes per Instruction"].notna()
+        & d["Instruction Rate (G instr/s)"].notna()
+    )
+
+    def kind(r):
+        if r["Phase"] != "Executions":
+            return "compute"
+        # An unsampled executions phase cannot happen: they all run for
+        # seconds at least.  Guard anyway rather than mislabel one.
+        if not r["measured"]:
+            return "idle"
+        return ("streaming" if r["Bytes per Instruction"] >= STREAMING_B_PER_INSTR
+                else "idle")
+
+    d["kind"] = d.apply(kind, axis=1)
+    return d
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 33 — Phases differ in kind, and the mix differs per run (Finding 7)
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_phase_kinds():
+    """
+    (a) Retire rate against DRAM bytes per retired instruction, one point per
+        instrumented phase.  The two axes are what separates a phase that is
+        computing from one that is only moving memory, and on this data they
+        separate it completely: the phases land in three corners with nothing
+        between them, so no per-job average sits on any of them.
+
+        The encoding carries the surprise.  Filled markers are phases that do
+        classical work; hollow markers are the executions phase, where the
+        circuits are at the QPU and the scheduler believes the host is idle.
+        The hollow markers do not cluster — they split between the idle corner
+        and the memory-streaming corner, which is the claim.
+
+    (b) The same runs as wall-time composition.  If the mix were a property of
+        the technique, the two bars of each pair would match; PNA pre-heavy
+        goes from 12% classical on one circuit to 44% on the other, and its
+        executions phase changes kind between them.
+    """
+    d = load_profiler_summary()
+    techs = [t for t in TECHNIQUES if t in set(d["technique"])]
+
+    with plt.rc_context(PAPER_RC):
+        fig, axes = plt.subplots(1, 2, figsize=(PAPER_WIDTH_IN, 3.05),
+                                 gridspec_kw={"width_ratios": [1.0, 1.06]})
+        fig.subplots_adjust(left=0.077, right=0.882, top=0.935, bottom=0.315,
+                            wspace=0.26)
+
+        # ── (a) retire rate vs memory intensity ──────────────────────────────
+        ax = axes[0]
+        m = d[d["measured"]]
+
+        # Quadrant guides first, so no mark sits under a rule.
+        ax.axvline(COMPUTE_G_INSTR_PER_S, color=MUTED, lw=0.8, ls=(0, (1, 2)), zorder=1)
+        ax.axhline(STREAMING_B_PER_INSTR, color=MUTED, lw=0.8, ls=(0, (1, 2)), zorder=1)
+
+        for t in techs:
+            g = m[m["technique"] == t]
+            for is_exec, face in ((False, tc(t)), (True, "none")):
+                sel = g[(g["Phase"] == "Executions") == is_exec]
+                if sel.empty:
+                    continue
+                ax.plot(sel["Instruction Rate (G instr/s)"],
+                        sel["Bytes per Instruction"],
+                        ls="none", ms=7.5, zorder=3,
+                        marker=TECHNIQUE_MARKERS[t],
+                        markerfacecolor=face,
+                        markeredgecolor=INK if not ACCESSIBLE and not is_exec else INK,
+                        markeredgewidth=0.7 if not is_exec else 1.1)
+
+        ax.set_xscale("log"); ax.set_yscale("log")
+        ax.set_xlim(0.07, 16); ax.set_ylim(0.011, 30)
+        ax.set_xticks([0.1, 1, 10])
+        ax.set_xticklabels(["0.1", "1", "10"])
+        ax.set_yticks([0.01, 0.1, 1, 10])
+        ax.set_yticklabels(["0.01", "0.1", "1", "10"])
+        for a in (ax.xaxis, ax.yaxis):
+            a.set_minor_formatter(mticker.NullFormatter())
+        ax.set_xlabel("Retire rate (G instr/s)", labelpad=1)
+        ax.set_ylabel("DRAM bytes per instruction", labelpad=1)
+
+        # One label per occupied corner.  The fourth corner — retiring fast and
+        # streaming — is empty, which is itself worth leaving visible.
+        ax.text(0.085, 22, "memory-bound", ha="left", va="top", color=INK)
+        ax.text(0.085, 0.0135, "idle", ha="left", va="bottom", color=INK)
+        ax.text(15, 0.95, "computing", ha="right", va="top", color=INK)
+
+        # ── (b) wall-time composition per run ────────────────────────────────
+        ax = axes[1]
+        runs = (d.groupby(["technique", "Circuit"])
+                 .apply(lambda g: pd.Series(
+                     {k: g[g["kind"] == k]["Phase Duration (s)"].sum()
+                      for k in PHASE_KIND_ORDER}), include_groups=False)
+                 .reset_index())
+        runs["total"] = runs[PHASE_KIND_ORDER].sum(axis=1)
+
+        circuits = ["ising_n98", "vqe_uccsd_n6"]
+        rows, ylab = [], []
+        for i, t in enumerate(techs):
+            for j, c in enumerate(circuits):
+                r = runs[(runs["technique"] == t) & (runs["Circuit"] == c)]
+                if r.empty:
+                    continue
+                rows.append((i + (j - 0.5) * 0.42, r.iloc[0], c))
+            ylab.append((i, ts(t).replace(" (Mitiq)", "")))
+
+        for y, r, c in rows:
+            left = 0.0
+            for k in PHASE_KIND_ORDER:
+                w = 100.0 * r[k] / r["total"]
+                if w <= 0:
+                    continue
+                label, colour, hatch = PHASE_KIND_STYLE[k]
+                kw = (dict(color=colour, edgecolor=INK, linewidth=0.6, hatch=hatch)
+                      if ACCESSIBLE else dict(color=colour, edgecolor=INK, linewidth=0.6))
+                ax.barh(y, w, left=left, height=0.32, label=label, zorder=3, **kw)
+                left += w
+
+        ax.set_xlim(0, 100)
+        ax.set_xticks([0, 50, 100])
+        ax.set_xticklabels(["0", "50", "100"])
+        ax.set_xlabel("Share of run wall time (\\%)" if plt.rcParams["text.usetex"]
+                      else "Share of run wall time (%)", labelpad=1)
+        ax.set_yticks([i for i, _ in ylab])
+        ax.set_yticklabels([s for _, s in ylab])
+        ax.set_ylim(len(techs) - 0.5, -0.5)
+        ax.tick_params(axis="y", length=0, pad=2)
+
+        # Circuit and wall time, just outside the axes: the bars are normalised
+        # so the panel would otherwise hide that these runs differ by 400x in
+        # length, and hide which bar of a pair is which circuit.
+        def ks(s):
+            return f"{s/1000:.1f}k" if s >= 1000 else f"{s:.0f}"
+        for y, r, c in rows:
+            tag = "n98" if c == "ising_n98" else "n6"
+            ax.text(1.022, y, f"{tag}, {ks(r['total'])}s", transform=ax.get_yaxis_transform(),
+                    ha="left", va="center", color=MUTED)
+
+        for a, tag in zip(axes, ("(a)", "(b)")):
+            a.grid(color=GRIDLINE, lw=0.5, zorder=0)
+            a.set_axisbelow(True)
+            a.set_title(tag, loc="left", pad=2)
+            for side in ("top", "right"):
+                a.spines[side].set_visible(False)
+        axes[1].grid(axis="y", visible=False)
+
+        # One legend for both panels: technique and fill state from (a), phase
+        # kind from (b).  Drawn by hand so the two halves stay in order.
+        handles = [plt.Line2D([], [], ls="none", ms=7.5, marker=TECHNIQUE_MARKERS[t],
+                              markerfacecolor=tc(t), markeredgecolor=INK,
+                              markeredgewidth=0.7, label=ts(t).replace(" (Mitiq)", ""))
+                   for t in techs]
+        handles.append(plt.Line2D([], [], ls="none", ms=7.5, marker="o",
+                                  markerfacecolor="none", markeredgecolor=INK,
+                                  markeredgewidth=1.1, label="executions phase"))
+        for k in PHASE_KIND_ORDER:
+            label, colour, hatch = PHASE_KIND_STYLE[k]
+            handles.append(mpatches.Patch(facecolor=colour, edgecolor=INK, linewidth=0.6,
+                                          hatch=hatch if ACCESSIBLE else None, label=label))
+        fig.legend(handles=handles, ncol=4, frameon=False, loc="lower center",
+                   bbox_to_anchor=(0.5, -0.028), handlelength=1.3,
+                   columnspacing=1.0, handletextpad=0.4, labelspacing=0.3)
+        savefig("33_phase_kinds.pdf", tight=False)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 34 — Where the headroom is (paper: Finding 12)
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_parallel_headroom():
+    """
+    Cores a phase actually keeps busy, against how long it runs.
+
+    Both mitigation libraries run their classical phases on one core, and the
+    longest phases are the ones that hold it: PEC's sampling phase is six hours
+    of independent per-circuit work at 1.7 active cores.  Drawing the host's
+    capacity on the same axis is the whole plot — every phase in the dataset
+    sits a hundredfold below it, so the slack a scheduler can sell is not the
+    queue bubble, it is the 94 idle cores underneath a running job.
+
+    Executions phases are hollow, as in plot 33, because their low core count
+    means something different: they are not under-parallelised classical work,
+    they are one core pulling DRAM while the circuits are at the QPU.
+    """
+    d = load_profiler_summary()
+    d = d[d["Samples"].fillna(0) >= MIN_PHASE_SAMPLES]
+    techs = [t for t in TECHNIQUES if t in set(d["technique"])]
+
+    with plt.rc_context(PAPER_RC):
+        fig, ax = plt.subplots(figsize=(PAPER_COL_WIDTH_IN, 2.85))
+        fig.subplots_adjust(left=0.175, right=0.975, top=0.955, bottom=0.315)
+
+        ax.axhspan(HOST_CORES, HOST_THREADS, color=GRIDLINE, alpha=0.75, lw=0, zorder=1)
+        ax.axhline(HOST_CORES, color=INK, lw=0.9, ls=(0, (4, 2)), zorder=2)
+        ax.text(0.98, HOST_THREADS * 1.15, f"host: {HOST_CORES} cores / {HOST_THREADS} threads",
+                transform=ax.get_yaxis_transform(), ha="right", va="bottom", color=INK)
+
+        for t in techs:
+            g = d[d["technique"] == t]
+            for is_exec, face in ((False, tc(t)), (True, "none")):
+                sel = g[(g["Phase"] == "Executions") == is_exec]
+                if sel.empty:
+                    continue
+                ax.plot(sel["Phase Duration (s)"], sel["Mean Active Cores (>20%)"],
+                        ls="none", ms=7, zorder=3,
+                        marker=TECHNIQUE_MARKERS[t],
+                        markerfacecolor=face, markeredgecolor=INK,
+                        markeredgewidth=0.7 if not is_exec else 1.1,
+                        label=ts(t).replace(" (Mitiq)", "") if not is_exec else None)
+
+        # The single most parallelisable phase in the dataset, called out because
+        # the point is not that one core is slow but that the work was already
+        # in 409,600 independent pieces.
+        pec = d[(d["technique"] == "pec_mitiq") & (d["Phase"] == "Sampling")
+                & (d["Circuit"] == "vqe_uccsd_n6")].iloc[0]
+        ax.annotate("6.1 h of sampling,\n1.7 cores",
+                    xy=(pec["Phase Duration (s)"], pec["Mean Active Cores (>20%)"]),
+                    xytext=(-6, 40), textcoords="offset points",
+                    ha="right", va="top", color=INK,
+                    arrowprops=dict(arrowstyle="-", color=INK, lw=0.7,
+                                    shrinkA=0, shrinkB=3))
+
+        ax.set_xscale("log"); ax.set_yscale("log")
+        ax.set_xlim(2, 1.2e5); ax.set_ylim(0.008, 700)
+        ax.set_xticks([10, 1e2, 1e3, 1e4])
+        ax.set_xticklabels(["10s", "100s", "1000s", r"10$^4$s"])
+        ax.set_yticks([0.01, 0.1, 1, 10, 100])
+        ax.set_yticklabels(["0.01", "0.1", "1", "10", "100"])
+        for a in (ax.xaxis, ax.yaxis):
+            a.set_minor_formatter(mticker.NullFormatter())
+        ax.set_xlabel("Phase duration", labelpad=1)
+        ax.set_ylabel("Cores kept busy", labelpad=1)
+
+        ax.grid(color=GRIDLINE, lw=0.5, zorder=0)
+        ax.set_axisbelow(True)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+
+        handles, labels = ax.get_legend_handles_labels()
+        handles.append(plt.Line2D([], [], ls="none", ms=7, marker="o",
+                                  markerfacecolor="none", markeredgecolor=INK,
+                                  markeredgewidth=1.1, label="executions"))
+        labels.append("executions")
+        fig.legend(handles=handles, labels=labels, ncol=3, frameon=False,
+                   loc="lower center", bbox_to_anchor=(0.55, -0.03),
+                   handlelength=1.0, columnspacing=0.8, handletextpad=0.25,
+                   labelspacing=0.25)
+        savefig("34_parallel_headroom.pdf", tight=False)
+
+
+
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
 def parse_args() -> argparse.Namespace:
@@ -2550,7 +2737,7 @@ def main():
     plot_workload_technique_resource_heatmap(df) # 21 — workload × technique QPU heatmap
     plot_shots_per_technique(df)                 # 22 — shots analysis
     # 23 removed — needs ibm_fez rows
-    plot_classical_resource_utilisation()        # 24 — perf/PCM host resource: ZNE vs PEC
+    # 24 removed — superseded by the profiler dataset (plots 33, 34)
     plot_zne_comparison(df)                      # 25 — ZNE IBM vs Mitiq vs Unmitigated
     plot_shots_per_unit_time(df)                 # 26 — shots per QPU second
     plot_qpu_overhead_multiplier(df)             # 27 — QPU overhead multiplier
@@ -2559,6 +2746,8 @@ def main():
     plot_classical_share(df)                     # 30 — classical share of a run
     plot_predictor_contrast(df)                  # 31 — gate count vs qubit count as predictor
     plot_pec_model_validity(df)                  # 32 — PEC (Mitiq) snapshot validity window
+    plot_phase_kinds()                           # 33 — phase kinds + wall-time composition
+    plot_parallel_headroom()                     # 34 — cores kept busy vs phase duration
 
     print(f"\nDone. All plots written to {OUT_DIR}/")
 
