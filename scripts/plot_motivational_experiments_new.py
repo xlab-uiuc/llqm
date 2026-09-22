@@ -2310,6 +2310,197 @@ def plot_classical_share(df):
         savefig("30_classical_share.pdf", tight=False)
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 31 — Which circuit property predicts quality (paper: Finding 8)
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_predictor_contrast(df):
+    """
+    Fidelity against the two circuit properties a scheduler could admit on:
+    the transpiled gate count and the transpiled qubit count.
+
+    The two panels are the same measurements plotted twice, so the only thing
+    that differs between them is the x variable and the comparison is therefore
+    a comparison of predictors rather than of datasets.  Against gate count the
+    points fall into a decaying band; against qubit count they do not, because
+    on heavy-hex hardware width has already been spent as gates by the time the
+    circuit is transpiled.
+
+    Spearman rho is annotated rather than left to the prose: the claim is that
+    one panel is ordered and the other is not, and rank correlation is what
+    that means.  Spearman and not Pearson because neither relationship is
+    claimed to be linear and gate count spans three decades.
+
+    Text width, side by side, so both panels share a y axis and a single
+    legend row, and every label stays at 10pt.
+    """
+    d = marrakesh(df).dropna(subset=["mitigated_fidelity_clipped"])
+    techs = [t for t in TECHNIQUES if t in set(d["technique"])]
+
+    def rho(xcol):
+        """Spearman rho over every (circuit, technique) point, as (rho, p)."""
+        x = d[xcol].astype(float).to_numpy()
+        y = d["mitigated_fidelity_clipped"].astype(float).to_numpy()
+        try:
+            from scipy.stats import spearmanr
+            r = spearmanr(x, y)
+            return float(r.statistic), float(r.pvalue)
+        except ImportError:
+            rx = pd.Series(x).rank().to_numpy()
+            ry = pd.Series(y).rank().to_numpy()
+            return float(np.corrcoef(rx, ry)[0, 1]), float("nan")
+
+    def rho_label(r, p):
+        if not np.isfinite(p):
+            return rf"$\rho={r:+.2f}$"
+        if p < 1e-3:
+            return rf"$\rho={r:+.2f}$, $p<10^{{{int(np.floor(np.log10(p)))}}}$"
+        return rf"$\rho={r:+.2f}$, $p={p:.2f}$"
+
+    with plt.rc_context(PAPER_RC):
+        fig, axes = plt.subplots(1, 2, figsize=(PAPER_WIDTH_IN, 2.60))
+        fig.subplots_adjust(left=0.058, right=0.995, top=0.935, bottom=0.315,
+                            wspace=0.155)
+
+        for t in techs:
+            g = (d[d["technique"] == t]
+                 .groupby("circuit")
+                 .agg(gates=("circuit_n_gates", "first"),
+                      qubits=("n_qubits", "first"),
+                      fid=("mitigated_fidelity_clipped", "mean")))
+            axes[0].plot(g["gates"], g["fid"], ls="none", ms=5.5,
+                         label=ts(t), **scatter_kw_line(t))
+            axes[1].plot(g["qubits"], g["fid"], ls="none", ms=5.5,
+                         **scatter_kw_line(t))
+
+        rg, pg = rho("circuit_n_gates")
+        rq, pq = rho("n_qubits")
+
+        axes[0].set_xscale("log")
+        axes[0].set_xlim(300, 2.6e5)
+        axes[0].set_xticks([1e3, 1e4, 1e5])
+        axes[0].set_xticklabels(["1k", "10k", "100k"])
+        axes[0].xaxis.set_minor_formatter(mticker.NullFormatter())
+        axes[0].set_xlabel("Transpiled gate count", labelpad=1)
+
+        # 125 is left unlabelled: the tick sits at the canvas edge and its
+        # label would be clipped when the figure is placed at \textwidth.
+        axes[1].set_xlim(-6, 126)
+        axes[1].set_xticks([0, 25, 50, 75, 100])
+        axes[1].set_xlabel("Transpiled qubit count", labelpad=1)
+
+        for ax, tag, lab in ((axes[0], "(a)", rho_label(rg, pg)),
+                             (axes[1], "(b)", rho_label(rq, pq))):
+            ax.set_ylim(-0.06, 1.12)
+            ax.set_yticks([0, 0.25, 0.5, 0.75, 1.0])
+            ax.set_yticklabels(["0", "", "0.5", "", "1"])
+            ax.set_ylabel("Fidelity", labelpad=2)
+            ax.grid(color=GRIDLINE, lw=0.5)
+            ax.set_axisbelow(True)
+            ax.set_title(tag, loc="left", pad=2)
+            # Upper right of each panel: empty in (a) because fidelity decays
+            # with gate count, and empty in (b) because the widest circuits are
+            # not the best ones either.
+            ax.annotate(lab, (0.985, 0.95), xycoords="axes fraction",
+                        ha="right", va="top", color=MUTED)
+            for side in ("top", "right"):
+                ax.spines[side].set_visible(False)
+
+        fig.legend(ncol=8, frameon=False, loc="lower center",
+                   bbox_to_anchor=(0.50, -0.018), handlelength=1.0,
+                   columnspacing=0.8, handletextpad=0.25)
+        savefig("31_predictor_contrast.pdf", tight=False)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 32 — PEC (Mitiq): how long the noise model is asked to stay valid
+#            (paper: Finding 9)
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_pec_model_validity(df):
+    """
+    For every PEC (Mitiq) run: the three intervals that sit between learning a
+    noise model and using it, against the fidelity the run returned.
+
+    Noise-model learning scales with how much of the chip the circuit occupies,
+    sampling with how many gates it has, and the queue wait with whatever else
+    was on the device.  Each is an independent way for the same snapshot to go
+    stale, which is why they are drawn as three bars rather than one total: a
+    run can be killed by any one of them.
+
+    Grouped rather than stacked, on a log axis, because the three span three
+    decades (8s of learning against 21,474s of sampling) and a stacked linear
+    bar would render the learning segment invisible on exactly the circuits
+    where it matters most.
+
+    The returned fidelity is printed at the right, bold where the run produced
+    a usable result, so the reader can see which side of the pipeline each
+    failure sits on without cross-referencing the heatmap.
+    """
+    d = marrakesh(df)
+    d = d[d["technique"] == "pec_mitiq"].set_index("circuit")
+    circuits = [c for c in CIRCUIT_ORDER if c in d.index]
+    circuits = [c for c in circuits if pd.notna(d.loc[c, "sampling_s"])]
+
+    # Queue wait is the executions phase minus the metered QPU time: the
+    # executions column is wall clock for that stage and carries the wait.
+    series = [
+        ("noise_model_gen_s", "Noise-model learning",
+         lambda r: r["noise_model_gen_s"]),
+        ("sampling_s", "Circuit sampling",
+         lambda r: r["sampling_s"]),
+        ("wait", "Queue wait",
+         lambda r: r["executions_s"] - r["actual_quantum_seconds"]),
+    ]
+    WAIT_COLOUR, WAIT_HATCH = "#cbd5e1", "//"
+
+    y = np.arange(len(circuits))
+    h = 0.26
+
+    with plt.rc_context(PAPER_RC):
+        fig, ax = plt.subplots(figsize=(PAPER_COL_WIDTH_IN, 4.30))
+        fig.subplots_adjust(left=0.375, right=0.845, top=0.962, bottom=0.250)
+
+        for k, (col, label, get) in enumerate(series):
+            vals = [get(d.loc[c]) for c in circuits]
+            off = (k - 1) * h   # learning, sampling, wait read top-down
+            colour = WAIT_COLOUR if col == "wait" else PHASE_COLOURS[col]
+            hatch = WAIT_HATCH if col == "wait" else PHASE_HATCHES[col]
+            kw = (dict(color=colour, edgecolor=INK, linewidth=0.6, hatch=hatch)
+                  if ACCESSIBLE else dict(color=colour, edgecolor=INK, linewidth=0.5))
+            ax.barh(y + off, vals, height=h, label=label, zorder=3, **kw)
+
+        ax.set_xscale("log")
+        ax.set_xlim(4, 6e4)
+        ax.set_xticks([10, 100, 1000, 10000])
+        ax.set_xticklabels(["10s", "100s", "1000s", r"10$^4$s"])
+        ax.xaxis.set_minor_formatter(mticker.NullFormatter())
+        ax.set_xlabel("Time the snapshot must stay valid", labelpad=1)
+
+        ax.set_yticks(y)
+        ax.set_yticklabels([f"{c}  ({int(d.loc[c, 'n_qubits'])}q)" for c in circuits])
+        ax.set_ylim(len(circuits) - 0.5, -0.5)   # gate-count order, top down
+        ax.tick_params(length=0, pad=2)
+
+        # Fidelity column, just outside the axes.
+        ax.text(1.015, 1.012, "fid.", transform=ax.transAxes, ha="left",
+                va="bottom", color=MUTED)
+        for i, c in enumerate(circuits):
+            f = d.loc[c, "mitigated_fidelity_clipped"]
+            ax.text(1.015, (len(circuits) - 1 - i + 0.5) / len(circuits),
+                    f"{f:.2f}", transform=ax.transAxes, ha="left", va="center",
+                    color=INK if f > 0 else MUTED,
+                    fontweight="bold" if f > 0 else "normal")
+
+        ax.grid(axis="x", color=GRIDLINE, lw=0.5, zorder=0)
+        ax.set_axisbelow(True)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+
+        ax.legend(ncol=1, frameon=False, loc="upper center",
+                  bbox_to_anchor=(0.36, -0.105), handlelength=1.4,
+                  handletextpad=0.4, labelspacing=0.25)
+        savefig("32_pec_model_validity.pdf", tight=False)
+
+
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
 def parse_args() -> argparse.Namespace:
@@ -2366,6 +2557,8 @@ def main():
     plot_pna_config_tradeoff()                   # 28 — PNA truncation sweep
     plot_qubit_selection()                       # 29 — good vs bad qubit layout
     plot_classical_share(df)                     # 30 — classical share of a run
+    plot_predictor_contrast(df)                  # 31 — gate count vs qubit count as predictor
+    plot_pec_model_validity(df)                  # 32 — PEC (Mitiq) snapshot validity window
 
     print(f"\nDone. All plots written to {OUT_DIR}/")
 
