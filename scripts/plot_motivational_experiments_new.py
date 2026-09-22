@@ -765,7 +765,10 @@ def plot_quantum_classical_breakdown(df):
     The last two are the same technique either side of the QPU, which is what
     "pre-heavy" and "post-heavy" name, and only a time-ordered x axis shows it.
 
-    IBM-side techniques report no phase breakdown, so they are not shown here.
+    The Qiskit Runtime primitives behind ZNE (IBM) and PEC (IBM) expose no
+    phase instrumentation, so those two are absent.  PNA is present despite
+    also being IBM code: it ships as the open-source qiskit-addon-pna, which
+    is instrumented.
     Quantum cost is "QPU time cost (s)" — the hardware charge, not the
     "Executions (s)" wall clock, which includes queue wait.
     """
@@ -2203,6 +2206,110 @@ def plot_qubit_selection(techniques=("zne_ibm", "pec_ibm", "pna_pre", "pna_post"
         savefig("29_qubit_selection.pdf", tight=False)
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 30 — Classical share of a run (paper: Findings 5 and 6)
+# ─────────────────────────────────────────────────────────────────────────────
+def classical_share(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Per (technique, circuit): classical seconds, QPU seconds, and the classical
+    share of the two together.
+
+    Only the phases a technique actually instruments count, which is exactly
+    PHASE_SPECS.  "Executions (s)" is excluded because it is wall clock for the
+    execution stage and carries IBM queue wait, so it would make a job look
+    classical in proportion to how busy the queue was.  ZNE (IBM) and PEC (IBM)
+    run inside the Qiskit Runtime primitives, which expose no phase timings, so
+    they cannot appear; PNA can, because qiskit-addon-pna is open source and
+    instrumented even though it is also IBM code.
+    """
+    rows = []
+    for t, phases in PHASE_SPECS.items():
+        cols = [c for c, _ in phases if c != QPU_PHASE]
+        for _, r in df[df["technique"] == t].iterrows():
+            q = r[QPU_PHASE]
+            c = float(np.nansum([r[col] for col in cols]))
+            if not np.isfinite(q) or (q + c) <= 0:
+                continue
+            rows.append(dict(technique=t, circuit=r["circuit"],
+                             n_gates=r["circuit_n_gates"], classical_s=c,
+                             quantum_s=q, share=100.0 * c / (c + q)))
+    return pd.DataFrame(rows).sort_values(["technique", "n_gates"])
+
+
+def plot_classical_share(df):
+    """
+    How much of a mitigation run is classical, against the two variables that
+    might be thought to determine it.
+
+    Top: against circuit size.  If the split were a property of the technique
+    each series would be flat; instead every one of them climbs, and three of
+    the four wander, so the share cannot be tabulated per technique nor read
+    off a gate count.
+
+    Bottom: against the QPU overhead the same run paid.  If the two costs were
+    the same cost seen twice, the series would fall on a line; instead PNA
+    post-heavy sits at 1x QPU while nearly all classical, and ZNE sits at
+    ~16x QPU while nearly all quantum, which is the claim that the quantum and
+    classical axes are independent.
+
+    One y axis serves both panels, which is why these are one figure and not
+    the four per-technique breakdowns they replace.
+    """
+    d = classical_share(marrakesh(df))
+    techs = [t for t in TECHNIQUES if t in set(d["technique"])]
+
+    with plt.rc_context(PAPER_RC):
+        fig, axes = plt.subplots(2, 1, figsize=(PAPER_COL_WIDTH_IN, 3.60))
+        fig.subplots_adjust(left=0.185, right=0.985, top=0.955, bottom=0.185,
+                            hspace=0.75)
+
+        base = (marrakesh(df)[marrakesh(df)["technique"] == "unmitigated"]
+                .set_index("circuit")["actual_quantum_seconds"])
+
+        for t in techs:
+            g = d[d["technique"] == t]
+            axes[0].plot(g["n_gates"], g["share"], lw=1.3, ms=4.5, **line_kw(t))
+            axes[1].plot(g["quantum_s"], g["classical_s"], ls="none", ms=5,
+                         label=ts(t).replace(" (Mitiq)", "").replace("(", "").replace(")", ""),
+                         **scatter_kw_line(t))
+
+        axes[0].set_xscale("log")
+        axes[0].set_xlabel("Transpiled gate count", labelpad=1)
+        axes[0].set_ylim(-4, 104)
+        axes[0].set_yticks([0, 50, 100])
+        axes[0].set_ylabel("Classical share (%)", labelpad=2)
+
+        # Absolute seconds rather than the share again: the share alone says PNA
+        # post-heavy (99.7%) is more classical than PEC (98.2%), when PEC in fact
+        # does 16x more classical work.  On log-log axes the distance above the
+        # y=x line is the share, so nothing is lost by showing magnitude too.
+        lim = (2, 900)
+        axes[1].plot(lim, lim, color=INK, lw=0.9, ls=(0, (1, 1.5)), zorder=1)
+        # Below the line, at the right edge: the only corner the data leaves free.
+        axes[1].annotate("equal cost", (lim[1], lim[1]), xytext=(-3, -5),
+                         textcoords="offset points", ha="right", va="top",
+                         color=MUTED)
+        axes[1].set_xscale("log"); axes[1].set_yscale("log")
+        axes[1].set_xlim(*lim); axes[1].set_ylim(0.2, 6e4)
+        axes[1].set_xlabel("QPU time (s)", labelpad=1)
+        axes[1].set_ylabel("Classical time (s)", labelpad=2)
+        for ax in (axes[1].xaxis, axes[1].yaxis):
+            ax.set_minor_formatter(mticker.NullFormatter())
+
+        for ax, tag in zip(axes, ("(a)", "(b)")):
+            ax.grid(color=GRIDLINE, lw=0.5)
+            ax.set_axisbelow(True)
+            ax.set_title(tag, loc="left", pad=2)
+            for side in ("top", "right"):
+                ax.spines[side].set_visible(False)
+
+
+        fig.legend(ncol=4, frameon=False, loc="lower center",
+                   bbox_to_anchor=(0.55, -0.025), handlelength=1.2,
+                   columnspacing=0.9, handletextpad=0.3)
+        savefig("30_classical_share.pdf", tight=False)
+
+
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
 def parse_args() -> argparse.Namespace:
@@ -2258,6 +2365,7 @@ def main():
     plot_qpu_overhead_multiplier(df)             # 27 — QPU overhead multiplier
     plot_pna_config_tradeoff()                   # 28 — PNA truncation sweep
     plot_qubit_selection()                       # 29 — good vs bad qubit layout
+    plot_classical_share(df)                     # 30 — classical share of a run
 
     print(f"\nDone. All plots written to {OUT_DIR}/")
 
