@@ -2290,7 +2290,12 @@ def plot_pec_model_validity(df):
     Grouped rather than stacked, on a log axis, because the three span three
     decades (8s of learning against 21,474s of sampling) and a stacked linear
     bar would render the learning segment invisible on exactly the circuits
-    where it matters most.
+    where it matters most.  The sum is drawn as a separate marker instead:
+    the intervals are consecutive, so it is the age of the calibration
+    snapshot when the circuits finally execute, and it is the quantity the
+    outcome tracks.  Every run whose snapshot aged past about an hour returned
+    0.00, and one that aged only 51 minutes did too, so the total bounds the
+    failures without cleanly separating them.
 
     The returned fidelity is printed at the right, bold where the run produced
     a usable result, so the reader can see which side of the pipeline each
@@ -2329,12 +2334,22 @@ def plot_pec_model_validity(df):
                   if ACCESSIBLE else dict(color=colour, edgecolor=INK, linewidth=0.5))
             ax.barh(y + off, vals, height=h, label=label, zorder=3, **kw)
 
+        # The three intervals are consecutive, so their sum is how old the
+        # calibration snapshot is by the time the circuits reach the device.
+        # That total is what the outcome tracks, and grouped bars hide it, so
+        # mark it explicitly rather than leaving the reader to add three
+        # logarithmic bar lengths in their head.
+        totals = [sum(get(d.loc[c]) for _, _, get in series) for c in circuits]
+        ax.plot(totals, y, ls="none", marker="D", ms=4.5, zorder=5,
+                markerfacecolor=INK, markeredgecolor="white", markeredgewidth=0.7,
+                label="Total: snapshot age at execution")
+
         ax.set_xscale("log")
         ax.set_xlim(4, 6e4)
         ax.set_xticks([10, 100, 1000, 10000])
         ax.set_xticklabels(["10s", "100s", "1000s", r"10$^4$s"])
         ax.xaxis.set_minor_formatter(mticker.NullFormatter())
-        ax.set_xlabel("Time the snapshot must stay valid", labelpad=1)
+        ax.set_xlabel("Measured elapsed time", labelpad=1)
 
         ax.set_yticks(y)
         ax.set_yticklabels([f"{c}  ({int(d.loc[c, 'n_qubits'])}q)" for c in circuits])
@@ -2357,8 +2372,8 @@ def plot_pec_model_validity(df):
             ax.spines[side].set_visible(False)
 
         ax.legend(ncol=1, frameon=False, loc="upper center",
-                  bbox_to_anchor=(0.36, -0.105), handlelength=1.4,
-                  handletextpad=0.4, labelspacing=0.25)
+                  bbox_to_anchor=(0.36, -0.095), handlelength=1.4,
+                  handletextpad=0.4, labelspacing=0.22)
         savefig("32_pec_model_validity.pdf", tight=False)
 
 
@@ -2411,9 +2426,9 @@ COMPUTE_G_INSTR_PER_S = 2.0
 # plot 33(b) survive greyscale, plus a hatch each so they survive it without
 # colour at all.
 PHASE_KIND_STYLE = {
-    "compute":   ("Classical compute",        "#cfe3f7", ""),
-    "streaming": ("Executions, DRAM-streaming", "#e34948", "xx"),
-    "idle":      ("Executions, idle",         "#4a4a4a", "//"),
+    "compute":   ("Mitigation compute",       "#cfe3f7", ""),
+    "streaming": ("Executions, memory-heavy", "#e34948", "xx"),
+    "idle":      ("Executions, low activity", "#4a4a4a", "//"),
 }
 PHASE_KIND_ORDER = ["compute", "streaming", "idle"]
 
@@ -2469,8 +2484,11 @@ def plot_phase_kinds():
         The encoding carries the surprise.  Filled markers are phases that do
         classical work; hollow markers are the executions phase, where the
         circuits are at the QPU and the scheduler believes the host is idle.
-        The hollow markers do not cluster — they split between the idle corner
-        and the memory-streaming corner, which is the claim.
+        The hollow markers do not cluster — they split between the
+        low-activity corner and the memory-heavy one, which is the claim.
+        Neither corner is a wait: the executions phase transpiles, serialises,
+        submits and retrieves once per dispatched circuit, and PEC dispatches
+        100 of them where ZNE dispatches 3.
 
     (b) The same runs as wall-time composition.  If the mix were a property of
         the technique, the two bars of each pair would match; PNA pre-heavy
@@ -2521,8 +2539,8 @@ def plot_phase_kinds():
 
         # One label per occupied corner.  The fourth corner — retiring fast and
         # streaming — is empty, which is itself worth leaving visible.
-        ax.text(0.085, 22, "memory-bound", ha="left", va="top", color=INK)
-        ax.text(0.085, 0.0135, "idle", ha="left", va="bottom", color=INK)
+        ax.text(0.085, 22, "memory-heavy", ha="left", va="top", color=INK)
+        ax.text(0.085, 0.0135, "low activity", ha="left", va="bottom", color=INK)
         ax.text(15, 0.95, "computing", ha="right", va="top", color=INK)
 
         # ── (b) wall-time composition per run ────────────────────────────────
