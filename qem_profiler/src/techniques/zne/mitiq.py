@@ -138,25 +138,26 @@ class ZNE_Mitiq(QEMTechniqueBase):
         # Efficient way of doing ZNE, with minimum number of quantum executions
         qpu_results = {}
         qpu_times = {}
+
+        # Getting circuits to run:
+        folded_circuits = {}
+        expectation_values = {}
+        time_milestones["start_folding"] = time.perf_counter()
         for folding_method in folding_methods:
-            # Generate the 3 scaled circuits for the current folding method
-            time_milestones["start_folding"] = time.perf_counter()
-            folded_circuits = [folding_method(problem.circuit, s) for s in scale_factors]
-            time_milestones["end_folding"] = time.perf_counter()
+            # Generate the noise-scaled circuits for the current folding method
+            folded_circuits[folding_method.__name__] = [folding_method(problem.circuit, s) for s in scale_factors]
+        time_milestones["end_folding"] = time.perf_counter()
 
             # Execute the circuits on IBM hardware.
-            time_milestones["start_executions"] = time.perf_counter()
-            expectation_values = [estimator_executor(circuit) for circuit in folded_circuits]
-            time_milestones["end_executions"] = time.perf_counter()
-
-            # Store the results so they can be reused
-            qpu_results[folding_method.__name__] = expectation_values
-        
+        time_milestones["start_executions"] = time.perf_counter()
+        for folding_method in folding_methods:
+            expectation_values[folding_method.__name__] = [estimator_executor(circuit) for circuit in folded_circuits[folding_method.__name__]]
+        time_milestones["end_executions"] = time.perf_counter()
 
         time_milestones["start_extrapolation"] = time.perf_counter()
 
         # After circuit executions, perform extrapolation
-        for fold_name, exp_vals in qpu_results.items():
+        for fold_name, exp_vals in expectation_values.items():
             for factory in factories:
                 try:
 
