@@ -2450,8 +2450,8 @@ def load_profiler_summary() -> pd.DataFrame:
     d = d[d["technique"].notna()].copy()
 
     d["measured"] = (
-        (d["Samples"].fillna(0) >= MIN_PHASE_SAMPLES)
-        & (d["Sample Coverage (%)"].fillna(0) >= MIN_PHASE_COVERAGE)
+        (d["Profiler Samples"].fillna(0) >= MIN_PHASE_SAMPLES)
+        & (d["Profiler Coverage (%)"].fillna(0) >= MIN_PHASE_COVERAGE)
         & d["Bytes per Instruction"].notna()
         & d["Instruction Rate (G instr/s)"].notna()
     )
@@ -2490,10 +2490,12 @@ def plot_phase_kinds():
         submits and retrieves once per dispatched circuit, and PEC dispatches
         100 of them where ZNE dispatches 3.
 
-    (b) The same runs as wall-time composition.  If the mix were a property of
-        the technique, the two bars of each pair would match; PNA pre-heavy
-        goes from 12% classical on one circuit to 44% on the other, and its
-        executions phase changes kind between them.
+    (b) The same runs as time composition, normalised to each run's phased
+        time (the sum of its named phases, which the dataset also reports as
+        `Run Phased Time (s)`).  If the mix were a property of the technique,
+        the two bars of each pair would match; PNA pre-heavy goes from 12%
+        classical on one circuit to 44% on the other, and its executions phase
+        changes kind between them.
     """
     d = load_profiler_summary()
     techs = [t for t in TECHNIQUES if t in set(d["technique"])]
@@ -2577,8 +2579,7 @@ def plot_phase_kinds():
         ax.set_xlim(0, 100)
         ax.set_xticks([0, 50, 100])
         ax.set_xticklabels(["0", "50", "100"])
-        ax.set_xlabel("Share of run wall time (\\%)" if plt.rcParams["text.usetex"]
-                      else "Share of run wall time (%)", labelpad=1)
+        ax.set_xlabel("Share of phased time (%)", labelpad=1)
         ax.set_yticks([i for i, _ in ylab])
         ax.set_yticklabels([s for _, s in ylab])
         ax.set_ylim(len(techs) - 0.5, -0.5)
@@ -2640,7 +2641,7 @@ def plot_parallel_headroom():
     they are one core pulling DRAM while the circuits are at the QPU.
     """
     d = load_profiler_summary()
-    d = d[d["Samples"].fillna(0) >= MIN_PHASE_SAMPLES]
+    d = d[d["Profiler Samples"].fillna(0) >= MIN_PHASE_SAMPLES]
     techs = [t for t in TECHNIQUES if t in set(d["technique"])]
 
     with plt.rc_context(PAPER_RC):
@@ -2705,6 +2706,98 @@ def plot_parallel_headroom():
         savefig("34_parallel_headroom.pdf", tight=False)
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 36 — What each cost axis buys (paper: Finding 5)
+#
+#  The paper has a figure for quality (the fidelity matrix), one for QPU cost
+#  (the overhead multiplier) and one for cost against cost (classical share),
+#  but none that puts quality and cost on the same axes.  This is that figure.
+#
+#  It has to carry three quantities, not two, and the reason is a trap worth
+#  recording: a single fidelity-against-QPU-time Pareto puts PNA post-heavy
+#  alone in the top-left corner, at a 1x multiplier with the best mean fidelity
+#  in the suite, and reads as though it dominates.  It does not.  On
+#  vqe_uccsd_n6 that 0.39 costs 4 QPU seconds and 1,309 classical ones.  Drawing
+#  only the quantum axis would contradict the very finding this figure supports,
+#  so both axes get a panel and the fidelity axis is shared between them.
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_cost_versus_quality(df):
+    """
+    Fidelity against each cost axis separately, sharing the fidelity scale.
+
+    (a) every mitigated run against the QPU overhead it paid, so all seven
+        configurations appear.  (b) the same runs against the classical seconds
+        they spent, so only the four that expose phase timings appear; the
+        Runtime primitives behind ZNE (IBM) and PEC (IBM) report none.
+
+    Read across the pair rather than down either panel.  ZNE (Mitiq) sits low
+    on both axes and high on fidelity; PNA post-heavy sits at 1x in (a) and at
+    the right-hand edge of (b); PEC sits at the right of both with a column of
+    runs at zero.  A configuration that looks cheap in one panel is not cheap,
+    it is cheap in one currency.
+    """
+    d = marrakesh(df)
+    base = (d[d["technique"] == "unmitigated"]
+            .groupby("circuit")["actual_quantum_seconds"].mean())
+    m = d[(d["technique"] != "unmitigated")
+          & d["mitigated_fidelity_clipped"].notna()].copy()
+    m["qx"] = m["actual_quantum_seconds"] / m["circuit"].map(base)
+
+    cl = classical_share(d).set_index(["technique", "circuit"])["classical_s"]
+    techs = [t for t in TECHNIQUES if t != "unmitigated" and t in set(m["technique"])]
+
+    with plt.rc_context(PAPER_RC):
+        fig, axes = plt.subplots(1, 2, figsize=(PAPER_WIDTH_IN, 2.62))
+        fig.subplots_adjust(left=0.058, right=0.995, top=0.935, bottom=0.315,
+                            wspace=0.155)
+
+        for t in techs:
+            g = m[m["technique"] == t]
+            axes[0].plot(g["qx"], g["mitigated_fidelity_clipped"], ls="none",
+                         ms=5.5, label=ts(t), **scatter_kw_line(t))
+            cs = [cl.get((t, c), np.nan) for c in g["circuit"]]
+            if np.isfinite(cs).any():
+                axes[1].plot(cs, g["mitigated_fidelity_clipped"], ls="none",
+                             ms=5.5, **scatter_kw_line(t))
+
+        axes[0].set_xscale("log")
+        axes[0].set_xlim(0.7, 300)
+        axes[0].set_xticks([1, 10, 100])
+        axes[0].set_xticklabels([r"1$\times$", r"10$\times$", r"100$\times$"])
+        axes[0].set_xlabel("QPU time vs unmitigated", labelpad=1)
+
+        axes[1].set_xscale("log")
+        axes[1].set_xlim(0.2, 6e4)
+        axes[1].set_xticks([1, 100, 10000])
+        axes[1].set_xticklabels(["1s", "100s", r"10$^4$s"])
+        axes[1].set_xlabel("Classical time", labelpad=1)
+
+        for ax, tag in zip(axes, ("(a)", "(b)")):
+            ax.xaxis.set_minor_formatter(mticker.NullFormatter())
+            ax.set_ylim(-0.06, 1.12)
+            ax.set_yticks([0, 0.25, 0.5, 0.75, 1.0])
+            ax.set_yticklabels(["0", "", "0.5", "", "1"])
+            ax.set_ylabel("Fidelity", labelpad=2)
+            ax.grid(color=GRIDLINE, lw=0.5)
+            ax.set_axisbelow(True)
+            ax.set_title(tag, loc="left", pad=2)
+            for side in ("top", "right"):
+                ax.spines[side].set_visible(False)
+
+        # The unmitigated reference is a vertical line in (a) only: at 1x the
+        # QPU cost is the baseline's, so anything left of it does not exist.
+        axes[0].axvline(1.0, color=INK, lw=0.9, ls=(0, (1, 1.5)), zorder=1)
+        axes[0].annotate("unmitigated cost", (1.0, 1.10), xytext=(3, 0),
+                         textcoords="offset points", ha="left", va="top",
+                         color=MUTED)
+
+        fig.legend(ncol=7, frameon=False, loc="lower center",
+                   bbox_to_anchor=(0.5, -0.03), handlelength=1.0,
+                   columnspacing=0.8, handletextpad=0.25)
+        savefig("36_cost_versus_quality.pdf", tight=False)
+
+
+
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
@@ -2766,6 +2859,7 @@ def main():
     plot_pec_model_validity(df)                  # 32 — PEC (Mitiq) snapshot validity window
     plot_phase_kinds()                           # 33 — phase kinds + wall-time composition
     plot_parallel_headroom()                     # 34 — cores kept busy vs phase duration
+    plot_cost_versus_quality(df)                 # 36 — fidelity against each cost axis
 
     print(f"\nDone. All plots written to {OUT_DIR}/")
 
