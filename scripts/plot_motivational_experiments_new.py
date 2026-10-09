@@ -67,7 +67,7 @@ TECHNIQUE_PALETTE = {
 
 TECHNIQUE_LABELS = {
     "unmitigated":             "Unmitigated",
-    "readout_error_mitigated": "Readout-EM",
+    "readout_error_mitigated": "TREX (IBM)",
     "zne_ibm":                 "ZNE (IBM)",
     "zne_mitiq":               "ZNE (Mitiq)",
     "pec_ibm":                 "PEC (IBM)",
@@ -81,7 +81,7 @@ TECHNIQUE_LABELS = {
 # title has to fit its panel at body-text size.
 TECHNIQUE_LABELS_SHORT = {
     "unmitigated":             "Unmitigated",
-    "readout_error_mitigated": "REM",
+    "readout_error_mitigated": "TREX (IBM)",
     "zne_ibm":                 "ZNE (IBM)",
     "zne_mitiq":               "ZNE (Mitiq)",
     "pec_ibm":                 "PEC (IBM)",
@@ -106,8 +106,8 @@ TECHNIQUE_MAP = {
 TECHNIQUES = list(TECHNIQUE_PALETTE.keys())
 
 # Panel layout for the per-circuit fidelity figure (plot 01): one column per
-# technique family, one row per implementation of it.  REM has a single
-# implementation, so its lower cell stays empty and holds nothing.  Reading a
+# technique family, one row per implementation of it.  TREX has a single
+# implementation (IBM), so its lower cell stays empty and holds nothing.  Reading a
 # column top-to-bottom is the implementation comparison (vendor vs open source,
 # pre- vs post-heavy); reading across compares families.
 FIDELITY_PANELS = [
@@ -1174,7 +1174,7 @@ def plot_quantum_time_estimation_discrepancy(df):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  PLOT 11 — Readout-EM: sometimes worse than unmitigated
+#  PLOT 11 — TREX (IBM): sometimes worse than unmitigated
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_rem_vs_unmitigated(df):
     df = marrakesh(df)
@@ -1191,16 +1191,16 @@ def plot_rem_vs_unmitigated(df):
     ax.bar(x - w/2, [float(unmit[c]) for c in common], width=w,
            label="Unmitigated", **bar_kw("unmitigated"))
     ax.bar(x + w/2, [float(rem[c]) for c in common], width=w,
-           label="Readout-EM", **bar_kw("readout_error_mitigated"))
+           label=TECHNIQUE_LABELS["readout_error_mitigated"], **bar_kw("readout_error_mitigated"))
     ax.set_xticks(x)
     ax.set_xticklabels(xlabels(common), fontsize=8)
     ax.set_ylabel("Fidelity")
-    ax.set_title("Readout-EM vs Unmitigated\n(REM barely shifts fidelity — gate error, not readout error, dominates)")
+    ax.set_title("TREX (IBM) vs Unmitigated\n(TREX barely shifts fidelity — gate error, not readout error, dominates)")
     ax.set_ylim(0, 1.05)
     ax.legend(fontsize=9)
     ax.grid(axis="y", alpha=0.3)
 
-    # Right: Δ fidelity (REM − unmitigated), coloured red/green
+    # Right: Δ fidelity (TREX − unmitigated), coloured red/green
     ax2 = axes[1]
     deltas = [float(rem[c]) - float(unmit[c]) for c in common]
     colors = [GOOD_COLOUR if d >= 0 else BAD_COLOUR for d in deltas]
@@ -1212,8 +1212,8 @@ def plot_rem_vs_unmitigated(df):
     ax2.axhline(0, color="black", lw=1)
     ax2.set_xticks(range(len(common)))
     ax2.set_xticklabels(xlabels(common), fontsize=8)
-    ax2.set_ylabel("Δ Fidelity (REM − Unmitigated)")
-    ax2.set_title("Fidelity Change from Readout-EM\n"
+    ax2.set_ylabel("Δ Fidelity (TREX − Unmitigated)")
+    ax2.set_title("Fidelity Change from TREX (IBM)\n"
                   + ("(solid blue = improvement; hatched red = degradation)" if ACCESSIBLE
                      else "(green = improvement; red = degradation)"))
     ax2.grid(axis="y", alpha=0.3)
@@ -1783,7 +1783,7 @@ def plot_shots_per_unit_time(df):
     ax.set_ylabel("Shots / QPU Second (log scale)")
     ax.set_yscale("log")
     ax.set_title("Higher = more shots executed per second of QPU time\n"
-                 "(REM and ZNE IBM get the fewest shots per QPU second; PEC Mitiq matches "
+                 "(TREX IBM and ZNE IBM get the fewest shots per QPU second; PEC Mitiq matches "
                  "unmitigated throughput but needs 100× the shots)")
     ax.legend(fontsize=9, ncol=4)
     ax.grid(axis="y", alpha=0.3, which="both")
