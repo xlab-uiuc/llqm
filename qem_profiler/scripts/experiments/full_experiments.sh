@@ -2,4 +2,4 @@
 
 # Profiler runs
 
-python scripts/experiments/motivational_exp.py --api-key "IqCronMcDtSrFdPXsoHI9cZfY9A6ZMzW4g4TtMxjw2Cr" --path-file "./experiments/programs.txt" --backend-name "ibm_marrakesh" --pna-runs --pna-post-runs --verbose --real
+python scripts/experiments/motivational_exp.py --api-key "zuOIj6Wrxol54y42nlnm6ygyu622vHFUsX0Vx8t0rpAV" --path-file "./experiments/programs.txt" --backend-name "ibm_marrakesh" --optimization --pna-runs --pna-post-runs --verbose --real
