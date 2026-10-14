@@ -44,7 +44,7 @@ matplotlib.rcParams["ps.fonttype"] = 42
 # Every path is anchored at the repo root (the parent of scripts/) so the
 # script produces the same output from any working directory.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR  = os.path.join(REPO_ROOT, "data", "qem_paper_data")
+DATA_DIR  = os.path.join(REPO_ROOT, "data")
 DATA_CSV  = os.path.join(DATA_DIR, "QEM Paper Data - ibm_marrakesh.csv")
 # One-off sweep: PNA pre-heavy on ising_n10 under two truncation settings,
 # with the post-heavy run on the same circuit as a cross-check.
@@ -67,10 +67,10 @@ TECHNIQUE_PALETTE = {
 
 TECHNIQUE_LABELS = {
     "unmitigated":             "Unmitigated",
-    "readout_error_mitigated": "TREX (IBM)",
-    "zne_ibm":                 "ZNE (IBM)",
+    "readout_error_mitigated": "TREX (Qiskit)",
+    "zne_ibm":                 "ZNE (Qiskit)",
     "zne_mitiq":               "ZNE (Mitiq)",
-    "pec_ibm":                 "PEC (IBM)",
+    "pec_ibm":                 "PEC (Qiskit)",
     "pec_mitiq":               "PEC (Mitiq)",
     "pna_pre":                 "PNA (Pre-heavy)",
     "pna_post":                "PNA (Post-heavy)",
@@ -81,16 +81,18 @@ TECHNIQUE_LABELS = {
 # title has to fit its panel at body-text size.
 TECHNIQUE_LABELS_SHORT = {
     "unmitigated":             "Unmitigated",
-    "readout_error_mitigated": "TREX (IBM)",
-    "zne_ibm":                 "ZNE (IBM)",
+    "readout_error_mitigated": "TREX (Qiskit)",
+    "zne_ibm":                 "ZNE (Qiskit)",
     "zne_mitiq":               "ZNE (Mitiq)",
-    "pec_ibm":                 "PEC (IBM)",
+    "pec_ibm":                 "PEC (Qiskit)",
     "pec_mitiq":               "PEC (Mitiq)",
     "pna_pre":                 "PNA (pre)",
     "pna_post":                "PNA (post)",
 }
 
-# CSV "Technique" column → internal technique key
+# CSV "Technique" column → internal technique key.  These keys are the data
+# file's own spelling and must not be renamed with the display labels above;
+# the CSV still says "ZNE (IBM)" / "PEC (IBM)" / "REM".
 TECHNIQUE_MAP = {
     "Unmitigated":      "unmitigated",
     "REM":              "readout_error_mitigated",
@@ -134,34 +136,29 @@ FIDELITY_HEATMAP_GAMMA = 2.0
 PAPER_WIDTH_IN = 7.00
 # \columnwidth = 240.945pt = 3.334in, for a figure that sits in one column.
 PAPER_COL_WIDTH_IN = 3.334
-PAPER_FONT_PT  = 10
+# Figure text is set at the document's \footnotesize (8pt on 10pt leading, as
+# acmart[sigplan] defines it against a 10pt body), so a figure reads as an
+# inset rather than competing with the prose around it.
+PAPER_FONT_PT  = 8
 
 def _paper_font_family() -> list:
     """
-    Font stack for paper figures, matching the document's body face.
+    Font stack for paper figures: Times.
 
-    The paper sets its text in Linux Libertine (acmart's sigplan format) at
-    10pt.  Matplotlib's default DejaVu Sans at the same nominal 10pt reads far
-    bigger on the page, because size is not what the eye measures: DejaVu Sans
-    carries an x-height near 0.55em against Libertine's ~0.43em, and it is a
-    sans in a serif document.  Matching the face is what makes figure text sit
-    at body size; shrinking the points below 10 would break the submission
-    floor instead.  TeX ships the OTFs, so register those; failing that, fall
-    back to a Times-like serif rather than to the sans default.
+    Nimbus Roman is URW's Times clone and carries regular, bold, italic and
+    bold-italic, which the heatmap and several axis labels all need.  Liberation
+    Serif (metric-compatible with Times New Roman) and STIX are the fallbacks;
+    DejaVu Serif is last because it is noticeably wider and heavier than Times
+    and would change every margin in this file.
+
+    Size is not what the eye measures, the face is: matplotlib's default DejaVu
+    Sans at the same nominal 10pt reads much larger than a Times at 10pt,
+    because its x-height is near 0.55em against Times' ~0.45em.
     """
-    import glob
     from matplotlib import font_manager as fm
-    for pattern in ("/usr/share/texmf-dist/fonts/opentype/public/libertine/LinLibertine_R*.otf",
-                    "/usr/share/texlive/texmf-dist/fonts/opentype/public/libertine/LinLibertine_R*.otf",
-                    "/usr/share/fonts/**/LinLibertine_R*.otf"):
-        for path in glob.glob(pattern, recursive=True):
-            try:
-                fm.fontManager.addfont(path)
-            except Exception:
-                pass
     available = {f.name for f in fm.fontManager.ttflist}
-    for name in ("Linux Libertine O", "Libertinus Serif", "Nimbus Roman",
-                 "Liberation Serif", "DejaVu Serif"):
+    for name in ("Nimbus Roman", "Liberation Serif", "Times New Roman",
+                 "STIXGeneral", "DejaVu Serif"):
         if name in available:
             return [name]
     return ["serif"]
@@ -440,12 +437,49 @@ def savefig(name: str, tight: bool = True) -> None:
     margins via subplots_adjust.
     """
     path = os.path.join(OUT_DIR, name)
+    if not tight:
+        # A figure saved at a fixed canvas size silently shaves anything that
+        # does not fit, and the usual cause is a label getting longer (a
+        # rename, a bigger number).  Ink in the outermost pixels means
+        # something was cut, so say so rather than shipping a trimmed label.
+        fig = plt.gcf()
+        fig.canvas.draw()
+        buf = np.asarray(fig.canvas.buffer_rgba())[..., :3]
+        # One pixel, and only solid ink: anti-aliasing puts faint grey in the
+        # border of a figure whose content stops just short of it.
+        edges = (buf[:1, :, :], buf[-1:, :, :], buf[:, :1, :], buf[:, -1:, :])
+        if min(int(e.min()) for e in edges) < 128:
+            sides = [n for n, e in zip(("top", "bottom", "left", "right"), edges)
+                     if int(e.min()) < 128]
+            print(f"  [clipped] {name}: ink reaches the canvas edge "
+                  f"({', '.join(sides)}); widen the margin")
     plt.savefig(path, dpi=150, bbox_inches="tight" if tight else None)
     plt.close()
     print(f"  Saved: {path}")
 
 def tc(t: str) -> str:  return TECHNIQUE_PALETTE.get(t, "#9ca3af")
 def tl(t: str) -> str:  return TECHNIQUE_LABELS.get(t, t)
+def circuit_label_with_gates(c: str) -> str:
+    """`name (12.7k)` — the row's identity and its size in one tick label."""
+    g = CIRCUIT_GATE_COUNTS.get(c)
+    if g is None:
+        return c
+    size = f"{g/1000:.0f}k" if g >= 9500 else f"{g/1000:.1f}k"
+    return f"{c} ({size})"
+
+
+def ts2(t: str) -> str:
+    """
+    Technique label split across two lines, family then implementation.
+
+    A horizontal two-line header is both shorter and shallower than the same
+    text rotated: "PEC (Qiskit)" at 8pt is 0.59in wide and needs 0.30in of
+    header depth at 30 degrees, against 0.35in wide and 0.22in deep stacked.
+    """
+    lab = TECHNIQUE_LABELS_SHORT.get(t, tl(t))
+    return lab.replace(" (", "\n(", 1)
+
+
 def ts(t: str) -> str:  return TECHNIQUE_LABELS_SHORT.get(t, tl(t))
 
 
@@ -653,7 +687,31 @@ def plot_fidelity_bar(df):
 # ─────────────────────────────────────────────────────────────────────────────
 #  PLOT 01b — Fidelity heatmap: all circuits × all techniques, exact values
 # ─────────────────────────────────────────────────────────────────────────────
-def plot_fidelity_heatmap(df):
+def techniques_by_mean_gain(df) -> list:
+    """
+    TECHNIQUES with the mitigation columns sorted by mean fidelity gain over
+    the unmitigated baseline, worst first.
+
+    Averaged over all ten circuits, scoring a run that never completed as a
+    fidelity of 0 rather than dropping it.  Three configurations never
+    finished vqe_uccsd_n8, the hardest circuit in the suite, and averaging
+    each technique only over what it managed would rank those three above
+    techniques that were penalised for attempting it.  Scoring the missing
+    run as nothing delivered keeps every technique on the same ten circuits.
+
+    Note this is the ordering key only; the cells themselves still distinguish
+    a measured 0.00 from a run that did not complete.
+    """
+    df = marrakesh(df)
+    piv = df.pivot_table(index="circuit", columns="technique",
+                         values="mitigated_fidelity_clipped", aggfunc="mean")
+    mitig = [t for t in TECHNIQUES if t != "unmitigated" and t in piv.columns]
+    gain = {t: (piv[t].fillna(0.0) - piv["unmitigated"]).mean() for t in mitig}
+    return ["unmitigated"] + sorted(mitig, key=lambda t: gain[t])
+
+
+def plot_fidelity_heatmap(df, columns=None,
+                          name="01b_fidelity_heatmap_by_circuit_technique.pdf"):
     """
     The same matrix as plot 01, as a table the reader can quote from: every
     fidelity is printed, and the fill is only there to make the shape of the
@@ -664,21 +722,27 @@ def plot_fidelity_heatmap(df):
     above 0.7 or at 0 — so a linear ramp spends most of its range on a band
     nothing lands in, and 0.82 and 0.99 come out the same colour.
 
+    `columns` overrides the technique order and `name` the output file, so the
+    same matrix can also be drawn sorted by how much each technique actually
+    bought.  The heavy rule is drawn only when the unmitigated column leads,
+    since it marks the baseline everything to its right has to beat.
+
     Same paper geometry as plot 01: 7.00in wide, >= 10pt on every glyph, saved
     uncropped.
     """
+    cols = list(columns) if columns else list(TECHNIQUES)
     df = marrakesh(df)
     circuits = circuits_in(df)
     pivot = (df.pivot_table(index="circuit", columns="technique",
                             values="mitigated_fidelity_clipped", aggfunc="mean")
-               .reindex(index=circuits, columns=TECHNIQUES))
+               .reindex(index=circuits, columns=cols))
     M = pivot.values.astype(float)
 
     norm = mcolors.PowerNorm(gamma=FIDELITY_HEATMAP_GAMMA, vmin=0.0, vmax=1.0)
 
     with plt.rc_context(PAPER_RC):
         fig, ax = plt.subplots(figsize=(PAPER_WIDTH_IN, 3.40))
-        fig.subplots_adjust(left=0.142, right=0.900, top=0.845, bottom=0.035)
+        fig.subplots_adjust(left=0.142, right=0.900, top=0.820, bottom=0.035)
 
         im = ax.imshow(M, cmap=CMAP_SEQUENTIAL, norm=norm, aspect="auto")
 
@@ -698,8 +762,8 @@ def plot_fidelity_heatmap(df):
                             color="white" if norm(v) > 0.6 else INK,
                             fontweight="bold" if v >= FIDELITY_TARGET else "normal")
 
-        ax.set_xticks(range(len(TECHNIQUES)))
-        ax.set_xticklabels([ts(t) for t in TECHNIQUES], rotation=30, ha="left",
+        ax.set_xticks(range(len(cols)))
+        ax.set_xticklabels([ts(t) for t in cols], rotation=30, ha="left",
                            rotation_mode="anchor")
         ax.xaxis.set_ticks_position("top")
         ax.set_yticks(range(len(circuits)))
@@ -708,11 +772,12 @@ def plot_fidelity_heatmap(df):
 
         # White gaps between cells, and a heavier rule after the unmitigated
         # column: everything to its right has to beat it.
-        ax.set_xticks(np.arange(-.5, len(TECHNIQUES), 1), minor=True)
+        ax.set_xticks(np.arange(-.5, len(cols), 1), minor=True)
         ax.set_yticks(np.arange(-.5, len(circuits), 1), minor=True)
         ax.grid(which="minor", color="white", lw=1.2)
         ax.tick_params(which="minor", length=0)
-        ax.axvline(0.5, color=INK, lw=1.2, zorder=4)
+        if cols[0] == "unmitigated":
+            ax.axvline(0.5, color=INK, lw=1.2, zorder=4)
         for side in ax.spines.values():
             side.set_visible(False)
 
@@ -724,7 +789,111 @@ def plot_fidelity_heatmap(df):
         cb.set_label("Fidelity")
         cb.outline.set_visible(False)
 
-        savefig("01b_fidelity_heatmap_by_circuit_technique.pdf", tight=False)
+        savefig(name, tight=False)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 01d — Fidelity *change* against the unmitigated baseline (not in paper)
+# ─────────────────────────────────────────────────────────────────────────────
+def plot_fidelity_delta_heatmap(df, columns=None,
+                                name="01d_fidelity_delta_heatmap.pdf"):
+    """
+    The same matrix as plot 01c, but every mitigation cell reports what the
+    technique *changed* rather than what it returned.  The unmitigated column
+    is left as absolute fidelity, since it is the thing the others are
+    measured against and a column of zeros would say nothing.
+
+    That makes two quantities in one grid, so they get two scales and two
+    colourbars: the baseline keeps the sequential ramp of plot 01b/01c, and
+    the deltas get a diverging ramp centred on zero, symmetric so that a gain
+    and a loss of the same size are equally strong.  Mixing them on one scale
+    would paint an absolute 0.90 and a +0.90 gain the same colour, which is
+    the mistake this figure exists to avoid.
+
+    Every cell still prints its number, signed for the deltas, so the sign
+    survives greyscale even though a diverging ramp does not.
+    """
+    df = marrakesh(df)
+    circuits = circuits_in(df)
+    cols = list(columns) if columns else techniques_by_mean_gain(df)
+    if cols[0] != "unmitigated":          # the baseline column anchors the grid
+        cols = ["unmitigated"] + [c for c in cols if c != "unmitigated"]
+    pivot = (df.pivot_table(index="circuit", columns="technique",
+                            values="mitigated_fidelity_clipped", aggfunc="mean")
+               .reindex(index=circuits, columns=cols))
+    base = pivot["unmitigated"].values.astype(float)
+    M = pivot.values.astype(float)
+
+    delta = M.copy()
+    delta[:, 1:] = M[:, 1:] - base[:, None]
+    vmax = float(np.nanmax(np.abs(delta[:, 1:])))
+
+    base_only  = np.full_like(M, np.nan); base_only[:, 0]  = M[:, 0]
+    delta_only = np.full_like(M, np.nan); delta_only[:, 1:] = delta[:, 1:]
+
+    norm_base  = mcolors.PowerNorm(gamma=FIDELITY_HEATMAP_GAMMA, vmin=0.0, vmax=1.0)
+    norm_delta = mcolors.Normalize(vmin=-vmax, vmax=vmax)
+
+    with plt.rc_context(PAPER_RC):
+        fig, ax = plt.subplots(figsize=(PAPER_WIDTH_IN, 2.30))
+        fig.subplots_adjust(left=0.215, right=0.880, top=0.868, bottom=0.030)
+
+        im_b = ax.imshow(np.ma.masked_invalid(base_only), cmap=CMAP_SEQUENTIAL,
+                         norm=norm_base, aspect="auto")
+        im_d = ax.imshow(np.ma.masked_invalid(delta_only), cmap=CMAP_DIVERGING,
+                         norm=norm_delta, aspect="auto")
+
+        for i in range(M.shape[0]):
+            for j in range(M.shape[1]):
+                v = delta[i, j]
+                if np.isnan(v):
+                    ax.add_patch(mpatches.Rectangle(
+                        (j - .5, i - .5), 1, 1, facecolor="#f4f4f5",
+                        edgecolor="white", hatch="///", lw=0.8, zorder=2))
+                    ax.text(j, i, "n/a", ha="center", va="center", zorder=3,
+                            color=MUTED, style="italic")
+                elif j == 0:
+                    ax.text(j, i, f"{v:.2f}", ha="center", va="center", zorder=3,
+                            color="white" if norm_base(v) > 0.6 else INK)
+                else:
+                    shade = abs(norm_delta(v) - 0.5) * 2      # 0 at the midpoint
+                    ax.text(j, i, f"{v:+.2f}", ha="center", va="center", zorder=3,
+                            color="white" if shade > 0.65 else INK)
+
+        ax.set_xticks(range(len(cols)))
+        ax.set_xticklabels([ts2(t) for t in cols], linespacing=0.95)
+        ax.xaxis.set_ticks_position("top")
+        ax.set_yticks(range(len(circuits)))
+        ax.set_yticklabels([circuit_label_with_gates(c) for c in circuits])
+        ax.tick_params(length=0, pad=2)
+        ax.set_xticks(np.arange(-.5, len(cols), 1), minor=True)
+        ax.set_yticks(np.arange(-.5, len(circuits), 1), minor=True)
+        ax.grid(which="minor", color="white", lw=1.2)
+        ax.tick_params(which="minor", length=0)
+        ax.axvline(0.5, color=INK, lw=1.2, zorder=4)
+        for side in ax.spines.values():
+            side.set_visible(False)
+
+        # Two bars side by side, each with room for its own tick labels and
+        # rotated title, so the left bar's label does not land on the right bar.
+        # The F bar sits left of the row labels, beside the one column it
+        # describes; the delta bar stays right, beside the columns it describes.
+        box = ax.get_position()
+        # Each bar is titled above rather than labelled beside it: the header
+        # band is already empty there, so the label costs no width.
+        cax_d = fig.add_axes([box.x1 + 0.014, box.y0, 0.011, box.height])
+        cb_d = fig.colorbar(im_d, cax=cax_d,
+                            ticks=[-round(vmax, 1), 0, round(vmax, 1)])
+        cax_d.set_title(r"$\Delta F$", pad=3)
+        cb_d.outline.set_visible(False)
+
+        cax_b = fig.add_axes([0.038, box.y0, 0.011, box.height])
+        cb_b = fig.colorbar(im_b, cax=cax_b, ticks=[0, 0.5, 1.0])
+        cax_b.yaxis.set_ticks_position("left")
+        cax_b.set_title(r"$F$", pad=3)
+        cb_b.outline.set_visible(False)
+
+        savefig(name, tight=False)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -765,7 +934,7 @@ def plot_quantum_classical_breakdown(df):
     The last two are the same technique either side of the QPU, which is what
     "pre-heavy" and "post-heavy" name, and only a time-ordered x axis shows it.
 
-    The Qiskit Runtime primitives behind ZNE (IBM) and PEC (IBM) expose no
+    The Qiskit Runtime primitives behind ZNE (Qiskit) and PEC (Qiskit) expose no
     phase instrumentation, so those two are absent.  PNA is present despite
     also being IBM code: it ships as the open-source qiskit-addon-pna, which
     is instrumented.
@@ -960,7 +1129,7 @@ def plot_zne_ibm_vs_mitiq_fidelity(df):
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
-    # Left: grouped bar (unmitigated, ZNE IBM, ZNE Mitiq)
+    # Left: grouped bar (unmitigated, ZNE Qiskit, ZNE Mitiq)
     ax = axes[0]
     x = np.arange(len(common)); w = 0.25
     ax.bar(x - w, [unmit.get(c, 0) for c in common], width=w,
@@ -972,7 +1141,7 @@ def plot_zne_ibm_vs_mitiq_fidelity(df):
     ax.set_xticks(x)
     ax.set_xticklabels(xlabels(common), fontsize=8)
     ax.set_ylabel("Fidelity")
-    ax.set_title("ZNE IBM vs ZNE Mitiq: Head-to-Head")
+    ax.set_title("ZNE Qiskit vs ZNE Mitiq: Head-to-Head")
     ax.set_ylim(0, 1.1)
     ax.legend(fontsize=8)
     ax.grid(axis="y", alpha=0.3)
@@ -982,7 +1151,7 @@ def plot_zne_ibm_vs_mitiq_fidelity(df):
     ax2 = axes[1]
     ax2.plot([0, 1], [0, 1], "k--", lw=1, alpha=0.4, label="Equal")
     for t, lo, hi, lbl in [("zne_mitiq", [0, 1], [1, 1], "Mitiq better region"),
-                           ("zne_ibm",   [0, 0], [0, 1], "IBM better region")]:
+                           ("zne_ibm",   [0, 0], [0, 1], "Qiskit better region")]:
         ax2.fill_between([0, 1], lo, hi, color=tc(t), label=lbl, linewidth=0,
                          alpha=0.15 if ACCESSIBLE else 0.06,
                          hatch=TECHNIQUE_HATCHES[t] if ACCESSIBLE else None)
@@ -992,10 +1161,10 @@ def plot_zne_ibm_vs_mitiq_fidelity(df):
                     **scatter_kw("zne_mitiq" if yi > xi else "zne_ibm"))
         ax2.annotate(c.replace("_", "\n"), (xi, yi),
                      textcoords="offset points", xytext=(5, 2), fontsize=7)
-    ax2.set_xlabel("ZNE IBM Fidelity")
+    ax2.set_xlabel("ZNE Qiskit Fidelity")
     ax2.set_ylabel("ZNE Mitiq Fidelity")
     ax2.set_xlim(0, 1.05); ax2.set_ylim(0, 1.05)
-    ax2.set_title("ZNE IBM vs ZNE Mitiq\n(points above the diagonal → Mitiq wins)")
+    ax2.set_title("ZNE Qiskit vs ZNE Mitiq\n(points above the diagonal → Mitiq wins)")
     ax2.legend(fontsize=8)
     ax2.grid(alpha=0.3)
     plt.tight_layout()
@@ -1008,11 +1177,11 @@ def plot_zne_ibm_vs_mitiq_fidelity(df):
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_pec_plateau(df):
     """
-    PEC IBM and PEC Mitiq side by side, circuits ordered by gate count.
+    PEC Qiskit and PEC Mitiq side by side, circuits ordered by gate count.
 
     Left:  fidelity per circuit against the unmitigated baseline — shows where
            PEC stops buying anything, where PEC Mitiq collapses to 0 (from
-           ising_n26 upwards), and where PEC IBM follows it (vqe_uccsd_n6/n8).
+           ising_n26 upwards), and where PEC Qiskit follows it (vqe_uccsd_n6/n8).
     Right: the shot budget each variant spent to get there, with the 409 600-shot
            cap marked; bars are annotated with the fidelity those shots bought.
 
@@ -1044,7 +1213,7 @@ def plot_pec_plateau(df):
     ax.set_ylim(0, 1.1)
     ax.axhline(1.0, color="black", lw=0.8, ls="--", alpha=0.3)
     ax.set_title("PEC Fidelity vs Circuit Size\n"
-                 "(PEC Mitiq collapses to 0 from ising_n26 up; PEC IBM follows on the UCCSD n6/n8)")
+                 "(PEC Mitiq collapses to 0 from ising_n26 up; PEC Qiskit follows on the UCCSD n6/n8)")
     ax.legend(fontsize=8)
     ax.grid(axis="y", alpha=0.3)
 
@@ -1126,7 +1295,7 @@ def plot_fidelity_vs_gate_count(df):
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_quantum_time_estimation_discrepancy(df):
     """
-    ZNE (IBM) reports no estimate at all and is absent from both panels.
+    ZNE (Qiskit) reports no estimate at all and is absent from both panels.
     """
     df = marrakesh(df)
     sub = df[df["est_quantum_seconds"].notna() & df["actual_quantum_seconds"].notna()].copy()
@@ -1174,7 +1343,7 @@ def plot_quantum_time_estimation_discrepancy(df):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  PLOT 11 — TREX (IBM): sometimes worse than unmitigated
+#  PLOT 11 — TREX (Qiskit): sometimes worse than unmitigated
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_rem_vs_unmitigated(df):
     df = marrakesh(df)
@@ -1195,7 +1364,7 @@ def plot_rem_vs_unmitigated(df):
     ax.set_xticks(x)
     ax.set_xticklabels(xlabels(common), fontsize=8)
     ax.set_ylabel("Fidelity")
-    ax.set_title("TREX (IBM) vs Unmitigated\n(TREX barely shifts fidelity — gate error, not readout error, dominates)")
+    ax.set_title("TREX (Qiskit) vs Unmitigated\n(TREX barely shifts fidelity — gate error, not readout error, dominates)")
     ax.set_ylim(0, 1.05)
     ax.legend(fontsize=9)
     ax.grid(axis="y", alpha=0.3)
@@ -1213,7 +1382,7 @@ def plot_rem_vs_unmitigated(df):
     ax2.set_xticks(range(len(common)))
     ax2.set_xticklabels(xlabels(common), fontsize=8)
     ax2.set_ylabel("Δ Fidelity (TREX − Unmitigated)")
-    ax2.set_title("Fidelity Change from TREX (IBM)\n"
+    ax2.set_title("Fidelity Change from TREX (Qiskit)\n"
                   + ("(solid blue = improvement; hatched red = degradation)" if ACCESSIBLE
                      else "(green = improvement; red = degradation)"))
     ax2.grid(axis="y", alpha=0.3)
@@ -1677,7 +1846,7 @@ def plot_shots_per_technique(df):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  PLOT 25 — ZNE Mitiq vs ZNE IBM vs Unmitigated: fidelity & quantum cost
+#  PLOT 25 — ZNE Mitiq vs ZNE Qiskit vs Unmitigated: fidelity & quantum cost
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_zne_comparison(df):
     """
@@ -1704,7 +1873,7 @@ def plot_zne_comparison(df):
     )
 
     fig, axes = plt.subplots(1, 2, figsize=(16, 6))
-    fig.suptitle("ZNE (IBM) vs ZNE (Mitiq) vs Unmitigated — Fidelity & Quantum Cost",
+    fig.suptitle("ZNE (Qiskit) vs ZNE (Mitiq) vs Unmitigated — Fidelity & Quantum Cost",
                  fontsize=12, fontweight="bold")
 
     # ── Left: fidelity grouped bar ────────────────────────────────────────────
@@ -1783,7 +1952,7 @@ def plot_shots_per_unit_time(df):
     ax.set_ylabel("Shots / QPU Second (log scale)")
     ax.set_yscale("log")
     ax.set_title("Higher = more shots executed per second of QPU time\n"
-                 "(TREX IBM and ZNE IBM get the fewest shots per QPU second; PEC Mitiq matches "
+                 "(TREX Qiskit and ZNE Qiskit get the fewest shots per QPU second; PEC Mitiq matches "
                  "unmitigated throughput but needs 100× the shots)")
     ax.legend(fontsize=9, ncol=4)
     ax.grid(axis="y", alpha=0.3, which="both")
@@ -1815,43 +1984,50 @@ def plot_qpu_overhead_multiplier(df):
             .groupby("circuit")["actual_quantum_seconds"].mean())
 
     with plt.rc_context(PAPER_RC):
-        fig, ax = plt.subplots(figsize=(PAPER_COL_WIDTH_IN, 3.25))
-        fig.subplots_adjust(left=0.168, right=0.990, top=0.985, bottom=0.455)
+        fig, ax = plt.subplots(figsize=(PAPER_COL_WIDTH_IN, 2.05))
+        fig.subplots_adjust(left=0.165, right=0.975, top=0.980, bottom=0.335)
 
+        # x is the transpiled gate count, not the circuit index: the circuits
+        # were already in gate-count order, so a numeric axis loses nothing and
+        # replaces ten rotated names with three ticks.  It also puts the "rises
+        # with gate count" claim on an axis the reader can check.
         for t in TECHNIQUES:
             if t == "unmitigated":
                 continue
             xs, ys = [], []
-            for i, c in enumerate(circuits):
+            for c in circuits:
                 b, v = base.get(c, np.nan), value_for(df, c, t, "actual_quantum_seconds")
                 if pd.isna(b) or b == 0 or pd.isna(v):
                     continue
-                xs.append(i); ys.append(v / b)
+                xs.append(CIRCUIT_GATE_COUNTS[c]); ys.append(v / b)
             if xs:
-                ax.plot(xs, ys, label=ts(t), lw=1.4, ms=5, **line_kw(t))
+                ax.plot(xs, ys, label=ts(t), lw=1.2, ms=3.6, **line_kw(t))
 
         ax.axhline(1.0, color=INK, lw=1.0, ls=(0, (1, 1.5)), zorder=1)
         # PNA post-heavy sits exactly on this line, which is the point of it.
-        ax.text(len(circuits) - 0.6, 0.93, "unmitigated", ha="right", va="top",
-                color=INK)
+        ax.text(0.995, 0.015, "unmitigated", transform=ax.transAxes,
+                ha="right", va="bottom", color=INK)
 
+        ax.set_xscale("log")
         ax.set_yscale("log")
-        ax.set_ylim(0.52, 400)
+        ax.set_ylim(0.40, 330)
         ax.set_yticks([1, 10, 100])
         ax.set_yticklabels([r"1$\times$", r"10$\times$", r"100$\times$"])
         ax.yaxis.set_minor_formatter(mticker.NullFormatter())
-        ax.set_ylabel("QPU cost vs unmitigated")
-        ax.set_xticks(x)
-        ax.set_xticklabels(circuits, rotation=45, ha="right", rotation_mode="anchor")
-        ax.set_xlim(-0.4, len(circuits) - 0.6)
+        ax.xaxis.set_minor_formatter(mticker.NullFormatter())
+        ax.set_ylabel("QPU cost vs unmitigated", labelpad=2)
+        ax.set_xlabel("Transpiled gate count", labelpad=1)
         ax.grid(axis="y", color=GRIDLINE, lw=0.5, which="major")
         ax.set_axisbelow(True)
         for side in ("top", "right"):
             ax.spines[side].set_visible(False)
 
-        ax.legend(ncol=2, frameon=False, loc="upper center",
-                  bbox_to_anchor=(0.42, -0.42), handlelength=2.2,
-                  columnspacing=1.0, handletextpad=0.4, labelspacing=0.3)
+        # Centred on the figure, not the axes, so the legend can use the left
+        # margin too; at these label widths four columns only fit that way.
+        fig.legend(ncol=4, frameon=False, loc="lower center",
+                   bbox_to_anchor=(0.5, 0.005), bbox_transform=fig.transFigure,
+                   handlelength=1.0, columnspacing=0.4, handletextpad=0.15,
+                   labelspacing=0.2, borderpad=0.1)
         savefig("27_qpu_overhead_multiplier.pdf", tight=False)
 
 
@@ -1869,10 +2045,17 @@ def load_pna_config() -> pd.DataFrame:
         "Fidelity": "fidelity", "QPU time cost (s)": "qpu_s",
         "Truncation Param": "truncation", "Circuit": "circuit"})
     d["technique"] = np.where(d["Technique"].str.contains("ost"), "pna_post", "pna_pre")
-    d["label"] = [
-        f"pre-heavy\ntrunc. {int(float(tr)):,}" if tech == "pna_pre" else "post-heavy"
-        for tech, tr in zip(d["technique"], d["truncation"].replace("N/A", np.nan))
-    ]
+    # Placement on one line, truncation on the next: stacking them keeps the
+    # label column about 0.22in wide, which this wrapped figure cannot spare
+    # horizontally but has room for vertically.
+    def _label(tech, tr):
+        if tech != "pna_pre":
+            return "post"
+        n = int(float(tr))
+        return f"pre\n{n // 1000}k" if n >= 1000 else f"pre\n{n}"
+
+    d["label"] = [_label(t, tr) for t, tr
+                  in zip(d["technique"], d["truncation"].replace("N/A", np.nan))]
     return d.sort_values("qpu_s", ascending=False).reset_index(drop=True)
 
 
@@ -1881,57 +2064,79 @@ def plot_pna_config_tradeoff():
     One technique, one circuit, one knob: PNA pre-heavy on ising_n10 with its
     truncation set to 10,000 and to 500, plus post-heavy on the same circuit.
 
-    Fidelity and QPU cost get a panel each rather than two y-axes on one set of
-    bars.  They share no scale, and the point of the figure is that the knob
-    moves them by very different factors, which a twin axis invites the reader
-    to misjudge.
+    Fidelity is filled bars on the bottom axis and QPU time open bars on the
+    top one, the latter on a log scale.
+    Laid out horizontally and in two bands per configuration: this figure is
+    wrapped into a text column, so it is tall and narrow, which is the shape a
+    horizontal bar chart wants and a vertical one does not.  Stacking the two
+    series in their own bands also stops the points landing inside the bars,
+    where they read as part of the bar rather than as a second quantity.
+
+    The two axes share no scale, so every value is printed and where a bar
+    ends relative to a point means nothing.
     """
     d = load_pna_config()
     y = np.arange(len(d))
+    BAR, DOT = -0.17, 0.17            # the two bands inside each row
 
     with plt.rc_context(PAPER_RC):
-        fig, axes = plt.subplots(2, 1, figsize=(PAPER_COL_WIDTH_IN, 2.75),
-                                 sharey=True)
-        fig.subplots_adjust(left=0.255, right=0.990, top=0.910, bottom=0.145,
-                            hspace=0.62)
+        fig, ax = plt.subplots(figsize=(1.76, 1.78))
+        fig.subplots_adjust(left=0.178, right=0.960, top=0.800, bottom=0.215)
+        ax2 = ax.twiny()
 
-        # Fidelity is a bar: linear, zero-based, so length is the value.  Cost
-        # is a marker on a log axis instead — the three runs span 3s to 485s,
-        # and a bar drawn on a log axis has a length that is no longer
-        # proportional to what it represents.
-        ax = axes[0]
         for yi, (v, t) in enumerate(zip(d["fidelity"].values, d["technique"])):
-            ax.barh(yi, v, height=0.62, zorder=3, **bar_kw(t))
-            ax.annotate(f"{v:.2f}", (v, yi), xytext=(4, 0),
-                        textcoords="offset points", va="center", color=INK)
-        ax.set_title("Fidelity", pad=3)
-        ax.set_xlim(0, 1.0)
+            ax.barh(yi + BAR, v, height=0.32, zorder=3, **bar_kw(t))
+            ax.annotate(f"{v:.2f}", (v, yi + BAR), xytext=(3, 0), va="center",
+                        textcoords="offset points", color=INK, zorder=6)
+
+        # QPU time is a second bar, open rather than filled, on a log axis.
+        # Log keeps all three runs visible across a 162x spread, at the cost
+        # of bar length no longer being proportional to value: the bars are
+        # positional markers with a tail to the axis, and the printed seconds
+        # are what the reader should compare.
+        cost = d["qpu_s"].values.astype(float)
+        for yi, v in zip(y, cost):
+            ax2.barh(yi + DOT, v, height=0.32, zorder=3, color="white",
+                     edgecolor=INK, linewidth=0.8)
+            ax2.annotate(f"{v:.0f}s", (v, yi + DOT), xytext=(3, 0), va="center",
+                         textcoords="offset points", color=INK, zorder=6)
+
+        # Each row draws fidelity above and QPU time below, so the fidelity
+        # axis goes on top and the QPU axis on the bottom: axis order then
+        # matches bar order instead of crossing it.
+        ax.xaxis.set_ticks_position("top")
+        ax.xaxis.set_label_position("top")
+        ax2.xaxis.set_ticks_position("bottom")
+        ax2.xaxis.set_label_position("bottom")
+
+        ax.set_xlim(0, 1.34)
         ax.set_xticks([0, 0.5, 1.0])
         ax.set_xticklabels(["0", ".5", "1"])
+        ax.set_xlabel("Fidelity (filled bars)", labelpad=1)
+        ax.set_ylim(len(d) - 0.5, -0.5)
+        ax.set_yticks(y)
+        # linespacing is baseline-to-baseline in multiples of the font size,
+        # so the *visible* gap is roughly (8L - 7.6)pt: L=1.5 gave ~4.4pt and
+        # L=1.2 halves that to ~2.2pt.
+        ax.set_yticklabels(d["label"], linespacing=1.2)
         ax.grid(axis="x", color=GRIDLINE, lw=0.5, zorder=0)
+        ax.set_axisbelow(True)
 
-        ax = axes[1]
-        for yi, (v, t) in enumerate(zip(d["qpu_s"].values.astype(float), d["technique"])):
-            ax.plot([0.9, v], [yi, yi], color=GRIDLINE, lw=0.8, zorder=2)
-            ax.plot(v, yi, ms=8, ls="none", zorder=3, **scatter_kw_line(t))
-            ax.annotate(f"{v:.0f}", (v, yi), xytext=(7, 0),
-                        textcoords="offset points", va="center", color=INK)
-        ax.set_title("QPU cost (s)", pad=3)
-        ax.set_xscale("log")
-        ax.set_xlim(0.9, 4000)
-        ax.set_xticks([1, 10, 100, 1000])
-        ax.set_xticklabels(["1", "10", "100", "1k"])
-        ax.xaxis.set_minor_formatter(mticker.NullFormatter())
-        ax.grid(axis="x", color=GRIDLINE, lw=0.5, which="major", zorder=0)
-
-        for ax in axes:
-            ax.set_ylim(len(d) - 0.5, -0.5)
-            ax.set_axisbelow(True)
-            for side in ("top", "right"):
-                ax.spines[side].set_visible(False)
-
-        axes[0].set_yticks(y)
-        axes[0].set_yticklabels(d["label"])
+        ax2.set_xscale("log")
+        ax2.set_xlim(1.0, 3.2e3)
+        ax2.set_xticks([1, 10, 100, 1000])
+        ax2.set_xticklabels(["1", "10", "100", "1k"])
+        ax2.xaxis.set_minor_locator(mticker.NullLocator())
+        ax2.set_xlabel("QPU time, s (open, log)", labelpad=2)
+        # The technique name heads the row-label column: placed just below the
+        # top spine and above "pre, 10k", so it reads as belonging to the
+        # vertical axis rather than to the top axis tick row.  Every row is
+        # PNA, so naming it once there beats repeating it in each tick label.
+        ax.text(-0.115, 1.015, "PNA", transform=ax.transAxes, ha="center",
+                va="center", color=INK)
+        ax2.set_ylim(len(d) - 0.5, -0.5)
+        for a_ in (ax, ax2):
+            a_.spines["right"].set_visible(False)
         savefig("28_pna_config_fidelity_and_cost.pdf", tight=False)
 
 
@@ -2008,60 +2213,56 @@ def plot_qubit_selection(techniques=("zne_ibm", "pec_ibm", "pna_pre", "pna_post"
         return float(r[col].iloc[0]) if len(r) else np.nan
 
     with plt.rc_context(PAPER_RC):
-        fig = plt.figure(figsize=(PAPER_COL_WIDTH_IN, 2.95))
-        gs = fig.add_gridspec(2, 2, height_ratios=[1.0, 0.82], hspace=0.95,
-                              wspace=0.12)
+        # One row of three panels sharing a single column of technique labels.
+        # The previous two-row layout printed those labels twice, which was the
+        # largest block of white space in the figure.
+        fig = plt.figure(figsize=(PAPER_COL_WIDTH_IN, 1.74))
+        gs = fig.add_gridspec(1, 3, width_ratios=[1.0, 1.0, 1.22], wspace=0.14)
         ax_good = fig.add_subplot(gs[0, 0])
         ax_bad  = fig.add_subplot(gs[0, 1], sharey=ax_good)
-        ax_cost = fig.add_subplot(gs[1, :], sharey=ax_good)
-        fig.subplots_adjust(left=0.228, right=0.990, top=0.912, bottom=0.180)
+        ax_cost = fig.add_subplot(gs[0, 2], sharey=ax_good)
+        fig.subplots_adjust(left=0.218, right=0.975, top=0.800, bottom=0.220)
 
+        # Titles name the layouts by what actually distinguishes them, their
+        # ESP, rather than by a verdict.  Two lines because a panel is 0.72in
+        # wide and "higher-ESP layout" sets 0.82in on one.
+        TITLE = {"Good": "higher-ESP\nlayout", "Bad": "lower-ESP\nlayout"}
         for ax, layout in ((ax_good, "Good"), (ax_bad, "Bad")):
             for yi, t in enumerate(rows):
                 v = cell(t, layout, "fidelity")
-                ax.barh(yi, v, height=0.66, zorder=3, **bar_kw(t))
-                ax.annotate(f"{v:.2f}", (v, yi), xytext=(3, 0), va="center",
+                ax.barh(yi, v, height=0.68, zorder=3, **bar_kw(t))
+                ax.annotate(f"{v:.2f}", (v, yi), xytext=(2, 0), va="center",
                             textcoords="offset points", color=INK)
-            ax.set_title(f"{layout.lower()} layout", pad=3)
-            ax.set_xlim(0, 1.42)
-            ax.set_xticks([0, 0.5, 1.0])
-            ax.set_xticklabels(["0", ".5", "1"])
+            ax.set_title(TITLE[layout], pad=2, linespacing=1.0)
+            ax.set_xlim(0, 1.52)
+            ax.set_xticks([0, 1.0])
+            ax.set_xticklabels(["0", "1"])
             ax.grid(axis="x", color=GRIDLINE, lw=0.5, zorder=0)
-        plt.setp(ax_bad.get_yticklabels(), visible=False)
-        # One axis label under the pair: both panels are the same measure.
-        mid = 0.5 * (ax_good.get_position().x0 + ax_bad.get_position().x1)
-        fig.text(mid, ax_good.get_position().y0 - 0.105, "Fidelity",
-                 ha="center", va="center")
-        # How much worse "bad" actually is.  Without it the panel titles are
-        # bare labels, and the reader cannot see that both circuits were handed
-        # the same degradation, which is what makes the four rows comparable
-        # even though they are not all the same circuit.
-        esp_ratio = qubit_selection_esp_ratio(d)
-        if esp_ratio is not None:
-            fig.text(mid, ax_good.get_position().y0 - 0.163,
-                     f"bad layout: {esp_ratio:.1f}$\\times$ lower ESP",
-                     ha="center", va="center", color=MUTED)
+        ax_good.set_xlabel("Fidelity", labelpad=1)
+        ax_bad.set_xlabel("Fidelity", labelpad=1)
 
         for yi, t in enumerate(rows):
             m = cell(t, "Bad", "cost_s") / cell(t, "Good", "cost_s")
             ax_cost.plot([1.0, m], [yi, yi], color=GRIDLINE, lw=0.8, zorder=2)
-            ax_cost.plot(m, yi, ms=8, ls="none", zorder=3, **scatter_kw_line(t))
-            ax_cost.annotate(f"{m:.2f}$\\times$" if m < 1.1 else f"{m:.1f}$\\times$",
-                             (m, yi), xytext=(7, 0), va="center",
-                             textcoords="offset points", color=INK)
-        ax_cost.axvline(1.0, color=INK, lw=0.9, ls=(0, (1, 1.5)), zorder=1)
-        ax_cost.set_xlabel("Cost, bad vs good layout", labelpad=1)
-        ax_cost.set_xlim(0.4, 5.4)
-        ax_cost.set_xticks([1, 2, 3, 4])
-        ax_cost.set_xticklabels([r"1$\times$", r"2$\times$", r"3$\times$", r"4$\times$"])
+            ax_cost.plot(m, yi, ms=5, ls="none", zorder=3, **scatter_kw_line(t))
+            lab = f"{m:.2f}" if m < 1.1 else f"{m:.1f}"
+            ax_cost.annotate(lab + r"$\times$", (m, yi), xytext=(4, 0),
+                             va="center", textcoords="offset points", color=INK)
+        ax_cost.axvline(1.0, color=INK, lw=0.8, ls=(0, (1, 1.5)), zorder=1)
+        ax_cost.set_title("cost, lower vs\nhigher ESP", pad=2, linespacing=1.0)
+        ax_cost.set_xlim(0.3, 7.4)
+        ax_cost.set_xticks([1, 3])
+        ax_cost.set_xticklabels([r"1$\times$", r"3$\times$"])
+        ax_cost.set_xlabel("Compute cost", labelpad=1)
         ax_cost.grid(axis="x", color=GRIDLINE, lw=0.5, zorder=0)
 
-        for a in (ax_good, ax_bad, ax_cost):
-            a.set_ylim(len(rows) - 0.5, -0.5)
-            a.set_axisbelow(True)
+        for a_ in (ax_good, ax_bad, ax_cost):
+            a_.set_ylim(len(rows) - 0.5, -0.5)
+            a_.set_axisbelow(True)
             for side in ("top", "right"):
-                a.spines[side].set_visible(False)
-
+                a_.spines[side].set_visible(False)
+        for a_ in (ax_bad, ax_cost):
+            plt.setp(a_.get_yticklabels(), visible=False)
         ax_good.set_yticks(y)
         ax_good.set_yticklabels([ts(t) for t in rows])
         savefig("29_qubit_selection.pdf", tight=False)
@@ -2078,7 +2279,7 @@ def classical_share(df: pd.DataFrame) -> pd.DataFrame:
     Only the phases a technique actually instruments count, which is exactly
     PHASE_SPECS.  "Executions (s)" is excluded because it is wall clock for the
     execution stage and carries IBM queue wait, so it would make a job look
-    classical in proportion to how busy the queue was.  ZNE (IBM) and PEC (IBM)
+    classical in proportion to how busy the queue was.  ZNE (Qiskit) and PEC (Qiskit)
     run inside the Qiskit Runtime primitives, which expose no phase timings, so
     they cannot appear; PNA can, because qiskit-addon-pna is open source and
     instrumented even though it is also IBM code.
@@ -2219,8 +2420,8 @@ def plot_predictor_contrast(df):
 
     with plt.rc_context(PAPER_RC):
         fig, axes = plt.subplots(1, 2, figsize=(PAPER_WIDTH_IN, 2.60))
-        fig.subplots_adjust(left=0.058, right=0.995, top=0.935, bottom=0.315,
-                            wspace=0.155)
+        fig.subplots_adjust(left=0.095, right=0.975, top=0.935, bottom=0.315,
+                            wspace=0.175)
 
         for t in techs:
             g = (d[d["technique"] == t]
@@ -2266,9 +2467,10 @@ def plot_predictor_contrast(df):
             for side in ("top", "right"):
                 ax.spines[side].set_visible(False)
 
-        fig.legend(ncol=8, frameon=False, loc="lower center",
-                   bbox_to_anchor=(0.50, -0.018), handlelength=1.0,
-                   columnspacing=0.8, handletextpad=0.25)
+        # Eight entries no longer fit on one row at these label lengths.
+        fig.legend(ncol=4, frameon=False, loc="lower center",
+                   bbox_to_anchor=(0.50, -0.030), handlelength=1.0,
+                   columnspacing=1.2, handletextpad=0.25)
         savefig("31_predictor_contrast.pdf", tight=False)
 
 
@@ -2323,7 +2525,7 @@ def plot_pec_model_validity(df):
 
     with plt.rc_context(PAPER_RC):
         fig, ax = plt.subplots(figsize=(PAPER_COL_WIDTH_IN, 4.30))
-        fig.subplots_adjust(left=0.375, right=0.845, top=0.962, bottom=0.250)
+        fig.subplots_adjust(left=0.375, right=0.845, top=0.940, bottom=0.250)
 
         for k, (col, label, get) in enumerate(series):
             vals = [get(d.loc[c]) for c in circuits]
@@ -2728,7 +2930,7 @@ def plot_cost_versus_quality(df):
     (a) every mitigated run against the QPU overhead it paid, so all seven
         configurations appear.  (b) the same runs against the classical seconds
         they spent, so only the four that expose phase timings appear; the
-        Runtime primitives behind ZNE (IBM) and PEC (IBM) report none.
+        Runtime primitives behind ZNE (Qiskit) and PEC (Qiskit) report none.
 
     Read across the pair rather than down either panel.  ZNE (Mitiq) sits low
     on both axes and high on fidelity; PNA post-heavy sits at 1x in (a) and at
@@ -2748,7 +2950,7 @@ def plot_cost_versus_quality(df):
 
     with plt.rc_context(PAPER_RC):
         fig, axes = plt.subplots(1, 2, figsize=(PAPER_WIDTH_IN, 2.62))
-        fig.subplots_adjust(left=0.058, right=0.995, top=0.935, bottom=0.315,
+        fig.subplots_adjust(left=0.075, right=0.995, top=0.945, bottom=0.270,
                             wspace=0.155)
 
         for t in techs:
@@ -2791,9 +2993,11 @@ def plot_cost_versus_quality(df):
                          textcoords="offset points", ha="left", va="top",
                          color=MUTED)
 
-        fig.legend(ncol=7, frameon=False, loc="lower center",
-                   bbox_to_anchor=(0.5, -0.03), handlelength=1.0,
-                   columnspacing=0.8, handletextpad=0.25)
+        # Anchor the legend in figure coordinates: an axes-relative offset
+        # moves with the axes box and has twice pushed this legend off-canvas.
+        fig.legend(ncol=4, frameon=False, loc="lower center",
+                   bbox_to_anchor=(0.5, 0.004), bbox_transform=fig.transFigure,
+                   handlelength=1.0, columnspacing=1.2, handletextpad=0.25)
         savefig("36_cost_versus_quality.pdf", tight=False)
 
 
@@ -2827,12 +3031,15 @@ def main():
     print("Generating plots …")
     plot_fidelity_bar(df)                        # 01
     plot_fidelity_heatmap(df)                    # 01b — same matrix, exact values
+    plot_fidelity_heatmap(df, columns=techniques_by_mean_gain(df),
+                          name="01c_fidelity_heatmap_gain_ordered.pdf")  # 01c
+    plot_fidelity_delta_heatmap(df)              # 01d — change vs baseline
     # 02 removed — needs raw un-clipped mitigated value
     plot_quantum_classical_breakdown(df)         # 03 — Q vs C time breakdown per technique
     plot_runtime_scaling_gatecounts(df)          # 04 — runtime vs gate count
     plot_runtime_scaling_qubits(df)              # 05 — runtime vs qubit count (contrast)
     plot_zne_mitiq_time_scaling(df)              # 06 — ZNE Mitiq time components
-    plot_zne_ibm_vs_mitiq_fidelity(df)           # 07 — ZNE IBM vs Mitiq fidelity
+    plot_zne_ibm_vs_mitiq_fidelity(df)           # 07 — ZNE Qiskit vs Mitiq fidelity
     plot_pec_plateau(df)                         # 08 — PEC plateau + shot saturation
     plot_fidelity_vs_gate_count(df)              # 09 — fidelity vs gates vs qubits
     plot_quantum_time_estimation_discrepancy(df) # 10 — est vs actual quantum seconds
@@ -2849,7 +3056,7 @@ def main():
     plot_shots_per_technique(df)                 # 22 — shots analysis
     # 23 removed — needs ibm_fez rows
     # 24 removed — superseded by the profiler dataset (plots 33, 34)
-    plot_zne_comparison(df)                      # 25 — ZNE IBM vs Mitiq vs Unmitigated
+    plot_zne_comparison(df)                      # 25 — ZNE Qiskit vs Mitiq vs Unmitigated
     plot_shots_per_unit_time(df)                 # 26 — shots per QPU second
     plot_qpu_overhead_multiplier(df)             # 27 — QPU overhead multiplier
     plot_pna_config_tradeoff()                   # 28 — PNA truncation sweep
