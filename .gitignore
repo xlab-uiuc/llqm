@@ -4,7 +4,6 @@ qem-prep
 .cache
 .python-version
 *.bin
-*.csv
 **/__pycache__/**
 *.egg-info
 *.sqlite
@@ -12,6 +11,5 @@ qem-prep
 *.nsys.log
 *.log
 *.out
-data
 outputs*
 sc_paper_outputs
