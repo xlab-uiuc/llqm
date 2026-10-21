@@ -30,6 +30,7 @@ import matplotlib.patches as mpatches
 import matplotlib.patheffects as mpe
 import matplotlib.ticker as mticker
 import matplotlib.colors as mcolors
+import matplotlib.transforms as mpl_transforms
 
 warnings.filterwarnings("ignore")
 
@@ -41,9 +42,12 @@ matplotlib.rcParams["ps.fonttype"] = 42
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 
-# Every path is anchored at the repo root (the parent of scripts/) so the
-# script produces the same output from any working directory.
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Every path is anchored at this file's location so the script produces the
+# same output from any working directory.  Data is read from qem-paper/data
+# (the parent of plotting_scripts/); plots go to the repository's top-level
+# outputs/, one level further up, where every earlier paper figure lives.
+REPO_ROOT    = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUTPUTS_ROOT = os.path.join(os.path.dirname(REPO_ROOT), "outputs")
 DATA_DIR  = os.path.join(REPO_ROOT, "data")
 DATA_CSV  = os.path.join(DATA_DIR, "QEM Paper Data - ibm_marrakesh.csv")
 # One-off sweep: PNA pre-heavy on ising_n10 under two truncation settings,
@@ -52,7 +56,7 @@ PNA_CONFIG_CSV = os.path.join(DATA_DIR, "QEM Paper Data - PNA Configuration chan
 # Controlled contrast: one circuit, one backend, one submission window, two
 # deliberately chosen qubit layouts.
 QUBIT_SEL_CSV  = os.path.join(DATA_DIR, "QEM Paper Data - Qubit Selection.csv")
-OUT_DIR   = os.path.join(REPO_ROOT, "outputs", "plots")
+OUT_DIR   = os.path.join(OUTPUTS_ROOT, "plots")
 
 TECHNIQUE_PALETTE = {
     "unmitigated":             "#6b7280",
@@ -195,6 +199,7 @@ COLUMN_MAP = {
     "QPU time cost (s)":           "actual_quantum_seconds",
     "Estimated QPU time cost (s)": "est_quantum_seconds",
     "Shot Count":                  "num_shots",
+    "Run Wall Time (s)":           "run_wall_s",
     "Noise Model Generation (s)":  "noise_model_gen_s",
     "Sampling (s)":                "sampling_s",
     "Folding (s)":                 "folding_s",
@@ -488,7 +493,7 @@ def apply_accessible_style() -> None:
     global ACCESSIBLE, OUT_DIR, CMAP_DIVERGING, CMAP_SEQUENTIAL
     global GOOD_COLOUR, BAD_COLOUR, BAD_HATCH
     ACCESSIBLE = True
-    OUT_DIR = os.path.join(REPO_ROOT, "outputs", "plots_accessible")
+    OUT_DIR = os.path.join(OUTPUTS_ROOT, "plots_accessible")
     TECHNIQUE_PALETTE.update(ACCESSIBLE_PALETTE)
     # Blue ↔ red with a neutral midpoint: the two poles stay apart under
     # red-green CVD.  Heatmap cells print signed values, so the sign survives
@@ -3001,6 +3006,898 @@ def plot_cost_versus_quality(df):
         savefig("36_cost_versus_quality.pdf", tight=False)
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 37 — The absolute resource bill (paper: Section 5, Finding 4)
+# ─────────────────────────────────────────────────────────────────────────────
+
+# The two contrasting case studies Section 5 uses throughout: the widest
+# circuit every configuration completed, and the deepest one.  Each gets one
+# colour, plus a hatch on the second so the pair survives greyscale (the two
+# colours are 107 and 137 out of 255 in luma, too close to rely on alone).
+# Validated as a 2-slot categorical palette: CVD ΔE 24.7, normal ΔE 33.6.
+CASE_STUDY_CIRCUITS = ["ising_n98", "vqe_uccsd_n6"]
+CASE_STUDY_STYLE = {
+    "ising_n98":    ("#2a78d6", ""),
+    "vqe_uccsd_n6": ("#eb6834", "////"),
+}
+
+# Rows of plot 37, grouped by family.  The extra 0.35 between families is what
+# makes ZNE / PEC / PNA read as pairs without a separator rule.
+RESOURCE_BILL_ROWS = [
+    ("readout_error_mitigated", 0.0),
+    ("zne_ibm",   1.35), ("zne_mitiq", 2.35),
+    ("pec_ibm",   3.70), ("pec_mitiq", 4.70),
+    ("pna_pre",   6.05), ("pna_post",  7.05),
+]
+
+
+def resource_bill(df: pd.DataFrame, techniques=None) -> pd.DataFrame:
+    """
+    One row per (technique, case-study circuit): QPU seconds, host CPU-seconds,
+    end-to-end wall clock and peak resident memory.
+
+    The four open-source configurations take all four numbers from the same
+    profiled run, so they describe one job rather than a mix of two: QPU time
+    from that run's metering, CPU-seconds summed over its phases (executions
+    included, since dispatching circuits is host work the job causes), wall
+    clock from `Run Wall Time (s)`, and peak RSS as the largest per-phase peak.
+    Phases under the 1 Hz sampling floor report no CPU-seconds and are
+    sub-second, so they add nothing.
+
+    The three Qiskit Runtime configurations run their mitigation server-side,
+    so host CPU and memory are not observable.  Their billed QPU seconds and
+    client-side wall clock come from the main dataset, again one run per row.
+    The unmitigated run, when asked for, comes from there too: it was never
+    profiled, so its host CPU and memory were not measured.
+    """
+    prof = load_profiler_summary()
+    prof = prof[prof["Circuit"].isin(CASE_STUDY_CIRCUITS)]
+    d = marrakesh(df)
+    rows = []
+    for t in (techniques or [t for t, _ in RESOURCE_BILL_ROWS]):
+        for c in CASE_STUDY_CIRCUITS:
+            g = prof[(prof["technique"] == t) & (prof["Circuit"] == c)]
+            if g.empty:
+                rows.append(dict(technique=t, circuit=c,
+                                 qpu_s=value_for(d, c, t, "actual_quantum_seconds"),
+                                 cpu_s=np.nan, ram_gb=np.nan,
+                                 wall_s=value_for(d, c, t, "run_wall_s"),
+                                 profiled=False))
+                continue
+            rows.append(dict(technique=t, circuit=c,
+                             qpu_s=float(g["QPU Time Cost (s)"].iloc[0]),
+                             cpu_s=float(g["CPU-seconds"].sum(min_count=1)),
+                             wall_s=float(g["Run Wall Time (s)"].iloc[0]),
+                             ram_gb=float(g["Peak RAM (GB)"].max()),
+                             profiled=True))
+    return pd.DataFrame(rows)
+
+
+# Panels of plot 37, in reading order.  End-to-end time first: it is the one
+# number every configuration has, and the three resource columns after it are
+# what that time is spent on.  The tick lists are (full, sparse); the sparse
+# ones are for the column layout, where five labels do not fit a panel.
+RESOURCE_BILL_PANELS = [
+    ("wall_s", "(a) Wall-clock time (s)",   "log", (4.0, 3e5),
+     ([10, 100, 1e3, 1e4, 1e5], ["10", "100", "1k", "10k", "100k"]),
+     ([10, 1e3, 1e5], ["10", "1k", "100k"])),
+    ("qpu_s",  "(b) QPU time (s)",          "log", (1.0, 4e3),
+     ([1, 10, 100, 1000], ["1", "10", "100", "1k"]),
+     ([1, 10, 100, 1000], ["1", "10", "100", "1k"])),
+    ("cpu_s",  "(c) Host CPU time (CPU-s)", "log", (4.0, 3e5),
+     ([10, 100, 1e3, 1e4, 1e5], ["10", "100", "1k", "10k", "100k"]),
+     ([10, 1e3, 1e5], ["10", "1k", "100k"])),
+    # Memory tops out at 3.1 GB; the axis stops just past the room its
+    # value label needs, so no 4 GB gridline promises headroom that is unused.
+    ("ram_gb", "(d) Peak memory (GB)",      "linear", (0.0, 3.6),
+     ([0, 1, 2, 3], ["0", "1", "2", "3"]),
+     ([0, 1, 2, 3], ["0", "1", "2", "3"])),
+]
+
+
+def _bill_value(v, col):
+    if col == "ram_gb":
+        return f"{v:.1f}"
+    if v >= 1e4:
+        return f"{v/1e3:.0f}k"
+    if v >= 1e3:
+        return f"{v/1e3:.1f}k"
+    return f"{v:.0f}"
+
+
+def _bill_panel(ax, d, base, spec, ys, off, h, sparse=False, title_pad=10,
+                band=True, bottom=False):
+    """
+    One resource panel of plot 37: a bar per (configuration, circuit), its
+    value at the end, an italic note across Qiskit rows that the resource is
+    not observable, and for wall clock and QPU time the unmitigated band.
+    """
+    col, title, scale, lim, full, sp = spec
+    ticks, labels = sp if sparse else full
+    ax.set_xscale(scale)
+    lo = lim[0]
+    for r in d.itertuples():
+        v = getattr(r, col)
+        if not np.isfinite(v):
+            continue
+        y = ys[r.technique] + off[r.circuit]
+        colour, hatch = CASE_STUDY_STYLE[r.circuit]
+        # Bars on a log axis must start at the axis floor, not at 0.
+        ax.barh(y, v - lo, left=lo, height=h, color=colour, edgecolor=INK,
+                linewidth=0.5, hatch=hatch or None, zorder=3)
+        ax.annotate(_bill_value(v, col), (v, y), xytext=(2, 0),
+                    textcoords="offset points", va="center", color=INK, zorder=6)
+
+    # Unprofiled rows: one note per row across both bars, so the gap reads
+    # as "no visibility" and not as a zero.  Qiskit mitigates server-side, so
+    # its host cost cannot be seen; the unmitigated run does no mitigation,
+    # so it has no mitigation host cost to show, which is a different
+    # statement.
+    if col in ("cpu_s", "ram_gb"):
+        for t, y in ys.items():
+            if not d[d["technique"] == t]["profiled"].any():
+                x = (np.sqrt(lim[0] * lim[1]) if scale == "log"
+                     else 0.5 * (lim[0] + lim[1]))
+                ax.text(x, y, "not applicable" if t == "unmitigated" else "not observable",
+                        ha="center", va="center", color=MUTED, style="italic",
+                        zorder=4)
+
+    # The unmitigated run of the two circuits, in the currency it was
+    # measured in: the floor the mitigated bars sit on.
+    base_col = {"wall_s": "run_wall_s", "qpu_s": "actual_quantum_seconds"}.get(col)
+    if base_col and band:
+        b = [base.loc[c, base_col] for c in CASE_STUDY_CIRCUITS]
+        ax.axvspan(min(b), max(b), color=MUTED, alpha=0.35, lw=0, zorder=1)
+
+    ax.set_xlim(*lim)
+    ax.set_xticks(ticks)
+    ax.set_xticklabels(labels)
+    ax.xaxis.set_minor_formatter(mticker.NullFormatter())
+    if scale == "log":
+        ax.xaxis.set_minor_locator(mticker.NullLocator())
+    ax.tick_params(axis="x", pad=1, length=2)
+    ax.tick_params(axis="y", length=0, pad=2)
+    if bottom:
+        # Ticks under the axis, the panel name still on top.
+        ax.set_title(title, loc="left", pad=6)
+        hide = ("right", "top")
+    else:
+        # Ticks on top, beside the title, so the bottom margin is free.
+        ax.xaxis.set_ticks_position("top")
+        ax.set_title(title, loc="left", pad=title_pad)
+        hide = ("right", "bottom")
+    ax.grid(axis="x", color=GRIDLINE, lw=0.5, zorder=0)
+    ax.set_axisbelow(True)
+    for side in hide:
+        ax.spines[side].set_visible(False)
+
+
+def _bill_handles(df, sizes=True, floor=True):
+    def label(c):
+        if not sizes:
+            return c
+        q = int(value_for(marrakesh(df), c, "unmitigated", "n_qubits"))
+        return f"{c} ({q} qubits, {CIRCUIT_GATE_COUNTS[c]/1000:.1f}k gates)"
+    hs = [mpatches.Patch(facecolor=CASE_STUDY_STYLE[c][0], edgecolor=INK,
+                         linewidth=0.5, hatch=CASE_STUDY_STYLE[c][1] or None,
+                         label=label(c))
+          for c in CASE_STUDY_CIRCUITS]
+    if floor:
+        hs.append(mpatches.Patch(facecolor=MUTED, alpha=0.35, linewidth=0,
+                                 label="no QEM"))
+    return hs
+
+
+def _bill_rows(techniques=None, pair_step=0.88, family_gap=0.22):
+    """Row positions for plot 37: pairs within a family, a gap between them."""
+    ys, y, prev = {}, 0.0, None
+    fam = lambda t: t.split("_")[0] if t != "readout_error_mitigated" else "trex"
+    for t in (techniques or [t for t, _ in RESOURCE_BILL_ROWS]):
+        if prev is not None:
+            y += pair_step + (family_gap if fam(t) != fam(prev) else 0.0)
+        ys[t] = y
+        prev = t
+    return ys
+
+
+def plot_resource_bill(df):
+    """
+    What a mitigated job asks the system for, in absolute units: four
+    resources side by side, for the two case-study circuits.
+
+    Absolute rather than normalised on purpose.  Section 4 already gave the
+    QPU multiplier; what an admission controller needs is the reservation
+    itself, and the point of the figure is that the four columns do not rank
+    the configurations the same way.  PNA (post) sits at baseline QPU time in
+    (b) and near the top of (c); ZNE (Mitiq) is the cheapest open-source run on
+    every host axis while paying 6 to 16x the baseline on the QPU.
+
+    QPU, CPU and wall clock span four decades so they are on log axes, with
+    each value printed at the bar end because a log bar's length is not
+    proportional to the number.  Memory spans one decade from a ~0.5 GB
+    interpreter floor and stays linear.
+
+    The Qiskit rows are not left blank in (c) and (d): the mitigation runs on
+    IBM's servers, and an empty cell would read as zero host cost.
+
+    Three layouts of the same panels:
+      37_resource_bill.pdf          — full width, legend row underneath.
+      37a_resource_bill_compact.pdf — full width, tighter rows, the legend in
+                                      the empty corner above the row labels,
+                                      circuit sizes and the no-QEM band left
+                                      to the caption.
+      37b_resource_bill_column.pdf  — one column, panels in a 2 x 2 grid.
+    """
+    d = resource_bill(df)
+    base = (marrakesh(df)[marrakesh(df)["technique"] == "unmitigated"]
+            .set_index("circuit"))
+
+    # ── Original full-width layout ────────────────────────────────────────
+    ys = dict(RESOURCE_BILL_ROWS)
+    with plt.rc_context(PAPER_RC):
+        fig, axes = plt.subplots(1, 4, figsize=(PAPER_WIDTH_IN, 2.30), sharey=True)
+        fig.subplots_adjust(left=0.107, right=0.990, top=0.825, bottom=0.120,
+                            wspace=0.10)
+        for ax, spec in zip(axes, RESOURCE_BILL_PANELS):
+            _bill_panel(ax, d, base, spec, ys,
+                        {"ising_n98": -0.205, "vqe_uccsd_n6": 0.205}, 0.38)
+        axes[0].set_yticks(list(ys.values()))
+        axes[0].set_yticklabels([ts(t) for t in ys])
+        axes[0].set_ylim(7.75, -0.55)
+        fig.legend(handles=_bill_handles(df), ncol=3, frameon=False,
+                   loc="lower center", bbox_to_anchor=(0.55, 0.0),
+                   handlelength=1.6, columnspacing=2.0, handletextpad=0.4)
+        savefig("37_resource_bill.pdf", tight=False)
+
+    # ── A: compact full width ─────────────────────────────────────────────
+    # The unmitigated run is a row of its own at the top rather than a band
+    # behind the bars, so its two measured numbers are printed like every
+    # other configuration's.  Panel names on top; ticks and the legend under
+    # the panels.
+    techs_a = ["unmitigated"] + [t for t, _ in RESOURCE_BILL_ROWS]
+    d_a = resource_bill(df, techs_a)
+    ys = _bill_rows(techs_a)
+    off = {"ising_n98": -0.19, "vqe_uccsd_n6": 0.19}
+    with plt.rc_context(PAPER_RC):
+        fig, axes = plt.subplots(1, 4, figsize=(PAPER_WIDTH_IN, 2.10), sharey=True)
+        fig.subplots_adjust(left=0.122, right=0.990, top=0.899, bottom=0.138,
+                            wspace=0.10)
+        for ax, spec in zip(axes, RESOURCE_BILL_PANELS):
+            _bill_panel(ax, d_a, base, spec, ys, off, 0.36, band=False, bottom=True)
+        axes[0].set_yticks(list(ys.values()))
+        axes[0].set_yticklabels([ts(t) for t in ys])
+        axes[0].set_ylim(max(ys.values()) + 0.48, -0.48)
+        # One row under the tick labels, with each circuit's transpiled size
+        # (as in Table 1).
+        fig.legend(handles=_bill_handles(df, sizes=True, floor=False), ncol=2,
+                   frameon=False, loc="lower center", bbox_to_anchor=(0.5, 0.0),
+                   handlelength=1.4, handletextpad=0.35, columnspacing=2.0,
+                   borderpad=0.1, borderaxespad=0.05)
+        savefig("37a_resource_bill_compact.pdf", tight=False)
+
+    # ── B: one column, 2 x 2 ──────────────────────────────────────────────
+    with plt.rc_context(PAPER_RC):
+        fig, axes = plt.subplots(2, 2, figsize=(PAPER_COL_WIDTH_IN, 3.45),
+                                 sharey=True)
+        fig.subplots_adjust(left=0.235, right=0.975, top=0.880, bottom=0.070,
+                            wspace=0.10, hspace=0.44)
+        for ax, spec in zip(axes.flat, RESOURCE_BILL_PANELS):
+            _bill_panel(ax, d, base, spec, ys, off, 0.36, sparse=True, title_pad=9)
+        for ax in axes[:, 0]:
+            ax.set_yticks(list(ys.values()))
+            ax.set_yticklabels([ts(t) for t in ys])
+        axes[0, 0].set_ylim(max(ys.values()) + 0.48, -0.48)
+        fig.legend(handles=_bill_handles(df, sizes=False), ncol=3, frameon=False,
+                   loc="lower center", bbox_to_anchor=(0.55, 0.0),
+                   handlelength=1.4, columnspacing=1.2, handletextpad=0.35)
+        savefig("37b_resource_bill_column.pdf", tight=False)
+
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 38 — Phase-level resource profile (paper: Section 5, Finding 5)
+# ─────────────────────────────────────────────────────────────────────────────
+
+# The phases plot 38 shows, in the order the profiler recorded them, with
+# where each sits relative to the QPU.  Extrapolation, estimation and PNA's
+# noise-model generation are all sub-second, too short for the 1 Hz sampler,
+# so they carry a duration and nothing else.  PNA post-heavy builds its noise
+# model after execution (phase index 3 in the profiler data), not before.
+# The only phase left out is PNA post-heavy's measurement plan (under 0.06 s).
+PHASE_PROFILE_ROWS = [
+    ("zne_mitiq", "Folding",                "Folding",          "pre"),
+    ("zne_mitiq", "Executions",             "Executions",       "QPU"),
+    ("zne_mitiq", "Extrapolation",          "Extrapolation",    "post"),
+    ("pec_mitiq", "Noise Model Generation", "Noise model gen.", "pre"),
+    ("pec_mitiq", "Sampling",               "Sampling",         "pre"),
+    ("pec_mitiq", "Executions",             "Executions",       "QPU"),
+    ("pec_mitiq", "Estimation",             "Estimation",       "post"),
+    ("pna_pre",   "Noise Model Generation", "Noise model gen.", "pre"),
+    ("pna_pre",   "Propagation",            "Propagation",      "pre"),
+    ("pna_pre",   "Executions",             "Executions",       "QPU"),
+    ("pna_post",  "Executions",             "Executions",       "QPU"),
+    ("pna_post",  "Noise Model Generation", "Noise model gen.", "post"),
+    ("pna_post",  "Propagation",            "Propagation",      "post"),
+]
+
+# Phase classes, decided in units a reader can check against the figure:
+# a phase that keeps at least half a core busy is computing; one that does
+# not, but still moves at least 1 GB/s of DRAM traffic, is moving memory; the
+# rest are waiting on the QPU or dispatching to it.  Both rules have wide
+# slack on this data: busy phases hold 0.91 to 1.25 cores and the others at
+# most 0.29, and among the latter, traffic is either 1.2 to 2.7 GB/s or at
+# most 0.19.  The split matches the retire-rate / bytes-per-instruction
+# classification of plot 33 exactly.
+PHASE_CLASS_CORES   = 0.5
+PHASE_CLASS_DRAM_GB = 1.0
+# "mem. traffic", not "memory": these phases move memory relative to the CPU
+# work they do, but at 1.2 to 2.7 GB/s they are nowhere near saturating it.
+PHASE_CLASS_LABEL = {"compute": "compute", "memory": "mem. traffic", "wait": "wait"}
+
+
+def phase_class(cores: float, dram_gbs: float) -> str:
+    if cores >= PHASE_CLASS_CORES:
+        return "compute"
+    if dram_gbs >= PHASE_CLASS_DRAM_GB:
+        return "memory"
+    return "wait"
+
+
+def phase_profile() -> pd.DataFrame:
+    """
+    One row per (phase row of plot 38, case-study circuit): duration, mean
+    cores the job's own processes kept busy, peak resident memory, mean
+    host DRAM bandwidth, and the phase class derived from the middle two.
+
+    Cores and memory are process-scoped; DRAM bandwidth is host-wide (PCM has
+    no per-process mode), so it is the workload plus an idle floor that the
+    quietest phases put at about 0.04 GB/s.
+
+    Counters, and so the class, are kept only where the phase was actually
+    sampled (load_profiler_summary's `measured`).  PNA's noise-model phases
+    on vqe_uccsd_n6 have one sample covering 4 to 8% of the phase, which is
+    not a measurement; every other sub-second phase has none.
+    """
+    prof = load_profiler_summary()
+    rows = []
+    for i, (t, phase, label, stage) in enumerate(PHASE_PROFILE_ROWS):
+        for c in CASE_STUDY_CIRCUITS:
+            g = prof[(prof["technique"] == t) & (prof["Circuit"] == c)
+                     & (prof["Phase"] == phase)]
+            if g.empty:
+                continue
+            r = g.iloc[0]
+            ok = bool(r["measured"])
+            cores = float(r["Mean Cores Used"]) if ok else np.nan
+            dram  = float(r["DRAM Total Bandwidth Mean (GB/s)"]) if ok else np.nan
+            rows.append(dict(row=i, technique=t, phase=label, stage=stage,
+                             circuit=c,
+                             duration_s=float(r["Phase Duration (s)"]),
+                             # The run's metered QPU time, all of which falls
+                             # inside its executions phase.
+                             qpu_s=(float(r["QPU Time Cost (s)"])
+                                    if phase == "Executions" else np.nan),
+                             cores=cores,
+                             ram_gb=float(r["Peak RAM (GB)"]) if ok else np.nan,
+                             dram_gbs=dram,
+                             cls=phase_class(cores, dram) if ok else None))
+    return pd.DataFrame(rows)
+
+
+def plot_phase_profile():
+    """
+    The resource bill of plot 37 taken apart by phase: how long each phase
+    runs, how many cores it keeps busy, how much memory it holds and how much
+    DRAM traffic it generates, for the two case-study circuits.
+
+    Four resources on shared phase rows, so a row reads as one sentence:
+    "PEC sampling runs for six hours on one core, holds 3 GB and moves 2.7
+    GB/s".  The class column at the right is that sentence's verdict, and the
+    two dotted rules in (b) and (d) are the thresholds that produce it, so a
+    reader can re-derive every label from the bars.
+
+    Duration spans nine decades (0.4 ms of PEC estimation to six hours of PEC
+    sampling) and is on a log axis with printed values; the
+    other three span at most one and stay linear.  Each executions bar carries
+    a thinner dark bar for the QPU time inside it, so the QPU column of plot
+    37 lands on a phase and the rest of that bar reads as host-side dispatch
+    and queue wait.  A bar inside the bar rather than two stacked segments,
+    because stacked lengths do not add on a log axis.  For the same reason
+    the inner bar overstates its share (11 of 876 s draws as about half the
+    bar), so the share is printed beside the duration.  The QPU seconds
+    themselves are not: they are the same runs, and plot 37(b) prints them.
+
+    The dashed rule in (c) is the smallest footprint any phase reaches, which
+    is the Python and Qiskit process itself, so a bar at the rule allocates
+    nothing of its own.  The stage column says
+    where the phase sits relative to the QPU, which is what separates the two
+    PNA placements: the same propagation phase, before or after execution.
+    """
+    d = phase_profile()
+    n = len(PHASE_PROFILE_ROWS)
+    # Row pitch and the extra space between techniques match plot 37's
+    # compact layout, so the two figures read as one style.
+    gaps = np.cumsum([0.0] + [0.22 if PHASE_PROFILE_ROWS[i][0] != PHASE_PROFILE_ROWS[i - 1][0]
+                              else 0.0 for i in range(1, n)])
+    ypos = 0.88 * np.arange(n) + gaps
+    OFF = {"ising_n98": -0.19, "vqe_uccsd_n6": 0.19}
+    H = 0.36
+
+    panels = [
+        ("duration_s", "(a) Duration\n(s)",        "log",    (1e-4, 1e7),
+         [1e-3, 1e-1, 10, 1e3, 1e5], ["0.001", "0.1", "10", "1k", "100k"]),
+        ("cores",      "(b) CPU cores\nused",      "linear", (0.0, 1.75),
+         [0, 0.5, 1.0, 1.5], ["0", "0.5", "1", "1.5"]),
+        ("ram_gb",     "(c) Peak memory\n(GB)",    "linear", (0.0, 4.3),
+         [0, 1, 2, 3, 4], ["0", "1", "2", "3", "4"]),
+        ("dram_gbs",   "(d) DRAM traffic\n(GB/s)", "linear", (0.0, 3.9),
+         [0, 1, 2, 3], ["0", "1", "2", "3"]),
+    ]
+
+    def fmt(v, col):
+        if col == "duration_s":
+            if v >= 1e4:
+                return f"{v/1e3:.0f}k"
+            if v >= 1e3:
+                return f"{v/1e3:.1f}k"
+            return f"{v:.0f}" if v >= 1 else f"{v:.2g}"
+        if col == "ram_gb":
+            return f"{v:.1f}"
+        if col == "cores":
+            return f"{v:.2f}"
+        return f"{v:.2f}" if v < 1 else f"{v:.1f}"
+
+    # A white halo keeps a value legible where it crosses a threshold rule.
+    halo = [mpe.withStroke(linewidth=2.2, foreground="white")]
+
+    with plt.rc_context(PAPER_RC):
+        # Two-line panel titles: on one line, (c) and (d) are wider than
+        # their panels and run into the next one.
+        fig = plt.figure(figsize=(PAPER_WIDTH_IN, 3.15))
+        gs = fig.add_gridspec(1, 5, width_ratios=[1.45, 0.85, 0.85, 0.85, 1.0],
+                              wspace=0.10)
+        axes = [fig.add_subplot(gs[0, 0])]
+        axes += [fig.add_subplot(gs[0, k], sharey=axes[0]) for k in (1, 2, 3)]
+        ax_cls = fig.add_subplot(gs[0, 4], sharey=axes[0])
+        fig.subplots_adjust(left=0.215, right=0.995, top=0.826, bottom=0.013)
+
+        for ax, (col, title, scale, lim, ticks, labels) in zip(axes, panels):
+            ax.set_xscale(scale)
+            lo = lim[0]
+            for r in d.itertuples():
+                v = getattr(r, col)
+                if not np.isfinite(v):
+                    continue
+                y = ypos[r.row] + OFF[r.circuit]
+                colour, hatch = CASE_STUDY_STYLE[r.circuit]
+                ax.barh(y, v - lo, left=lo, height=H, color=colour,
+                        edgecolor=INK, linewidth=0.5, hatch=hatch or None,
+                        zorder=3)
+                text = fmt(v, col)
+                if col == "duration_s" and np.isfinite(r.qpu_s):
+                    text += f" ({100 * r.qpu_s / v:.0f}%)"
+                ax.annotate(text, (v, y), xytext=(2, 0),
+                            textcoords="offset points", va="center",
+                            color=INK, zorder=6, path_effects=halo)
+                if col == "duration_s" and np.isfinite(r.qpu_s):
+                    ax.barh(y, r.qpu_s - lo, left=lo, height=H * 0.45,
+                            color=INK, edgecolor="white", linewidth=0.4,
+                            zorder=4)
+            # Unsampled rows: one note across both bars, so an empty cell
+            # reads as "too short to measure" and not as zero.
+            if col != "duration_s":
+                for i, y in enumerate(ypos):
+                    if d[d["row"] == i][col].isna().all():
+                        ax.text(0.5 * (lim[0] + lim[1]), y, "not sampled",
+                                ha="center", va="center", color=MUTED,
+                                style="italic", zorder=4, path_effects=halo)
+            ax.set_xlim(*lim)
+            ax.set_xticks(ticks)
+            ax.set_xticklabels(labels)
+            ax.xaxis.set_minor_formatter(mticker.NullFormatter())
+            if scale == "log":
+                ax.xaxis.set_minor_locator(mticker.NullLocator())
+            ax.xaxis.set_ticks_position("top")
+            ax.tick_params(axis="x", pad=1, length=2)
+            ax.set_title(title, loc="left", pad=10, linespacing=1.0)
+            ax.grid(axis="x", color=GRIDLINE, lw=0.5, zorder=0)
+            ax.set_axisbelow(True)
+
+        # The two classification thresholds, where the reader can see which
+        # bars clear them.
+        for ax, x in ((axes[1], PHASE_CLASS_CORES), (axes[3], PHASE_CLASS_DRAM_GB)):
+            ax.axvline(x, color=INK, lw=0.8, ls=(0, (1, 1.5)), zorder=2)
+
+        # Process floor: the smallest peak RSS of any phase.
+        floor_gb = float(d["ram_gb"].min())
+        axes[2].axvline(floor_gb, color=INK, lw=0.8, ls=(0, (4, 2)), zorder=2)
+
+        # Stage and class columns.  Stage is a property of the phase, so it
+        # is printed once per row; class is measured, so once per bar, and the
+        # one row where the two circuits disagree (PNA pre-heavy executions)
+        # shows it.
+        for y, (_, _, _, stage) in zip(ypos, PHASE_PROFILE_ROWS):
+            ax_cls.text(0.09, y, stage, ha="left", va="center", color=INK)
+        for i, y in enumerate(ypos):
+            if d[d["row"] == i]["cls"].isna().all():
+                ax_cls.text(0.41, y, "< 1 s", ha="left", va="center",
+                            color=MUTED, style="italic")
+        for r in d[d["cls"].notna()].itertuples():
+            ax_cls.text(0.41, ypos[r.row] + OFF[r.circuit],
+                        PHASE_CLASS_LABEL[r.cls], ha="left", va="center",
+                        color=INK if r.cls != "wait" else MUTED,
+                        style="normal" if r.cls != "wait" else "italic")
+        ax_cls.set_xlim(0, 1)
+        ax_cls.set_xticks([])
+
+        for ax in axes + [ax_cls]:
+            ax.tick_params(axis="y", length=0, pad=2)
+            for side in ("right", "bottom"):
+                ax.spines[side].set_visible(False)
+        ax_cls.spines["top"].set_visible(False)
+        ax_cls.spines["left"].set_visible(False)
+        for ax in axes[1:] + [ax_cls]:
+            plt.setp(ax.get_yticklabels(), visible=False)
+
+        # Two-level row labels: phase name as the tick label, and the
+        # technique once per group at the figure's left edge.
+        a0 = axes[0]
+        a0.set_yticks(ypos)
+        a0.set_yticklabels([p for _, _, p, _ in PHASE_PROFILE_ROWS])
+        a0.set_ylim(ypos[-1] + 0.48, ypos[0] - 0.48)
+        lab_tr = mpl_transforms.blended_transform_factory(fig.transFigure, a0.transData)
+        for t in dict.fromkeys(t for t, *_ in PHASE_PROFILE_ROWS):
+            ys_t = [y for y, row in zip(ypos, PHASE_PROFILE_ROWS) if row[0] == t]
+            a0.text(0.006, 0.5 * (ys_t[0] + ys_t[-1]), ts(t), transform=lab_tr,
+                    ha="left", va="center", color=INK, fontweight="bold")
+        handles = [mpatches.Patch(facecolor=CASE_STUDY_STYLE[c][0], edgecolor=INK,
+                                  linewidth=0.5, hatch=CASE_STUDY_STYLE[c][1] or None,
+                                  label=c)
+                   for c in CASE_STUDY_CIRCUITS]
+        handles.append(mpatches.Patch(facecolor=INK, edgecolor="white",
+                                      linewidth=0.4, label="QPU time (share of phase)"))
+        # In the empty corner above the row labels, as in plot 37a, instead
+        # of a legend row underneath.  The dashed process-floor rule and the
+        # dotted class thresholds are left to the caption, which defines both.
+        fig.legend(handles=handles, ncol=1, frameon=False, loc="upper left",
+                   bbox_to_anchor=(0.0, 1.0), handlelength=1.2,
+                   handletextpad=0.3, labelspacing=0.2, borderpad=0.1,
+                   borderaxespad=0.05)
+
+        # The stage/class axes has no tick row, so its headers cannot be
+        # titles; they are set on the first line of the panel titles, read
+        # off the drawn layout rather than guessed as an offset.
+        fig.canvas.draw()
+        top = a0._left_title.get_window_extent(fig.canvas.get_renderer()).y1
+        y_top = fig.transFigure.inverted().transform((0, top))[1]
+        hdr_tr = mpl_transforms.blended_transform_factory(ax_cls.transAxes, fig.transFigure)
+        for x, head in ((0.09, "Stage"), (0.41, "Class")):
+            ax_cls.text(x, y_top, head, transform=hdr_tr, ha="left", va="top",
+                        color=INK)
+        savefig("38_phase_profile.pdf", tight=False)
+
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  TABLE — Phase-level resource profile (paper: Section 5, Finding 5)
+#
+#  Replaces plot 38 in the paper.  Every bar of that figure carried its value,
+#  so it was already being read as a table; this is that table.  Same data
+#  (phase_profile), same classes, same thresholds.
+# ─────────────────────────────────────────────────────────────────────────────
+
+TABLES_DIR = os.path.join(OUTPUTS_ROOT, "tables")
+
+PHASE_CLASS_TEXT = {"compute": "compute", "memory": "memory traffic", "wait": "wait"}
+
+
+def write_phase_profile_table() -> str:
+    """
+    Write the tabular body of the phase-profile table to
+    outputs/tables/phase_profile_table.tex.  The paper keeps its tables
+    inline (tab:phase-profile in sections/resource.tex, since reworded by
+    hand), so this is a source of numbers to paste, not a file it inputs.
+
+    One row per phase of plot 38, in the same order.  The sub-second phases
+    (extrapolation, estimation, PNA noise-model generation) were too short
+    for the 1 Hz profiler, so they carry a duration and dashes, and "not
+    sampled" in place of a class.  Each metric is a pair of
+    columns joined by a slash, ising_n98 then vqe_uccsd_n6, so both circuits'
+    values align.  The class is printed once where the two circuits agree.
+    """
+    d = phase_profile()
+    dash = r"\multicolumn{2}{c}{--}"
+
+    def dur(v):
+        if v >= 1e4:
+            return f"{v/1e3:.0f}k"
+        if v >= 1e3:
+            return f"{v/1e3:.1f}k"
+        if v >= 10:
+            return f"{v:.0f}"
+        return f"{v:.1f}" if v >= 1 else f"{v:.2g}"
+
+    fmts = {
+        "duration_s": dur,
+        "cores":      lambda v: f"{v:.2f}",
+        "ram_gb":     lambda v: f"{v:.1f}",
+        "dram_gbs":   lambda v: f"{v:.2f}" if v < 1 else f"{v:.1f}",
+    }
+
+    def pair(a, b, col):
+        if col == "qpu_share":
+            if not np.isfinite(a["qpu_s"]):
+                return dash
+            return (rf"{100 * a['qpu_s'] / a['duration_s']:.0f}\% & "
+                    rf"{100 * b['qpu_s'] / b['duration_s']:.0f}\%")
+        if not (np.isfinite(a[col]) and np.isfinite(b[col])):
+            return dash
+        return f"{fmts[col](a[col])} & {fmts[col](b[col])}"
+
+    lines = []
+    prev_t = None
+    for row in sorted(d["row"].unique()):
+        g = d[d["row"] == row].set_index("circuit")
+        a, b = (g.loc[c] for c in CASE_STUDY_CIRCUITS)
+        t = a["technique"]
+        if prev_t is not None and t != prev_t:
+            lines.append(r"\addlinespace[3pt]")
+        tech = ts(t) if t != prev_t else ""
+        prev_t = t
+        if a["cls"] is None or b["cls"] is None:
+            cls = r"\textit{not sampled}"
+        elif a["cls"] == b["cls"]:
+            cls = PHASE_CLASS_TEXT[a["cls"]]
+        else:
+            cls = f"{PHASE_CLASS_TEXT[a['cls']]} / {PHASE_CLASS_TEXT[b['cls']]}"
+        cells = [tech, a["phase"], a["stage"],
+                 pair(a, b, "duration_s"), pair(a, b, "qpu_share"),
+                 pair(a, b, "cores"), pair(a, b, "ram_gb"),
+                 pair(a, b, "dram_gbs"), cls]
+        lines.append(" & ".join(cells) + r" \\")
+
+    sep = r"@{\,/\,}"
+    spec = "@{}lll" + (r"r" + sep + "l") * 5 + "l@{}"
+    head = (r"\multicolumn{1}{@{}l}{Technique} & Phase & Stage"
+            r" & \multicolumn{2}{c}{Duration (s)}"
+            r" & \multicolumn{2}{c}{QPU share}"
+            r" & \multicolumn{2}{c}{CPU cores}"
+            r" & \multicolumn{2}{c}{Peak mem.\ (GB)}"
+            r" & \multicolumn{2}{c}{DRAM (GB/s)}"
+            r" & \multicolumn{1}{l@{}}{Class} \\")
+    body = "\n".join([
+        "% Generated by plot_motivational_experiments.py:write_phase_profile_table().",
+        "% Do not edit by hand; rerun the script.  Cells: ising_n98 / vqe_uccsd_n6.",
+        rf"\begin{{tabular}}{{{spec}}}",
+        r"\toprule",
+        head,
+        r"\midrule",
+        *lines,
+        r"\bottomrule",
+        r"\end{tabular}",
+        "",
+    ])
+    os.makedirs(TABLES_DIR, exist_ok=True)
+    path = os.path.join(TABLES_DIR, "phase_profile_table.tex")
+    with open(path, "w") as f:
+        f.write(body)
+    print(f"  Saved: {path}")
+    return path
+
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLOT 39 + TABLE — What each phase's duration scales with (Finding 6)
+#
+#  One power law per phase, log T = b0 + bG log G + bQ log Q, fitted three
+#  ways: qubit count only, gate count only, both.  The plot shows how well
+#  each generalises (leave one circuit out); the table gives the exponents of
+#  the both-predictor fit on all circuits next to the same held-out errors.
+#  G and Q are uncorrelated across the suite (r = 0.00 in log space), which
+#  is what lets the two exponents be told apart.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# (technique, column, label).  PNA is post-heavy only: pre-heavy runs the same
+# noise-model and propagation computations and matches within 4% (20% for
+# the noise model) on every circuit but the 5-second vqe_n4.  Extrapolation
+# and estimation are left out: they take 0.3 to 34 ms, at the level of timer
+# noise, so a power law fitted to them describes nothing.
+PREDICTOR_PHASES = [
+    ("zne_mitiq", "folding_s",         "ZNE folding"),
+    ("pec_mitiq", "noise_model_gen_s", "PEC noise model"),
+    ("pec_mitiq", "sampling_s",        "PEC sampling"),
+    ("pna_post",  "noise_model_gen_s", "PNA noise model"),
+    ("pna_post",  "propagation_s",     "PNA propagation"),
+]
+
+# Top of plot 39's error axis.  Every bar but one ends below it; that one
+# (PNA propagation from qubit count, 115x) gets an arrowhead and a caption
+# number instead of five times the axis height.
+PREDICTOR_Y_CAP = 25.0
+
+# (key, label, features, marker, fill).  Colour stays the technique's, as in
+# every other figure; the predictor set is the marker shape and its fill, so
+# a marker reads without colour.
+PREDICTOR_SETS = [
+    ("Q",  "Qubit count", ("Q",),     "o", "hollow"),
+    ("G",  "Gate count",  ("G",),     "s", "tint"),
+    ("GQ", "Both",        ("G", "Q"), "^", "solid"),
+]
+
+
+def phase_predictor_fits(df) -> pd.DataFrame:
+    """
+    One row per (phase, predictor set): the coefficients fitted on every
+    circuit the phase completed on, and the leave-one-circuit-out
+    multiplicative errors, max(pred, actual) / min(pred, actual).
+
+    G and Q are each circuit's canonical transpiled gate and qubit count (its
+    unmitigated transpilation), as in every other cross-technique plot.
+    """
+    d = marrakesh(df)
+    base = d[d["technique"] == "unmitigated"].set_index("circuit")
+    size = {"G": base["n_gates"].astype(float), "Q": base["n_qubits"].astype(float)}
+    rows = []
+    for t, col, label in PREDICTOR_PHASES:
+        s = d[d["technique"] == t].set_index("circuit")[col].dropna()
+        s = s[s > 0]
+        y = np.log(s.to_numpy(float))
+        n = len(y)
+        for key, _, feats, *_ in PREDICTOR_SETS:
+            X = np.column_stack([np.ones(n)] +
+                                [np.log(size[f].loc[s.index].to_numpy()) for f in feats])
+            beta = np.linalg.lstsq(X, y, rcond=None)[0]
+            errs = []
+            for i in range(n):
+                keep = np.arange(n) != i
+                b = np.linalg.lstsq(X[keep], y[keep], rcond=None)[0]
+                errs.append(float(np.exp(abs(X[i] @ b - y[i]))))
+            coef = dict(zip(("b0",) + feats, beta))
+            rows.append(dict(technique=t, column=col, phase=label, predictor=key,
+                             n=n, bG=coef.get("G", np.nan), bQ=coef.get("Q", np.nan),
+                             errs=errs, median=float(np.median(errs)),
+                             worst=float(np.max(errs)), best=float(np.min(errs))))
+    return pd.DataFrame(rows)
+
+
+def _predictor_style(t, fill, ms, legend=False):
+    """Technique colour (or neutral grey in the legend), predictor fill."""
+    hue = "#8c8c8c" if legend else tc(t)
+    if fill == "solid":
+        face, edge, ew = hue, INK, 0.5
+    elif fill == "tint":
+        r, g, b = mcolors.to_rgb(hue)
+        face = (r + (1 - r) * 0.55, g + (1 - g) * 0.55, b + (1 - b) * 0.55)
+        edge, ew = _darken(hue), 0.9
+    else:
+        face, edge, ew = "white", _darken(hue), 0.9
+    return dict(markerfacecolor=face, markeredgecolor=edge, markeredgewidth=ew, ms=ms)
+
+
+def _darken(colour, k=0.38):
+    r, g, b = mcolors.to_rgb(colour)
+    return (r * (1 - k), g * (1 - k), b * (1 - k))
+
+
+def plot_phase_predictors(df):
+    """
+    Held-out error of three submission-time size predictors for each phase's
+    duration, one column wide.
+
+    Each group is a phase, coloured by its technique as everywhere else in
+    the paper; within it the three predictor sets are marker shapes (qubit
+    count circle, gate count square, both triangle) with fills hollow, tint,
+    solid, so the predictor reads in greyscale too.  The marker is the median
+    error over held-out circuits and the bar spans best to worst on a log
+    axis capped at PREDICTOR_Y_CAP.  Only one bar exceeds it (PNA propagation
+    from qubit count alone, 115x); it ends in an arrowhead at the cap and the
+    caption gives its value, so the worst case is reported rather than hidden
+    while the 1-5x band, where the comparison happens, gets the height.  The
+    dotted rule is 2x.  No text in the plot.
+    """
+    fits = phase_predictor_fits(df)
+    off = {"Q": -0.24, "G": 0.0, "GQ": 0.24}
+    over = fits[fits["worst"] > PREDICTOR_Y_CAP]
+    for r in over.itertuples():
+        print(f"  plot 39: {r.phase} / {r.predictor} worst {r.worst:.0f}x exceeds the "
+              f"{PREDICTOR_Y_CAP:.0f}x cap; quote it in the caption")
+
+    with plt.rc_context(PAPER_RC):
+        fig, ax = plt.subplots(figsize=(PAPER_COL_WIDTH_IN, 2.05))
+        fig.subplots_adjust(left=0.150, right=0.985, top=0.970, bottom=0.285)
+
+        ax.axhline(2.0, color=INK, lw=0.8, ls=(0, (1, 1.5)), zorder=1)
+        for i, (t, col, label) in enumerate(PREDICTOR_PHASES):
+            for key, _, _, marker, fill in PREDICTOR_SETS:
+                r = fits[(fits["column"] == col) & (fits["technique"] == t)
+                         & (fits["predictor"] == key)].iloc[0]
+                x = i + off[key]
+                top = min(r["worst"], PREDICTOR_Y_CAP)
+                ax.plot([x, x], [r["best"], top], color=_darken(tc(t), 0.15),
+                        lw=0.9, solid_capstyle="butt", zorder=2)
+                if r["worst"] > PREDICTOR_Y_CAP:
+                    # Continues past the axis: an arrowhead at the cap.
+                    ax.annotate("", xy=(x, PREDICTOR_Y_CAP),
+                                xytext=(x, PREDICTOR_Y_CAP / 1.35),
+                                arrowprops=dict(arrowstyle="-|>,head_length=0.35,head_width=0.18",
+                                                color=_darken(tc(t), 0.15), lw=0.9,
+                                                shrinkA=0, shrinkB=0),
+                                annotation_clip=False, zorder=3)
+                ax.plot(x, r["median"], ls="none", marker=marker, zorder=4,
+                        **_predictor_style(t, fill, 5.0 if marker != "^" else 5.6))
+
+        ax.set_yscale("log")
+        ax.set_ylim(0.82, PREDICTOR_Y_CAP)
+        ax.set_yticks([1, 2, 5, 10, 20])
+        ax.set_yticklabels([r"1$\times$", r"2$\times$", r"5$\times$",
+                            r"10$\times$", r"20$\times$"])
+        ax.yaxis.set_minor_locator(mticker.NullLocator())
+        ax.set_ylabel("Prediction factor", labelpad=2)
+        ax.set_xlim(-0.5, len(PREDICTOR_PHASES) - 0.5)
+        ax.set_xticks(range(len(PREDICTOR_PHASES)))
+        ax.set_xticklabels([lab.replace(" ", "\n", 1) for *_, lab in PREDICTOR_PHASES],
+                           linespacing=1.0)
+        ax.tick_params(axis="x", length=0, pad=3)
+        ax.grid(axis="y", color=GRIDLINE, lw=0.5, zorder=0)
+        ax.set_axisbelow(True)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+
+        handles = [plt.Line2D([], [], ls="none", marker=m, label=lab,
+                              **_predictor_style(None, f, 5.0 if m != "^" else 5.6, legend=True))
+                   for _, lab, _, m, f in PREDICTOR_SETS]
+        fig.legend(handles=handles, ncol=3, frameon=False, loc="lower center",
+                   bbox_to_anchor=(0.56, 0.0), handlelength=1.0,
+                   columnspacing=1.6, handletextpad=0.35)
+        savefig("39_phase_predictors.pdf", tight=False)
+
+
+def write_phase_predictor_table(df) -> str:
+    """
+    Write the tabular body of the predictor table to
+    outputs/tables/phase_predictor_table.tex.  The paper keeps its tables
+    inline, so after a data change the rows are pasted over the tabular in
+    sections/resource.tex; the caption lives there.
+
+    Per phase: the exponents of the both-predictor fit on every circuit, then
+    the held-out error of each predictor set as median / worst.
+    """
+    fits = phase_predictor_fits(df)
+
+    def num(v):
+        s = f"{v:.2f}"
+        return s.replace("-", "$-$")
+
+    def err(med, worst):
+        w = f"{worst:.1f}" if worst < 10 else f"{worst:.0f}"
+        return rf"{med:.2f}\,/\,{w}"
+
+    lines = []
+    for t, col, label in PREDICTOR_PHASES:
+        f = fits[(fits["technique"] == t) & (fits["column"] == col)].set_index("predictor")
+        cells = [label, num(f.loc["GQ", "bG"]), num(f.loc["GQ", "bQ"])]
+        cells += [err(f.loc[k, "median"], f.loc[k, "worst"]) for k, *_ in PREDICTOR_SETS]
+        lines.append(" & ".join(cells) + r" \\")
+
+    body = "\n".join([
+        r"\begin{tabular}{@{}lrrccc@{}}",
+        r"\toprule",
+        r" & \multicolumn{2}{c}{Exponent} & \multicolumn{3}{c}{Prediction factor, median\,/\,worst} \\",
+        r"\cmidrule(lr){2-3} \cmidrule(lr){4-6}",
+        r"Phase & $\beta_G$ & $\beta_Q$ & Qubits & Gates & Both \\",
+        r"\midrule",
+        *lines,
+        r"\bottomrule",
+        r"\end{tabular}",
+        "",
+    ])
+    os.makedirs(TABLES_DIR, exist_ok=True)
+    path = os.path.join(TABLES_DIR, "phase_predictor_table.tex")
+    with open(path, "w") as fh:
+        fh.write(body)
+    print(f"  Saved: {path}")
+    return path
+
 
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
@@ -3067,6 +3964,11 @@ def main():
     plot_phase_kinds()                           # 33 — phase kinds + wall-time composition
     plot_parallel_headroom()                     # 34 — cores kept busy vs phase duration
     plot_cost_versus_quality(df)                 # 36 — fidelity against each cost axis
+    plot_resource_bill(df)                       # 37 — absolute resource bill (Finding 4)
+    plot_phase_profile()                         # 38 — per-phase resource profile (Finding 5)
+    write_phase_profile_table()                  # table — same data as 38 (Finding 5)
+    plot_phase_predictors(df)                    # 39 — size predictors per phase (Finding 6)
+    write_phase_predictor_table(df)              # table — exponents + held-out errors (Finding 6)
 
     print(f"\nDone. All plots written to {OUT_DIR}/")
 
