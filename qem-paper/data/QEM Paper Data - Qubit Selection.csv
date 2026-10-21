@@ -1,9 +1,0 @@
-Circuit,Transpiled Qubit count,Transpiled Gate count,Technique,Qubit Selection,Fidelity,QPU time cost (s),Estimated QPU time cost (s),Shot Count,Propagation (s),ESP,Backend
-vqe_uccsd_n4,4,1832,ZNE (IBM),Good,0.91,20,,,,0.2302439696,
-vqe_uccsd_n4,4,1832,ZNE (IBM),Bad,0.000392,21,,,,0.0962550175,
-vqe_uccsd_n4,4,1832,PEC (IBM),Good,0.9067,278,,,,0.2302439696,
-vqe_uccsd_n4,4,1832,PEC (IBM),Bad,0.891,498,,,,0.0962550175,
-ising_n66,76,5250,PNA (Pre-heavy),Good,0.9306,,,,78.0463,0.002291036855,
-ising_n66,76,5250,PNA (Pre-heavy),Bad,0.1387,,,,299.7471955,0.0009577831417,
-ising_n66,76,5250,PNA (Post-heavy),Good,0.90868,,,,71.66198221,0.002291036855,
-ising_n66,76,5250,PNA (Post-heavy),Bad,0.1807,,,,218.6164474,0.0009577831417,

@@ -1,5 +1,5 @@
 build
-qem-prep
+papers
 *.json
 .cache
 .python-version

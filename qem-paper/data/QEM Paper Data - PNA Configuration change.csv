@@ -1,4 +1,0 @@
-Circuit,Transpiled Qubit count,Transpiled Gate count,Technique,Truncation Param,Fidelity,QPU time cost (s)
-ising_n10,10,2480,PNA pre-heavy,10000,0.81,485
-ising_n10,10,2480,PNA pre-heavy,500,0.7151230046,13
-ising_n10,10,2480,PNA (Post-heavy),N/A,0.731710918,3
