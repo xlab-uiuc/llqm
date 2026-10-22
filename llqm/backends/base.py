@@ -27,7 +27,7 @@ from llqm.utils.config import (
     QEMTechnique,
     AnyQEMProvider,
 )
-from llqm.workloads.base import GeneratedProblem                                         
+from llqm.utils.workload import Workload                                         
 
 @dataclass
 class BackendInfo:
@@ -95,12 +95,12 @@ class BackendProvider(ABC):
 
     @staticmethod
     @abstractmethod
-    def transpiler(backend_info: BackendInfo, problem: GeneratedProblem) -> GeneratedProblem:
+    def transpiler(backend_info: BackendInfo, problem: Workload) -> Workload:
         """Transpile the given problem on the provided backend and return the transpiled problem."""
         ...
 
     @staticmethod
     @abstractmethod
-    def execute_estimator(backend_info: BackendInfo, problem: GeneratedProblem, options: EstimatorOptions) -> ExecutionResult:
+    def execute_estimator(backend_info: BackendInfo, problem: Workload, options: EstimatorOptions) -> ExecutionResult:
         """Execute a given problem on the provided backend and return observable values."""
         ...
