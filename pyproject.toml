@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llqm"
+version = "0.1.0"
+description = "Low-Level Quantum Virtual Machine"
+readme = "README.md"
+requires-python = ">=3.12"
+authors = [{ name = "Ayush Bansal" }]
+classifiers = []
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+#TODO: Need to clean up requirements?
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools]
+packages = [
+    "src",
+]
+
+[tool.setuptools.package-dir]
+"src" = "."
