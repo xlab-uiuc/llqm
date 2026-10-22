@@ -11,6 +11,7 @@ across a number of different classical and quantum backends.
 
 import queue
 from dataclasses import dataclass
+from typing import Any
 
 from qiskit.circuit import QuantumCircuit
 
@@ -24,9 +25,12 @@ class BaseTask:
     as well as the constraints that must be satisfied during execution.
     Each task will have a reference back to the workload it is derived from,
     so that the orchestrator can identify the requirements for execution.
+
+    TODO: Need to define what results look like for each task type
     """
 
     workload: Workload
+    result: Any  # Result of the task execution
 
 
 class QuantumTask(BaseTask):
