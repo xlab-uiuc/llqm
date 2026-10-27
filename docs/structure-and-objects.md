@@ -190,7 +190,7 @@ Note: The executor will apply the scheduling policy (for backends which don't do
 - Applies local scheduling where required, or delegates scheduling through the selected adapter. It reports actual placement and execution outcomes.
 - Executor can control scheduling policy subjective to the backend supporting the same or not.
   - Invokes the backend specific functions here.
-- On execution, returns to the callback handler, putting the **Task Result** with metadata in the postprocessor or **Results Queue**.
+- On execution, returns to the callback handler, putting the **Task Result** with metadata in the **Results Queue**.
 
 #### Task Result Object
 
@@ -281,16 +281,17 @@ Built by the LLQM class before creating and starting interfaces. Includes:
 
 **Backend completion callback:** after execution completes, returns execution information to the Executor, which publishes to the Results Queue.
 **Algorithmic continuation callback:** invoked by the Post-Processor once it creates the artifact from the results to send to the next pipeline phase; may combine using extrapolation/estimation to produce the final application result. It will never create more tasks, will just invoke next pipeline phase if more tasks are needed.
-  - A single task's completion is not necessarily a fan-in point. For example, three execution tasks may feed one extrapolation callback. The Post-Processor must know that the callback requires all three results, and must avoid invoking it three times or after only the first result.
+
+- A single task's completion is not necessarily a fan-in point. For example, three execution tasks may feed one extrapolation callback. The Post-Processor must know that the callback requires all three results, and must avoid invoking it three times or after only the first result.
 
 A concrete ownership arrangement using the existing objects would be:
 
-| Responsibility                                                                               | Owner                                                                   |
-| -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Construct tasks, dependencies, and continuation input requirements; check readiness from available artifacts to proceed further (can transfer it to post-processor for final tasks like extrapolation or estimation)     | Technique's internal phase/handler; Preprocessor for its decision tasks |
-| Retain registered tasks, pending continuation inputs, results, and completion state          | JobContext                                                              |
-| Match arriving results, check readiness (if required), and invoke each ready continuation once per attempt | Post-Processor                                                          |
-| Register new work and place only ready tasks into queues                                     | A shared submission operation associated with JobContext                |
+| Responsibility                                                                                                                                                                                                       | Owner                                                                   |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Construct tasks, dependencies, and continuation input requirements; check readiness from available artifacts to proceed further (can transfer it to post-processor for final tasks like extrapolation or estimation) | Technique's internal phase/handler; Preprocessor for its decision tasks |
+| Retain registered tasks, pending continuation inputs, results, and completion state                                                                                                                                  | JobContext                                                              |
+| Match arriving results, check readiness (if required), and invoke each ready continuation once per attempt                                                                                                           | Post-Processor                                                          |
+| Register new work and place only ready tasks into queues                                                                                                                                                             | A shared submission operation associated with JobContext                |
 
 This leaves graph construction entirely inside the algorithm. The Post-Processor only interprets task identities, dependency information, and callback readiness (if required, usually for final tasks); it does not interpret phases. Readiness is usually maintained inside technique-owned handlers using the available artifacts supplied by the post-processor.
 
@@ -312,7 +313,75 @@ The following describes the proposed handoffs:
 4. Technique-owned phases/handlers register tasks and continuations with the job. Ready tasks enter the resource queues.
 5. **Planner**, coordinated with the **Drift Gate**, dispatches eligible work to the **Executor**. Invalidated work returns to preprocessing/technique refresh.
 6. **Executor** uses the **Backend Adapter** and puts execution outcomes into the single **Results Queue**.
-7. **Post-Processor** updates job state, records observations with the **Profiler**, and invokes callbacks, can collect fan-in requirements for tasks if required (usually final tasks). Callbacks would create further tasks, repeating steps 4–7.
+7. **Post-Processor** updates job state, records observations with the **Profiler**, and invokes callbacks, can collect fan-in requirements for tasks if required (usually final tasks). Callbacks invoke the next technique phase when its required artifacts are available; that phase creates further tasks, repeating steps 4-7.
 8. An explicit terminal result goes through the **Fidelity Checker**. The completion path finalizes **JobContext**, and **Master** makes the result/status available to the user. Failure and cancellation paths also finalize the job.
 
 ### Visualization
+
+The flow is split into initialization and the recurring task/result path for readability. Solid arrows show control/data flow; dotted arrows show ownership, profiling exchanges, or queue monitoring.
+
+#### Initialization and application setup
+
+```mermaid
+flowchart TD
+    Master[LLQM Master] --> Logging[Logging Object]
+    Master --> Config[Config Object]
+    Master --> Interface[User interface / request listener]
+    Interface --> Request[User request]
+    Request --> Application[Application Object]
+    Request --> Job[JobContext]
+    Job -. owns .-> Application
+    Application --> Classifier[Classifier]
+    Classifier -->|Augment application| Application
+    Classifier -. consults .-> Profiler[Profiler]
+    Profiler -. models and policies .-> Classifier
+    Job --> Preferred[Preferred quantum backends for the application]
+    Application -. classification and constraints .-> Preferred
+    Preferred --> Preprocessor[Preprocessor]
+```
+
+The Preprocessor starts layout selection in the next diagram. JobContext retains the tasks, artifacts, and execution state throughout the flow. The execution path is shared by layout-selection tasks, (technique, config)-selection tasks when needed, and technique-generated tasks.
+
+#### Decisions, task execution, and continuation
+
+```mermaid
+flowchart TD
+    Preprocessor[Preprocessor] --> Layout[Create qubit layout-selection classical task]
+    Layout --> Queues[Ready tasks in resource-specific Task Queues]
+
+    Selection[Technique / algorithm and configuration selection]
+    Selection -->|Selected locally| Technique[Invoke selected technique pipeline]
+    Selection -->|If execution task needed| Queues
+    Technique --> Phase[Technique-internal phase: task decomposition and resource estimation]
+    Phase -->|Create ready tasks| Queues
+
+    Queues --> Planner[Pre-schedule Planner]
+    Planner --> Executor[Executor]
+    Executor -->|Submit| Backend[Backend adapter]
+    Backend -->|Completion callback| Executor
+    Executor -->|TaskResult| Results[Single Results Queue]
+    Results --> Post[Post-Processor: collect results, create/store artifacts, collect statistics]
+    Post --> Callback[Algorithmic continuation callback / fan-in when required]
+    Callback -->|Layout artifacts ready| Selection
+    Callback -->|Technique/configuration selection complete| Technique
+    Callback -->|Dependent artifacts ready: invoke next phase| Phase
+    Callback -->|Pipeline complete| Fidelity[Fidelity Constraint Checker]
+
+    Queues -. monitors QPU queue .-> Drift[Drift Gate]
+    Drift -->|Expired layout/artifacts: refresh affected work| Preprocessor
+
+    Profiler[Profiler] -. models and policies .-> Layout
+    Profiler -. models and policies .-> Selection
+    Profiler -. resource estimates .-> Phase
+    Post -. resource usage, telemetry, and statistics .-> Profiler
+
+    Fidelity --> Decision{More runs or return outcome?}
+    Decision -->|More runs| More[Additional runs: deferred]
+    Decision -->|Return outcome| Final[Finalize JobContext]
+    Final --> Master[LLQM Master / user interface]
+    Master --> User[Result and status to user]
+```
+
+The callback branches depend on the completed task and its registered continuation; they are not all taken for each result. The next technique phase proceeds once its required artifacts are available. The Drift Gate coordinates with the planner so invalidated tasks do not proceed to dispatch.
+
+The handwritten final decision to perform more runs is retained as a deferred branch; its re-entry path is left for later design.
