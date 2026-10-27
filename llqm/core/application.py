@@ -15,15 +15,20 @@ from __future__ import annotations
 from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
-from math import isfinite
-from numbers import Integral, Real
 from typing import Any
 from uuid import uuid4
 
-type JSONValue = None | bool | int | float | str | list[JSONValue] | dict[str, JSONValue]
-type JSONObject = dict[str, JSONValue]
+from llqm.common.types import JSONObject
+from llqm.common.validation import (
+    validate_finite_real,
+    validate_json_object,
+    validate_nonempty_string,
+    validate_nonnegative_integer,
+    validate_nonnegative_real,
+    validate_probability,
+)
 
-__all__ = ["Application", "JSONObject", "JSONValue"]
+__all__ = ["Application"]
 
 
 @dataclass(kw_only=True, slots=True, eq=False)
@@ -146,11 +151,11 @@ class Application:
         """
         if self.program is None:
             raise ValueError("program must not be None")
-        _validate_identifier(self.application_id, "application_id")
+        validate_nonempty_string(self.application_id, "application_id")
         for name in ("name", "program_format", "application_type"):
             value = getattr(self, name)
             if value is not None:
-                _validate_identifier(value, name)
+                validate_nonempty_string(value, name)
 
         if not isinstance(self.observables, Sequence) or isinstance(
             self.observables, (str, bytes, bytearray)
@@ -161,23 +166,18 @@ class Application:
         if not isinstance(self.parameters, dict):
             raise TypeError("parameters must be a dictionary keyed by parameter name")
         for key in self.parameters:
-            _validate_identifier(key, "parameter name")
+            validate_nonempty_string(key, "parameter name")
 
         if self.fidelity_target is not None:
-            _validate_probability(self.fidelity_target, "fidelity_target")
+            validate_probability(self.fidelity_target, "fidelity_target")
         for name in ("quantum_time_budget_s", "classical_time_budget_s"):
             value = getattr(self, name)
             if value is not None:
-                _validate_real(value, name)
-                if value < 0:
-                    raise ValueError(f"{name} must be nonnegative")
+                validate_nonnegative_real(value, name)
         for name in ("memory_budget_bytes", "shot_budget"):
             value = getattr(self, name)
             if value is not None:
-                if isinstance(value, bool) or not isinstance(value, Integral):
-                    raise TypeError(f"{name} must be an integer")
-                if value < 0:
-                    raise ValueError(f"{name} must be nonnegative")
+                validate_nonnegative_integer(value, name)
 
         if not isinstance(self.ideal_expectation_values, Sequence) or isinstance(
             self.ideal_expectation_values, (str, bytes, bytearray)
@@ -188,80 +188,21 @@ class Application:
                 raise ValueError("ideal_expectation_values must match observables in length")
             for value in self.ideal_expectation_values:
                 if value is not None:
-                    _validate_real(value, "ideal expectation value")
+                    validate_finite_real(value, "ideal expectation value")
         if self.ideal_bitstring is not None:
-            _validate_identifier(self.ideal_bitstring, "ideal_bitstring")
+            validate_nonempty_string(self.ideal_bitstring, "ideal_bitstring")
             if set(self.ideal_bitstring) - {"0", "1"}:
                 raise ValueError("ideal_bitstring must contain only '0' and '1'")
 
         _validate_classification(self.classification)
-        _validate_json_object(self.metadata, "metadata")
-
-
-def _validate_identifier(value: Any, name: str) -> None:
-    if not isinstance(value, str):
-        raise TypeError(f"{name} must be a string")
-    if not value.strip():
-        raise ValueError(f"{name} must not be empty or whitespace")
-
-
-def _validate_real(value: Any, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, Real):
-        raise TypeError(f"{name} must be a real number")
-    try:
-        finite = isfinite(value)
-    except OverflowError:
-        finite = False
-    if not finite:
-        raise ValueError(f"{name} must be finite")
-
-
-def _validate_probability(value: Any, name: str) -> None:
-    _validate_real(value, name)
-    if not 0 <= value <= 1:
-        raise ValueError(f"{name} must lie in [0, 1]")
+        validate_json_object(self.metadata, "metadata")
 
 
 def _validate_classification(value: JSONObject) -> None:
-    _validate_json_object(value, "classification")
+    validate_json_object(value, "classification")
     family = value.get("application_type")
     if family is not None:
-        _validate_identifier(family, "classification.application_type")
+        validate_nonempty_string(family, "classification.application_type")
     confidence = value.get("confidence")
     if confidence is not None:
-        _validate_probability(confidence, "classification.confidence")
-
-
-def _validate_json_object(value: Any, name: str) -> None:
-    """Reject lossy JSON coercions, non-finite numbers, and circular data."""
-    if not isinstance(value, dict):
-        raise TypeError(f"{name} must be a JSON object (dictionary)")
-
-    active: set[int] = set()
-
-    def visit(item: Any, path: str) -> None:
-        if item is None or type(item) in (str, bool, int):
-            return
-        if type(item) is float:
-            if not isfinite(item):
-                raise ValueError(f"{path} must be finite")
-            return
-        if not isinstance(item, (dict, list)):
-            raise TypeError(f"{path} must contain only JSON values")
-        identity = id(item)
-        if identity in active:
-            raise ValueError(f"{path} contains circular JSON data")
-        active.add(identity)
-        try:
-            if isinstance(item, dict):
-                for key, child in item.items():
-                    if not isinstance(key, str):
-                        raise TypeError(f"{path} keys must be strings")
-                    visit(child, f"{path}.{key}")
-            else:
-                for index, child in enumerate(item):
-                    visit(child, f"{path}[{index}]")
-        finally:
-            active.remove(identity)
-
-    visit(value, name)
+        validate_probability(confidence, "classification.confidence")
