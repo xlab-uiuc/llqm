@@ -301,3 +301,18 @@ Task Queue → Pre-schedule Planner → Executor → Backend adapter → Executo
 An Artifact represents reusable data produced for downstream pipeline tasks of the technique/algorithm. A TaskResult represents the outcome of an execution, which may fail without producing an artifact, and it is used by the Post-processor to create the artifact. Also the TaskResult is used to construct and report the profile back to the profiler.
 
 ---
+
+## Control Flow
+
+The following describes the proposed handoffs:
+
+1. **Master** initializes shared services and opens the interface.
+2. **Frontend conversion** produces an Application; Master creates its **JobContext** and invokes the **Classifier**.
+3. **Preprocessor** consults the **Registry** and **Profiler**, creates layout/selection tasks as needed, and starts the **Technique** after layout selected from preferred list of backends.
+4. Technique-owned phases/handlers register tasks and continuations with the job. Ready tasks enter the resource queues.
+5. **Planner**, coordinated with the **Drift Gate**, dispatches eligible work to the **Executor**. Invalidated work returns to preprocessing/technique refresh.
+6. **Executor** uses the **Backend Adapter** and puts execution outcomes into the single **Results Queue**.
+7. **Post-Processor** updates job state, records observations with the **Profiler**, and invokes callbacks, can collect fan-in requirements for tasks if required (usually final tasks). Callbacks would create further tasks, repeating steps 4–7.
+8. An explicit terminal result goes through the **Fidelity Checker**. The completion path finalizes **JobContext**, and **Master** makes the result/status available to the user. Failure and cancellation paths also finalize the job.
+
+### Visualization
