@@ -106,8 +106,7 @@ The **Job Context** is created by LLQM Master. After the application and job-con
   - The pipeline of the selected technique is invoked.
 - Can create a *task-decompositon and resource-estimation task* by the algorithm's implementations depending on need, subject to the algorithmic implementation.
 
-The technique is selected from the supported techniques, once selected, its pipeline function is invoked as
-the first task.
+The technique is selected from the supported techniques, once selected, its pipeline starts the first phase which creates tasks.
 
 ---
 
@@ -224,7 +223,7 @@ Note: The executor will apply the scheduling policy (for backends which don't do
 
 - Able to compute/estimate the fidelity of the obtained result
   - Currently only implemented for Mirror Circuits, need to add algorithms for general case.
-- If fidelity is good, the verdict is returned to the job-context which returns the outcome to the user via LLQM Master interface.
+- Return the fidelity verdict is returned to the job-context which returns the outcome to the user via LLQM Master interface.
 
 (Will implement the run repetitions (step 10) later.)
 
