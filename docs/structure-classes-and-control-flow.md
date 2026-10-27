@@ -18,7 +18,7 @@ The user input (from arbitrary frontend) needs to be converted into a LLQM quant
 - Builds the **Config Object**.
 - Starts a continuous listener for new requests (the user **interface**).
 - Creates a **Job Context** on a new application request.
-- The current [motivational-experiments-script](../qem_profiler/scripts/experiments/motivational_exp.py) serves as a early version of this.
+- The current [motivational-experiments-script](../qem_profiler/scripts/experiments/motivational_exp.py) serves as an early version of this.
 
 #### User interface
 
@@ -88,7 +88,7 @@ Classical backend doesn't need to be chosen at this instance but list of preferr
 [Step 3]
 
 Here the **Preprocessor Class** will be invoked to setup the computational tasks along with decision making tasks.
-The **Job Context** is created by LLQM Master. After the application and job-context are established and classification is complete, LLQM MAster invokes the preprocessor to create the initial decision task(s). Subsequent tasks will be created as the computation proceeds and postprocessor gets intermediate outputs to proceed down the computation pipeline.
+The **Job Context** is created by LLQM Master. After the application and job-context are established and classification is complete, LLQM Master invokes the preprocessor to create the initial decision task(s). Subsequent tasks will be created as the computation proceeds and postprocessor gets intermediate outputs to proceed down the computation pipeline.
 
 #### Preprocessor Class / Object
 
@@ -104,7 +104,7 @@ The **Job Context** is created by LLQM Master. After the application and job-con
   - Call back to the technique-configuration-selection handler.
 - Can create a *selection task* if intensive.
   - The pipeline of the selected technique is invoked.
-- Can create a *task-decompositon and resource-estimation task* by the algorithm's implementations depending on need, subject to the algorithmic implementation.
+- Can create a *task-decomposition and resource-estimation task* by the algorithm's implementations depending on need, subject to the algorithmic implementation.
 
 The technique is selected from the supported techniques, once selected, its pipeline starts the first phase which creates tasks.
 
@@ -187,7 +187,7 @@ Note: The executor will apply the scheduling policy (for backends which don't do
 
 - The executor is invoked by the pre-schedule planner which supplies the tasks to execute along with task requirements and guidelines for scheduling for better utilization.
 - Applies local scheduling where required, or delegates scheduling through the selected adapter. It reports actual placement and execution outcomes.
-- Executor can control scheduling policy subjective to the backend supporting the same or not.
+- Executor can control scheduling policy subject to the backend supporting the same or not.
   - Invokes the backend specific functions here.
 - On execution, returns to the callback handler, putting the **Task Result** with metadata in the **Results Queue**.
 
@@ -223,7 +223,7 @@ Note: The executor will apply the scheduling policy (for backends which don't do
 
 - Able to compute/estimate the fidelity of the obtained result
   - Currently only implemented for Mirror Circuits, need to add algorithms for general case.
-- Return the fidelity verdict is returned to the job-context which returns the outcome to the user via LLQM Master interface.
+- The fidelity verdict is returned to the job-context which returns the outcome to the user via LLQM Master interface.
 
 (Will implement the run repetitions (step 10) later.)
 
