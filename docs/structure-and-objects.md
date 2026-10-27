@@ -7,7 +7,7 @@ We'll first list out the classes/objects/abstractions building LLQM, then we'll 
 ### Initialization and Input from users:
 
 LLQM Master Class initializes all modules and opens the interface for the outside world.
-The user input (from arbitrary frontend) needs to be converted into a LLQM quantum application, which can be executed on arbitrary frontends.
+The user input (from arbitrary frontend) needs to be converted into a LLQM quantum application, which can be executed on supported backends.
 
 #### LLQM Master Object / Class
 
@@ -88,7 +88,7 @@ Classical backend doesn't need to be chosen at this instance but list of preferr
 [Step 3]
 
 Here the **Preprocessor Class** will be invoked to setup the computational tasks along with decision making tasks.
-The **Job Context** is created by LLQM Master after establishing an application task which creates the first preprocessor task. Subsequent tasks will be created as the computation proceeds and postprocessor gets intermediate outputs to proceed down the computation pipeline.
+The **Job Context** is created by LLQM Master. After the application and job-context are established and classification is complete, LLQM MAster invokes the preprocessor to create the initial decision task(s). Subsequent tasks will be created as the computation proceeds and postprocessor gets intermediate outputs to proceed down the computation pipeline.
 
 #### Preprocessor Class / Object
 
@@ -138,7 +138,7 @@ The task / result flow shown in the notes is:
 - Each ready task, along with its resource requirement, goes to a hardware-specific task queue.
 - The **Pre-Schedule Planner** polls these queues and sends the task for execution.
 - Results after execution go into the results queue.
-- The **Post-processor** picks and processes the results, then invokes the respective downstream task.
+- The **Post-processor** picks and processes the results, then invokes the registered continuation callback, which advances the technique when its required artifacts are available.
 
 ---
 
@@ -212,7 +212,7 @@ Note: The executor will apply the scheduling policy (for backends which don't do
 #### Artifacts Class/Object
 
 - Describe a `CalibrationSnapshot` and an `Artifact` record with identity, creation time, backend, relevant layout/configuration, and dependencies.
-- Specify which component invalidates artifacts and replaces affected work.
+- The Drift Gate identifies invalid artifacts and affected tasks; the Preprocessor coordinates their refresh with the owning technique.
 
 ---
 
@@ -224,7 +224,7 @@ Note: The executor will apply the scheduling policy (for backends which don't do
 
 - Able to compute/estimate the fidelity of the obtained result
   - Currently only implemented for Mirror Circuits, need to add algorithms for general case.
-- If fidelity is good, return the result back to the user.
+- If fidelity is good, the verdict is returned to the job-context which returns the outcome to the user via LLQM Master interface.
 
 (Will implement the run repetitions (step 10) later.)
 
