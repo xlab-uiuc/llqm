@@ -344,6 +344,8 @@ The Preprocessor starts layout selection in the next diagram. JobContext retains
 
 #### Decisions, task execution, and continuation
 
+##### Full overview
+
 ```mermaid
 flowchart TD
     Preprocessor[Preprocessor] --> Layout[Create qubit layout-selection classical task]
@@ -382,6 +384,78 @@ flowchart TD
     Master --> User[Result and status to user]
 ```
 
-The callback branches depend on the completed task and its registered continuation; they are not all taken for each result. The next technique phase proceeds once its required artifacts are available. The Drift Gate coordinates with the planner so invalidated tasks do not proceed to dispatch.
+The same flow is shown in four views to keep return arrows and feedback links from crossing the execution path. Tasks created in view 1 use view 2; their continuations in view 3 return to the named decision or phase in view 1. View 4 shows the drift and profiling connections.
+
+##### 1. Decisions and task creation
+
+```mermaid
+flowchart TD
+    Preprocessor["Preprocessor"] --> Layout["Create classical<br/>qubit layout-selection task"]
+    Layout --> Queues["Ready tasks in resource-specific<br/>Task Queues — continue in view 2"]
+
+    Selection["Technique / algorithm<br/>and configuration selection"]
+    Selection -->|Selected locally| Technique["Invoke selected<br/>technique pipeline"]
+    Selection -->|Selection task needed| Queues
+    Technique --> Phase["Technique-internal phase<br/>Task decomposition and<br/>resource estimation"]
+    Phase -->|Create ready tasks| Queues
+```
+
+Layout completion enters selection through the continuation in view 3. Selection can finish locally or use the shared task execution path before invoking the technique.
+
+##### 2. Shared task execution
+
+```mermaid
+flowchart TD
+    Queues["Ready Task Queues"] --> Planner["Pre-schedule Planner"]
+    Planner --> Executor["Executor"]
+    Executor -->|Submit| Backend["Backend adapter"]
+    Backend -->|Completion callback| Executor
+    Executor -->|TaskResult| Results["Single Results Queue"]
+    Results --> Post["Post-Processor<br/>Collect results; create/store artifacts;<br/>collect statistics"]
+    Post --> Callback["Algorithmic continuation callback<br/>Fan-in when required<br/>Continue in view 3"]
+```
+
+##### 3. Continuation and job completion
+
+```mermaid
+flowchart TD
+    Callback["Algorithmic continuation callback<br/>Branch according to the completed task"]
+    Callback -->|"Layout artifacts<br/>ready"| Selection["Technique and<br/>configuration selection<br/>View 1"]
+    Callback -->|"Selection<br/>complete"| Technique["Invoke selected<br/>technique pipeline<br/>View 1"]
+    Callback -->|"Dependent artifacts<br/>ready"| Phase["Invoke next<br/>technique phase<br/>View 1"]
+    Callback -->|"Pipeline<br/>complete"| Fidelity["Fidelity Constraint<br/>Checker"]
+
+    Fidelity --> Decision{"More runs or<br/>return outcome?"}
+    Decision -->|More runs| More["Additional runs<br/>Deferred"]
+    Decision -->|Return outcome| Final["Finalize JobContext"]
+    Final --> Master["LLQM Master / user interface"]
+    Master --> User["Result and status to user"]
+```
+
+The callback takes the branch registered for the completed task; it does not take every branch. The next technique phase proceeds once its required artifacts are available. That phase creates any further tasks and sends them through views 1–2 again.
 
 The handwritten final decision to perform more runs is retained as a deferred branch; its re-entry path is left for later design.
+
+##### 4. Drift and profiling feedback
+
+```mermaid
+flowchart TD
+    subgraph DriftPath["Artifact validity"]
+        direction TB
+        Queues["QPU Task Queue"] -. monitored by .-> Drift["Drift Gate"]
+        Drift -->|Expired layout/artifacts| Refresh["Preprocessor — view 1<br/>Refresh affected work"]
+    end
+
+    subgraph ProfilePath["Profiling feedback"]
+        direction TB
+        Post["Post-Processor — view 2"] -. usage, telemetry, statistics .-> Profiler["Profiler"]
+        Profiler -. models and policies .-> Layout["Layout-selection task<br/>View 1"]
+        Profiler -. models and policies .-> Selection["Technique/configuration<br/>selection — view 1"]
+        Profiler -. resource estimates .-> Phase["Technique-internal phase<br/>View 1"]
+    end
+
+    style DriftPath fill:transparent,stroke:none
+    style ProfilePath fill:transparent,stroke:none
+```
+
+The Drift Gate coordinates with the planner so invalidated tasks do not proceed to dispatch. Refresh returns to the Preprocessor while retaining valid independent work. Profiling informs layout selection, technique/configuration selection, and phase resource estimation without adding a separate execution path.
