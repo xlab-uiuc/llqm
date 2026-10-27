@@ -1,108 +1,78 @@
 """The submitted application and annotations used to plan its execution.
 
-This module deliberately does not import a quantum SDK. Frontend adapters own
-program/observable conversion and domain-specific validation; the classifier
-adds knowledge about the submitted workload. Backend choices, generated tasks,
-consumed resources, and execution attempts belong to the eventual JobContext.
+A frontend adapter converts the user's input into an Application, so
+``program`` and ``observables`` are already in LLQM's internal representation
+(Qiskit as of now). This module does not import a quantum SDK at
+runtime. The classifier adds its assessment as a ``Classification``. Backend
+choices, generated tasks, consumed resources, and execution attempts belong to
+the JobContext.
 
-The payload and optional benchmark references build on ``GeneratedProblem`` in
-qem_profiler. Constraints follow the LLQM paper's Overview: a fidelity floor,
-quantum and classical compute budgets, a memory ceiling, and a total shot cap.
+Hints and constraints follow the LLQM Specification: optional hints steer
+method selection, and the hard constraints are a fidelity floor, quantum and
+classical compute budgets, a memory ceiling, and a total shot cap.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from copy import deepcopy
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from llqm.common.types import JSONObject
 from llqm.common.validation import (
     validate_finite_real,
+    validate_identifier_sequence,
     validate_json_object,
     validate_nonempty_string,
     validate_nonnegative_integer,
     validate_nonnegative_real,
     validate_probability,
+    validate_sequence,
 )
 
-__all__ = ["Application"]
+if TYPE_CHECKING:
+    from qiskit.circuit import QuantumCircuit
+    from qiskit.quantum_info import SparsePauliOp
+
+__all__ = ["Application", "Classification", "Constraints", "Hints"]
 
 
-@dataclass(kw_only=True, slots=True, eq=False)
-class Application:
-    """A generic workload submitted to LLQM, independent of execution state.
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Hints:
+    """Optional user choices that steer or force the pipeline's decisions.
 
-    ``program`` is an opaque, non-None payload, such as a circuit object or
-    OpenQASM source. ``program_format`` optionally identifies its representation
-    to adapters (for example, ``"qiskit"`` or ``"openqasm3"``). No conversion or
-    circuit inspection takes place here.
-
-    ``observables`` contains zero or more opaque observable payloads. An empty
-    tuple supports sampling workloads. Wrap a single observable in a tuple,
-    including when that observable is itself a dictionary of Pauli coefficients.
-    ``parameters`` maps parameter names to adapter-defined values; these values
-    and the program/observables need not be JSON serializable.
-
-    ``application_type`` preserves the user-supplied family identifier. A
-    classifier can annotate ``classification`` with an inferred
-    ``application_type``, an optional ``confidence`` in [0, 1], and additional
-    JSON information such as features and ranked technique/backend candidates.
-    Candidate identifiers and their schemas are owned by the classifier and
-    registries, not hard-coded here. ``effective_application_type`` prefers the
-    supplied type without discarding the classifier's independent assessment.
-
-    ``fidelity_target`` is a requested minimum in [0, 1], not measured fidelity.
-    Resource budgets are per-execution ceilings for JobContext to account for:
-    quantum time in seconds, combined CPU/GPU compute time in seconds, peak
-    memory in bytes, and total shots across the execution. They are not per-task
-    allocations or a repetition count. None means unspecified; zero is a valid
-    explicit limit. No default budget or fidelity guarantee is assumed.
-
-    Optional ideal expectation values correspond positionally to observables;
-    an empty tuple means none are supplied, and individual entries may be None.
-    Ideal values may be zero or negative. ``ideal_bitstring`` is an optional
-    known output for benchmark sampling. Neither is inferred or computed here.
-
-    Construction validates this record and copies JSON annotations, the
-    parameter mapping, and the observable/reference containers. Opaque payloads
-    and parameter values are retained by reference. Treat those payloads as
-    read-only after submission: transformations should produce artifacts or a
-    new Application with appropriate benchmark references and annotations.
-
-    The record remains mutable for enrichment. Use ``set_classification`` for
-    validated classifier updates and ``validate`` after other direct edits,
-    before admission. JobContext will own execution-time constraint enforcement.
-    Full program serialization and resource enforcement are outside this class.
-
-    Example::
-
-        application = Application(
-            program=circuit,
-            program_format="qiskit",
-            observables=(hamiltonian,),
-            parameters={"theta": 0.25},
-            application_type="vqe",
-            fidelity_target=0.8,
-            shot_budget=100_000,
-            metadata={"experiment": "layout-comparison"},
-        )
-        application.set_classification({
-            "application_type": "vqe",
-            "confidence": 0.9,
-            "ranked_techniques": ["zne", "pec"],
-        })
+    ``application_type`` names an application family. ``techniques``,
+    ``layouts``, and ``backends`` list preferred algorithm registry entries
+    for QEM techniques, layout (qubit mapping) methods, and quantum backends,
+    most preferred first. A supplied hint takes precedence over the
+    classifier's ranking for the same decision.
     """
 
-    program: Any = field(repr=False)
-    application_id: str = field(default_factory=lambda: str(uuid4()))
-    name: str | None = None
-    program_format: str | None = None
-    observables: Sequence[Any] = field(default_factory=tuple, repr=False)
-    parameters: dict[str, Any] = field(default_factory=dict, repr=False)
     application_type: str | None = None
+    techniques: Sequence[str] = ()
+    layouts: Sequence[str] = ()
+    backends: Sequence[str] = ()
+
+    def __post_init__(self) -> None:
+        if self.application_type is not None:
+            validate_nonempty_string(self.application_type, "hints.application_type")
+        for name in ("techniques", "layouts", "backends"):
+            value = getattr(self, name)
+            validate_identifier_sequence(value, f"hints.{name}")
+            object.__setattr__(self, name, tuple(value))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Constraints:
+    """Hard per-job limits supplied by the user.
+
+    ``fidelity_target`` is the requested minimum in [0, 1], not a measured
+    fidelity. Budgets are ceilings for the whole execution: quantum time in
+    seconds, combined CPU/GPU compute time in seconds, peak memory in bytes,
+    and total shots. None means unspecified; zero is a valid explicit limit.
+    """
 
     fidelity_target: float | None = None
     quantum_time_budget_s: float | None = None
@@ -110,57 +80,131 @@ class Application:
     memory_budget_bytes: int | None = None
     shot_budget: int | None = None
 
-    ideal_expectation_values: Sequence[float | None] = field(default_factory=tuple)
-    ideal_bitstring: str | None = None
+    def __post_init__(self) -> None:
+        if self.fidelity_target is not None:
+            validate_probability(self.fidelity_target, "constraints.fidelity_target")
+        for name in ("quantum_time_budget_s", "classical_time_budget_s"):
+            value = getattr(self, name)
+            if value is not None:
+                validate_nonnegative_real(value, f"constraints.{name}")
+        for name in ("memory_budget_bytes", "shot_budget"):
+            value = getattr(self, name)
+            if value is not None:
+                validate_nonnegative_integer(value, f"constraints.{name}")
 
-    classification: JSONObject = field(default_factory=dict)
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Classification:
+    """The classifier's assessment of an application.
+
+    Rankings list registry keys for candidate techniques, layout (qubit
+    mapping) methods, and quantum backends, best first. ``confidence`` lies in
+    [0, 1] and ``method`` identifies the classification method that produced
+    this assessment. ``features`` holds program features extracted from the
+    circuit structure.
+    """
+
+    application_type: str | None = None
+    confidence: float | None = None
+    method: str | None = None
+    features: JSONObject = field(default_factory=dict)
+    ranked_techniques: Sequence[str] = ()
+    ranked_layouts: Sequence[str] = ()
+    ranked_backends: Sequence[str] = ()
     metadata: JSONObject = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        self.validate()
+        for name in ("application_type", "method"):
+            value = getattr(self, name)
+            if value is not None:
+                validate_nonempty_string(value, f"classification.{name}")
+        if self.confidence is not None:
+            validate_probability(self.confidence, "classification.confidence")
+        for name in ("ranked_techniques", "ranked_layouts", "ranked_backends"):
+            value = getattr(self, name)
+            validate_identifier_sequence(value, f"classification.{name}")
+            object.__setattr__(self, name, tuple(value))
+        for name in ("features", "metadata"):
+            value = getattr(self, name)
+            validate_json_object(value, f"classification.{name}")
+            object.__setattr__(self, name, deepcopy(value))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class Application:
+    """A generic workload submitted to LLQM, independent of execution state.
+
+    ``program`` is the converted circuit and ``source_format`` records what
+    the user submitted (for example, ``"qiskit"`` or ``"openqasm3"``).
+    ``observables`` may be empty for sampling workloads. ``parameters`` maps
+    parameter names to values for binding.
+
+    Optional ideal expectation values correspond positionally to observables
+    and individual entries may be None; ``ideal_bitstring`` is a known output
+    for sampling. These references are used by the Fidelity Checker and are
+    never inferred here.
+
+    The record is immutable. The classifier's output is attached with
+    ``with_classification``, which returns a new instance with the same
+    ``application_id``; the classifier can be disabled if not required.
+    Construction validates the record and copies its containers; SDK payloads
+    and parameter values are kept by reference and must not be modified after
+    submission.
+    """
+
+    program: QuantumCircuit = field(repr=False)
+    source_format: str
+    application_id: str = field(default_factory=lambda: str(uuid4()))
+    name: str | None = None
+    observables: Sequence[SparsePauliOp] = field(default_factory=tuple, repr=False)
+    parameters: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    hints: Hints = field(default_factory=Hints)
+    constraints: Constraints = field(default_factory=Constraints)
+
+    ideal_expectation_values: Sequence[float | None] = ()
+    ideal_bitstring: str | None = None
+
+    classification: Classification | None = None
+    metadata: JSONObject = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self._validate()
         # Copy containers without trying to clone SDK payloads or callables.
-        self.observables = tuple(self.observables)
-        self.parameters = dict(self.parameters)
-        self.ideal_expectation_values = tuple(self.ideal_expectation_values)
-        self.classification = deepcopy(self.classification)
-        self.metadata = deepcopy(self.metadata)
+        object.__setattr__(self, "observables", tuple(self.observables))
+        object.__setattr__(self, "parameters", dict(self.parameters))
+        object.__setattr__(
+            self, "ideal_expectation_values", tuple(self.ideal_expectation_values)
+        )
+        object.__setattr__(self, "metadata", deepcopy(self.metadata))
 
     @property
     def effective_application_type(self) -> str | None:
-        """Return the supplied family, or the classifier's family if absent."""
-        if self.application_type is not None:
-            return self.application_type
-        inferred = self.classification.get("application_type")
-        return inferred if isinstance(inferred, str) else None
+        """Return the hinted family, or the classifier's family if absent."""
+        if self.hints.application_type is not None:
+            return self.hints.application_type
+        if self.classification is not None:
+            return self.classification.application_type
+        return None
 
-    def set_classification(self, classification: JSONObject) -> None:
-        """Replace classifier annotations without overwriting supplied inputs.
+    def with_classification(self, classification: Classification) -> Application:
+        """Return a copy of this application carrying ``classification``."""
+        return replace(self, classification=classification)
 
-        Replacement avoids retaining stale rankings from an earlier assessment.
-        Invalid updates leave the existing annotations untouched.
-        """
-        _validate_classification(classification)
-        self.classification = deepcopy(classification)
-
-    def validate(self) -> None:
+    def _validate(self) -> None:
         """Check record-level invariants without interpreting quantum payloads.
 
-        Raises TypeError for incompatible types and ValueError for invalid
-        values. Adapters must validate circuit/observable compatibility and
-        parameter bindings; this method does not make a workload executable.
+        Adapters validate circuit/observable compatibility and parameter
+        bindings; this does not make a workload executable.
         """
         if self.program is None:
             raise ValueError("program must not be None")
+        validate_nonempty_string(self.source_format, "source_format")
         validate_nonempty_string(self.application_id, "application_id")
-        for name in ("name", "program_format", "application_type"):
-            value = getattr(self, name)
-            if value is not None:
-                validate_nonempty_string(value, name)
+        if self.name is not None:
+            validate_nonempty_string(self.name, "name")
 
-        if not isinstance(self.observables, Sequence) or isinstance(
-            self.observables, (str, bytes, bytearray)
-        ):
-            raise TypeError("observables must be a sequence of observable payloads")
+        validate_sequence(self.observables, "observables")
         if any(observable is None for observable in self.observables):
             raise ValueError("observables must not contain None; use () for sampling")
         if not isinstance(self.parameters, dict):
@@ -168,21 +212,12 @@ class Application:
         for key in self.parameters:
             validate_nonempty_string(key, "parameter name")
 
-        if self.fidelity_target is not None:
-            validate_probability(self.fidelity_target, "fidelity_target")
-        for name in ("quantum_time_budget_s", "classical_time_budget_s"):
-            value = getattr(self, name)
-            if value is not None:
-                validate_nonnegative_real(value, name)
-        for name in ("memory_budget_bytes", "shot_budget"):
-            value = getattr(self, name)
-            if value is not None:
-                validate_nonnegative_integer(value, name)
+        if not isinstance(self.hints, Hints):
+            raise TypeError("hints must be a Hints instance")
+        if not isinstance(self.constraints, Constraints):
+            raise TypeError("constraints must be a Constraints instance")
 
-        if not isinstance(self.ideal_expectation_values, Sequence) or isinstance(
-            self.ideal_expectation_values, (str, bytes, bytearray)
-        ):
-            raise TypeError("ideal_expectation_values must be a sequence of reference values")
+        validate_sequence(self.ideal_expectation_values, "ideal_expectation_values")
         if self.ideal_expectation_values:
             if len(self.ideal_expectation_values) != len(self.observables):
                 raise ValueError("ideal_expectation_values must match observables in length")
@@ -194,15 +229,8 @@ class Application:
             if set(self.ideal_bitstring) - {"0", "1"}:
                 raise ValueError("ideal_bitstring must contain only '0' and '1'")
 
-        _validate_classification(self.classification)
+        if self.classification is not None and not isinstance(
+            self.classification, Classification
+        ):
+            raise TypeError("classification must be a Classification instance")
         validate_json_object(self.metadata, "metadata")
-
-
-def _validate_classification(value: JSONObject) -> None:
-    validate_json_object(value, "classification")
-    family = value.get("application_type")
-    if family is not None:
-        validate_nonempty_string(family, "classification.application_type")
-    confidence = value.get("confidence")
-    if confidence is not None:
-        validate_probability(confidence, "classification.confidence")

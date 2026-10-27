@@ -6,12 +6,15 @@ identifies the field in error messages. Domain-specific schemas stay with the
 objects that own them.
 """
 
+from collections.abc import Sequence
 from math import isfinite
 from numbers import Integral, Real
 from typing import Any
 
 __all__ = [
     "validate_nonempty_string",
+    "validate_sequence",
+    "validate_identifier_sequence",
     "validate_finite_real",
     "validate_nonnegative_real",
     "validate_nonnegative_integer",
@@ -26,6 +29,21 @@ def validate_nonempty_string(value: Any, name: str) -> None:
         raise TypeError(f"{name} must be a string")
     if not value.strip():
         raise ValueError(f"{name} must not be empty or whitespace")
+
+
+def validate_sequence(value: Any, name: str) -> None:
+    """Require a sequence, excluding strings and bytes-like objects."""
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise TypeError(f"{name} must be a sequence")
+
+
+def validate_identifier_sequence(value: Any, name: str) -> None:
+    """Require a sequence of unique non-empty strings, such as registry keys."""
+    validate_sequence(value, name)
+    for item in value:
+        validate_nonempty_string(item, f"{name} entry")
+    if len(set(value)) != len(value):
+        raise ValueError(f"{name} must not contain duplicates")
 
 
 def validate_finite_real(value: Any, name: str) -> None:
