@@ -57,10 +57,11 @@ class Continuation:
     continuation and its input artifacts as dependencies. ``expected_outputs``
     maps each such output name to its artifact kind, set by the continuation's
     creator; the handler publishes exactly these. A handler that only invokes
-    the next phase declares none. Inline compute
-    counts against the job's classical budget; the Post-processor measures it
-    and reports it to the Profiler under ``stage``, ``technique``, and
-    ``implementation``, as it does for tasks.
+    the next phase declares none. Inline compute counts against the job's
+    classical budget: the Post-processor records each invocation as a
+    ContinuationRun (outcome, timing, usage, published artifacts), reported to
+    the Profiler under ``stage``, ``technique``, and ``implementation`` as it
+    does for tasks. A handler that raises produces a failed run.
 
     Task IDs and the continuation ID can be allocated before either record is
     registered. JobContext must check matching job ownership and Task's
@@ -73,7 +74,9 @@ class Continuation:
     inputs produced under one calibration state, as ZNE extrapolation and PEC
     estimation do. Execution independence does not imply independence of
     hardware state: when any member of such a set is invalidated, the whole
-    set is recomputed, including members that already completed.
+    set is recomputed, including members that already completed. If a
+    member's execution snapshot is unknown, JobContext logs a warning and
+    treats that member as belonging to the common snapshot.
 
     Refreshed or retried work uses new task IDs and a new continuation whose
     ``supersedes_continuation_id`` names the replaced one; records are never

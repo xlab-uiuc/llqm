@@ -110,6 +110,10 @@ class Artifact:
     inherited evidence.
 
     ``backend_id`` optionally identifies the backend this output concerns.
+    For a task-produced artifact it is the backend the task actually ran on,
+    and ``calibration_snapshot_ids`` holds the snapshots the task was planned
+    against (the basis of the artifact's validity) plus the snapshot observed
+    at execution when known (the basis of common-snapshot checks).
     ``layout`` and ``configuration`` are JSON descriptions whose schemas belong
     to their producing algorithms. Empty descriptions mean unspecified. A
     combined output may depend on multiple snapshots of a backend.

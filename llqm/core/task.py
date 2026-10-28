@@ -166,13 +166,18 @@ class Task:
     Application, stage, technique, implementation, configuration, layout, and
     calibration IDs are profiling provenance. Stage is an opaque label, not
     an orchestration state. Technique/implementation may be unspecified for
-    initial decisions. Artifact creation carries forward input artifact IDs,
-    producer identity, plan version, and relevant context from this record.
-    ``calibration_snapshot_ids`` are the snapshots the task was planned
-    against; calibration can change while work waits in a provider queue, so
-    the snapshot in effect at execution is observed and recorded in TaskResult.
-    Common-snapshot requirements of continuations are checked against that
-    observed snapshot.
+    initial decisions. ``calibration_snapshot_ids`` are the snapshots the task
+    was planned against; calibration can change while work waits in a
+    provider queue, so the snapshot in effect at execution is observed and
+    recorded in TaskResult. Common-snapshot requirements of continuations are
+    checked against that observed snapshot.
+
+    Artifacts created from this task's result take input artifact IDs,
+    producer identity, plan version, layout, and configuration from this
+    record, but actual placement and calibration from the TaskResult:
+    ``backend_id`` is the backend the task ran on, and
+    ``calibration_snapshot_ids`` are this task's planned snapshots plus the
+    execution snapshot when it is known.
 
     Fields are shallow-frozen, sequences become tuples, and JSON dictionaries
     are deep-copied. Operation payloads and resource records stay by reference;
