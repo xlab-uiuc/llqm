@@ -188,6 +188,7 @@ Note: The executor will apply the scheduling policy (for backends which don't do
 
 - The executor is invoked by the pre-schedule planner which supplies the tasks to execute along with task requirements and guidelines for scheduling for better utilization.
 - Applies local scheduling where required, or delegates scheduling through the selected adapter. It reports actual placement and execution outcomes.
+- Each independent QPU task is submitted separately as its own backend job; the executor does not pack several tasks into one submission.
 - Executor can control scheduling policy subject to the backend supporting the same or not.
   - Invokes the backend specific functions here.
 - On execution, returns to the callback handler, putting the **Task Result** with metadata in the **Results Queue**.
