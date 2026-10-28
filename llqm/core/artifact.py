@@ -20,7 +20,6 @@ from llqm.common.validation import (
     validate_json_object,
     validate_nonempty_string,
     validate_nonnegative_integer,
-    validate_sequence,
 )
 
 __all__ = ["Artifact", "CalibrationSnapshot"]
@@ -87,17 +86,19 @@ class Artifact:
     ``dependency_ids`` names upstream artifacts, not tasks. Record every input
     affecting validity, including layout/noise-model inputs. JobContext will
     resolve references and check the graph; this record only checks local
-    invariants. ``calibration_snapshots`` records direct calibration evidence;
-    the Drift Gate also follows upstream dependencies for inherited evidence.
+    invariants. ``calibration_snapshot_ids`` names the snapshots this output
+    depends on directly; snapshots are backend-scoped records stored outside
+    the artifact. The Drift Gate also follows upstream dependencies for
+    inherited evidence.
 
     ``backend_id`` optionally identifies the backend this output concerns.
     ``layout`` and ``configuration`` are JSON descriptions whose schemas belong
     to their producing algorithms. Empty descriptions mean unspecified. A
-    combined output may depend on snapshots from more than one backend.
+    combined output may depend on multiple snapshots of a backend.
 
     Fields are shallow-frozen. Input sequences become tuples and JSON objects
-    are deep-copied. Payloads and snapshot records remain shared by reference;
-    their contents and the copied dictionaries are read-only by convention.
+    are deep-copied. Payloads remain shared by reference; their contents and
+    the copied dictionaries are read-only by convention.
     """
 
     kind: str
@@ -111,7 +112,7 @@ class Artifact:
     backend_id: str | None = None
     layout: JSONObject = field(default_factory=dict)
     configuration: JSONObject = field(default_factory=dict)
-    calibration_snapshots: Sequence[CalibrationSnapshot] = ()
+    calibration_snapshot_ids: Sequence[str] = ()
     metadata: JSONObject = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -121,7 +122,7 @@ class Artifact:
         validate_aware_datetime(self.created_at, "created_at")
         if self.backend_id is not None:
             validate_nonempty_string(self.backend_id, "backend_id")
-        for name in ("producer_task_ids", "dependency_ids"):
+        for name in ("producer_task_ids", "dependency_ids", "calibration_snapshot_ids"):
             value = getattr(self, name)
             validate_identifier_sequence(value, name)
             object.__setattr__(self, name, tuple(value))
@@ -129,15 +130,6 @@ class Artifact:
             raise ValueError("producer_task_ids must contain at least one task")
         if self.artifact_id in self.dependency_ids:
             raise ValueError("dependency_ids must not contain the artifact itself")
-
-        validate_sequence(self.calibration_snapshots, "calibration_snapshots")
-        snapshot_ids = []
-        for snapshot in self.calibration_snapshots:
-            if not isinstance(snapshot, CalibrationSnapshot):
-                raise TypeError("calibration_snapshots must contain CalibrationSnapshot records")
-            snapshot_ids.append(snapshot.snapshot_id)
-        validate_identifier_sequence(snapshot_ids, "calibration snapshot IDs")
-        object.__setattr__(self, "calibration_snapshots", tuple(self.calibration_snapshots))
         for name in ("layout", "configuration", "metadata"):
             value = getattr(self, name)
             validate_json_object(value, name)
