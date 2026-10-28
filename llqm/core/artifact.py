@@ -1,7 +1,8 @@
 """Reusable task outputs and the calibration evidence associated with them.
 
-The Post-processor creates artifacts from successful task results. JobContext
-stores them, and downstream tasks refer to them by identity. These records
+The Post-processor creates artifacts from successful task results, and a
+continuation handler publishes artifacts for outputs it computes inline.
+JobContext stores them, and downstream tasks refer to them by identity. These records
 carry provenance and dependency information; graph resolution and freshness
 decisions belong to JobContext and the Drift Gate, respectively.
 """
@@ -63,7 +64,11 @@ class CalibrationSnapshot:
             validate_aware_datetime(self.captured_at, "captured_at")
         if self.valid_until is not None:
             validate_aware_datetime(self.valid_until, "valid_until")
-            if self.captured_at is not None and self.valid_until < self.captured_at:
+            # Same-tzinfo comparisons use local wall time, so compare in UTC
+            # to keep the order correct across daylight-saving transitions.
+            if self.captured_at is not None and (
+                self.valid_until.astimezone(UTC) < self.captured_at.astimezone(UTC)
+            ):
                 raise ValueError("valid_until must not precede captured_at")
         validate_json_object(self.metadata, "metadata")
         object.__setattr__(self, "metadata", deepcopy(self.metadata))
@@ -78,10 +83,16 @@ class Artifact:
     opaque and may be None when that is meaningful for that contract. It is
     neither copied nor inspected, so SDK objects and large arrays are allowed.
 
-    Provenance consists of ``job_id``, ``producer_task_ids`` (possibly several
-    for fan-in), and the producing ``plan_version``. Task identities must
-    distinguish executions/attempts. A refreshed artifact receives a new ID;
-    it does not overwrite the provenance of earlier work.
+    Provenance consists of ``job_id``, the producer, and the producing
+    ``plan_version``. An artifact has exactly one kind of producer: the tasks
+    whose results it was created from (``producer_task_ids``, possibly several
+    for fan-in), or the continuation whose handler computed it inline
+    (``producer_continuation_id``, for example an estimation or the final
+    result). An inline output does not list the contributing tasks again;
+    they are reached through ``dependency_ids`` and the input artifacts'
+    producers, and its plan version is the continuation's. Task identities
+    must distinguish executions/attempts. A refreshed artifact receives a new
+    ID; it does not overwrite the provenance of earlier work.
 
     ``dependency_ids`` names upstream artifacts, not tasks. Record every input
     affecting validity, including layout/noise-model inputs. JobContext will
@@ -104,8 +115,9 @@ class Artifact:
     kind: str
     data: Any = field(repr=False)
     job_id: str
-    producer_task_ids: Sequence[str]
     plan_version: int
+    producer_task_ids: Sequence[str] = ()
+    producer_continuation_id: str | None = None
     artifact_id: str = field(default_factory=lambda: str(uuid4()))
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     dependency_ids: Sequence[str] = ()
@@ -120,14 +132,19 @@ class Artifact:
             validate_nonempty_string(getattr(self, name), name)
         validate_nonnegative_integer(self.plan_version, "plan_version")
         validate_aware_datetime(self.created_at, "created_at")
-        if self.backend_id is not None:
-            validate_nonempty_string(self.backend_id, "backend_id")
+        for name in ("backend_id", "producer_continuation_id"):
+            value = getattr(self, name)
+            if value is not None:
+                validate_nonempty_string(value, name)
         for name in ("producer_task_ids", "dependency_ids", "calibration_snapshot_ids"):
             value = getattr(self, name)
             validate_identifier_sequence(value, name)
             object.__setattr__(self, name, tuple(value))
-        if not self.producer_task_ids:
-            raise ValueError("producer_task_ids must contain at least one task")
+        if bool(self.producer_task_ids) == (self.producer_continuation_id is not None):
+            raise ValueError(
+                "artifact needs exactly one producer: producer_task_ids or "
+                "producer_continuation_id"
+            )
         if self.artifact_id in self.dependency_ids:
             raise ValueError("dependency_ids must not contain the artifact itself")
         for name in ("layout", "configuration", "metadata"):

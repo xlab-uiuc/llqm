@@ -49,7 +49,10 @@ class Continuation:
     functools.partial. A handler may compute inline (for example, estimation)
     or invoke the next technique phase, which creates further ready tasks.
     Handlers return None: new work is registered by the next phase and a
-    terminal handler reports its outcome through JobContext. Inline compute
+    terminal handler reports its outcome through JobContext. An output
+    computed inline that is consumed downstream, including the final result,
+    is published as an Artifact with ``producer_continuation_id`` set to this
+    continuation and its input artifacts as dependencies. Inline compute
     counts against the job's classical budget; the Post-processor measures it
     and reports it to the Profiler under ``stage``, ``technique``, and
     ``implementation``, as it does for tasks.
