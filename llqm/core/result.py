@@ -30,11 +30,13 @@ class TaskResultStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TaskTiming:
-    """Queue wait and execution wall time, in seconds, recorded independently.
+    """Queue waits and execution wall time, in seconds, recorded independently.
 
-    ``queue_wait_s`` covers LLQM and provider queue waits. If only part of that
-    total is known, report an estimate or leave it unavailable; do not label
-    a partial total observed. ``execution_time_s`` excludes those queue waits
+    ``llqm_queue_wait_s`` is time in LLQM's own queues before dispatch, which
+    LLQM always measures and which reflects its scheduling policy.
+    ``backend_queue_wait_s`` is time waiting at the backend (for example, a
+    provider queue) after submission; it may be estimated or unavailable
+    without affecting the LLQM wait. ``execution_time_s`` excludes both waits
     and is distinct from CPU/GPU/QPU resource consumption.
 
     Optional start/finish timestamps describe execution boundaries, not result
@@ -42,13 +44,14 @@ class TaskTiming:
     interruptions must be interpreted by the adapter. Unknown values stay None.
     """
 
-    queue_wait_s: Measurement = field(default_factory=Measurement)
+    llqm_queue_wait_s: Measurement = field(default_factory=Measurement)
+    backend_queue_wait_s: Measurement = field(default_factory=Measurement)
     execution_time_s: Measurement = field(default_factory=Measurement)
     started_at: datetime | None = None
     finished_at: datetime | None = None
 
     def __post_init__(self) -> None:
-        for name in ("queue_wait_s", "execution_time_s"):
+        for name in ("llqm_queue_wait_s", "backend_queue_wait_s", "execution_time_s"):
             measurement = getattr(self, name)
             if not isinstance(measurement, Measurement):
                 raise TypeError(f"timing.{name} must be a Measurement")
@@ -66,6 +69,9 @@ class TaskTiming:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ResourceUsage:
     """Per-execution consumption, including work ultimately failed or cancelled.
+
+    Each QPU task is its own provider submission, so provider-reported usage
+    belongs to exactly one task and is never apportioned across tasks.
 
     Every field retains its own evidence status. Times are seconds: quantum
     device usage, cumulative CPU time across attributed threads/processes, and
@@ -111,18 +117,22 @@ class TaskResult:
     Task records supply application, stage, technique, configuration, layout,
     and planned calibration context; they are not duplicated or rewritten here.
 
-    ``outputs`` maps interface-defined names to raw payloads. The Post-processor
-    interprets them and creates Artifacts; this record does not assign artifact
-    identities or kinds. Empty outputs and explicit None values are distinct.
-    Failed/cancelled reports may retain partial outputs for diagnostics, but
-    these must not satisfy a successful continuation by default.
+    ``outputs`` maps output names to raw payloads. A successful result reports
+    exactly the names declared in the task's ``expected_outputs``; JobContext
+    checks this, since this record does not hold the Task. The Post-processor
+    then creates one Artifact per output, with the declared kind. Explicit
+    None payloads are allowed. Failed/cancelled reports may retain partial
+    outputs for diagnostics, but these never become Artifacts or satisfy a
+    continuation.
 
     ``backend_id`` identifies actual execution placement, not the task's
     preference or a provider job ID. Success requires it. None is allowed for
     failures/cancellations before dispatch or where placement is unknown.
     ``execution_calibration_snapshot_id`` references evidence of the calibration
     state in effect at execution, never a fallback to the planned snapshot or
-    a fresh fetch after execution. None means unknown/not applicable, including
+    to the current calibration. A fetch after execution is acceptable only if
+    it returns the state in effect at execution (for example, a provider
+    history query). None means unknown/not applicable, including
     when one snapshot cannot describe the execution. Two unknowns do not prove
     common calibration. Snapshot storage, backend matching, and checks against
     upstream artifact evidence belong to JobContext/the Drift Gate.
