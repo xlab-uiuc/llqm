@@ -2,11 +2,13 @@
 
 import json
 from copy import deepcopy
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 
 import pytest
 
 from llqm.common.types import JSONObject, JSONValue
 from llqm.common.validation import (
+    validate_aware_datetime,
     validate_finite_real,
     validate_identifier_sequence,
     validate_json_object,
@@ -16,6 +18,35 @@ from llqm.common.validation import (
     validate_probability,
     validate_sequence,
 )
+
+
+@pytest.mark.parametrize("zone", [UTC, timezone(timedelta(hours=5, minutes=30))])
+def test_aware_datetime_accepts_utc_and_other_offsets(zone):
+    # Any explicit UTC offset allows chronological comparisons; callers do not
+    # have to normalize their timestamps to UTC before validation.
+    validate_aware_datetime(datetime(2020, 1, 1, tzinfo=zone), "timestamp")
+
+
+@pytest.mark.parametrize("value, error", [
+    ("2020-01-01T00:00:00Z", TypeError), (None, TypeError),
+    (datetime(2020, 1, 1), ValueError),
+])
+def test_aware_datetime_rejects_missing_offsets_and_wrong_types(value, error):
+    # Strings are not silently parsed and naive datetimes cannot be used as
+    # globally comparable calibration or artifact timestamps.
+    with pytest.raises(error, match="timestamp"):
+        validate_aware_datetime(value, "timestamp")
+
+
+def test_aware_datetime_rejects_timezone_without_offset():
+    # A tzinfo object alone does not guarantee awareness: custom timezones
+    # returning no UTC offset still leave a datetime ambiguous.
+    class UnknownOffset(tzinfo):
+        def utcoffset(self, dt):
+            return None
+
+    with pytest.raises(ValueError, match="timestamp"):
+        validate_aware_datetime(datetime(2020, 1, 1, tzinfo=UnknownOffset()), "timestamp")
 
 
 @pytest.mark.parametrize("validator, value", [
