@@ -14,6 +14,7 @@ from uuid import uuid4
 from llqm.common.types import JSONObject
 from llqm.common.validation import (
     validate_aware_datetime,
+    validate_identifier_mapping,
     validate_identifier_sequence,
     validate_json_object,
     validate_nonempty_string,
@@ -52,7 +53,10 @@ class Continuation:
     terminal handler reports its outcome through JobContext. An output
     computed inline that is consumed downstream, including the final result,
     is published as an Artifact with ``producer_continuation_id`` set to this
-    continuation and its input artifacts as dependencies. Inline compute
+    continuation and its input artifacts as dependencies. ``expected_outputs``
+    maps each such output name to its artifact kind, set by the continuation's
+    creator; the handler publishes exactly these. A handler that only invokes
+    the next phase declares none. Inline compute
     counts against the job's classical budget; the Post-processor measures it
     and reports it to the Profiler under ``stage``, ``technique``, and
     ``implementation``, as it does for tasks.
@@ -92,6 +96,7 @@ class Continuation:
     required_task_ids: Sequence[str]
     requires_common_snapshot: bool
     stage: str
+    expected_outputs: dict[str, str] = field(default_factory=dict)
     continuation_id: str = field(default_factory=lambda: str(uuid4()))
     supersedes_continuation_id: str | None = None
     technique: str | None = None
@@ -118,5 +123,7 @@ class Continuation:
         if not self.required_task_ids:
             raise ValueError("required_task_ids must contain at least one task")
         object.__setattr__(self, "required_task_ids", tuple(self.required_task_ids))
+        validate_identifier_mapping(self.expected_outputs, "expected_outputs")
+        object.__setattr__(self, "expected_outputs", dict(self.expected_outputs))
         validate_json_object(self.metadata, "metadata")
         object.__setattr__(self, "metadata", deepcopy(self.metadata))

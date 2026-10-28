@@ -16,6 +16,7 @@ from uuid import uuid4
 from llqm.common.types import JSONObject, ResourceType
 from llqm.common.validation import (
     validate_aware_datetime,
+    validate_identifier_mapping,
     validate_identifier_sequence,
     validate_json_object,
     validate_nonempty_string,
@@ -87,6 +88,10 @@ class ResourceRequirements:
 class QPUOperation:
     """One prepared circuit execution, interpreted by the task's QPU interface.
 
+    Every QPU task is submitted to its backend as its own provider job; the
+    Executor never packs several tasks into one submission, so provider-
+    reported usage and timing belong to exactly one task.
+
     ``shots`` is a positive requested count; adapters report actual usage in
     TaskResult. ``observables`` is empty for sampling and contains the requested
     observables for estimation. The circuit is already parameter-bound.
@@ -127,6 +132,12 @@ class Task:
     ``operation`` is a callable for the ``python`` interface, a QPUOperation
     for QPU work, or an opaque adapter-specific payload (such as a CUDA launch
     description). Constructors never invoke, copy, or truth-test operations.
+
+    ``expected_outputs`` is required, nonempty, and set by the task's creator:
+    it maps each output name the task will report to the artifact kind the
+    Post-processor creates from it. The Post-processor wraps each declared
+    output of a successful result into one Artifact of that kind, with this
+    task as producer, and does not interpret outputs itself.
 
     ``input_refs`` maps input names to existing artifact IDs. Python adapters
     resolve these to artifact.data and call operation(**resolved_inputs).
@@ -176,6 +187,7 @@ class Task:
     operation: Any = field(repr=False)
     stage: str
     continuation_id: str
+    expected_outputs: dict[str, str]
     task_id: str = field(default_factory=lambda: str(uuid4()))
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     input_refs: dict[str, str] = field(default_factory=dict)
@@ -217,12 +229,12 @@ class Task:
         if self.task_type.resource is ResourceType.GPU and self.resources.gpu_count == 0:
             raise ValueError("GPU tasks cannot request zero GPUs")
 
-        if not isinstance(self.input_refs, dict):
-            raise TypeError("input_refs must be a dictionary of names to artifact IDs")
-        for name, artifact_id in self.input_refs.items():
-            validate_nonempty_string(name, "input_refs name")
-            validate_nonempty_string(artifact_id, "input_refs artifact ID")
+        validate_identifier_mapping(self.input_refs, "input_refs")
         object.__setattr__(self, "input_refs", dict(self.input_refs))
+        validate_identifier_mapping(self.expected_outputs, "expected_outputs")
+        if not self.expected_outputs:
+            raise ValueError("expected_outputs must declare at least one output")
+        object.__setattr__(self, "expected_outputs", dict(self.expected_outputs))
         validate_identifier_sequence(self.calibration_snapshot_ids, "calibration_snapshot_ids")
         object.__setattr__(
             self, "calibration_snapshot_ids", tuple(self.calibration_snapshot_ids)

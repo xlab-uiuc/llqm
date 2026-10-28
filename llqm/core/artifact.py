@@ -79,7 +79,10 @@ class Artifact:
     """Data produced for downstream tasks, distinct from execution status.
 
     ``kind`` identifies the payload contract agreed by producer and consumer
-    (for example, ``"noise_model"`` or ``"expectation_values"``). ``data`` is
+    (for example, ``"noise_model"`` or ``"expectation_values"``). ``kind`` and
+    ``output_name`` come from the producer's ``expected_outputs`` declaration;
+    the output name distinguishes several outputs of one producer, including
+    outputs of the same kind. ``data`` is
     opaque and may be None when that is meaningful for that contract. It is
     neither copied nor inspected, so SDK objects and large arrays are allowed.
 
@@ -117,6 +120,7 @@ class Artifact:
     """
 
     kind: str
+    output_name: str
     data: Any = field(repr=False)
     job_id: str
     plan_version: int
@@ -132,7 +136,7 @@ class Artifact:
     metadata: JSONObject = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        for name in ("artifact_id", "kind", "job_id"):
+        for name in ("artifact_id", "kind", "output_name", "job_id"):
             validate_nonempty_string(getattr(self, name), name)
         validate_nonnegative_integer(self.plan_version, "plan_version")
         validate_aware_datetime(self.created_at, "created_at")
