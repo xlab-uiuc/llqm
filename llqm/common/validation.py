@@ -19,6 +19,7 @@ __all__ = [
     "validate_finite_real",
     "validate_nonnegative_real",
     "validate_nonnegative_integer",
+    "validate_positive_integer",
     "validate_probability",
     "validate_json_object",
     "validate_aware_datetime",
@@ -81,6 +82,13 @@ def validate_nonnegative_integer(value: Any, name: str) -> None:
         raise TypeError(f"{name} must be an integer")
     if value < 0:
         raise ValueError(f"{name} must be nonnegative")
+
+
+def validate_positive_integer(value: Any, name: str) -> None:
+    """Require an integer greater than zero, excluding booleans."""
+    validate_nonnegative_integer(value, name)
+    if value == 0:
+        raise ValueError(f"{name} must be positive")
 
 
 def validate_probability(value: Any, name: str) -> None:
