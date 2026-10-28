@@ -70,10 +70,12 @@ class Continuation:
     Refreshed or retried work uses new task IDs and a new continuation whose
     ``supersedes_continuation_id`` names the replaced one; records are never
     modified. With ``requires_common_snapshot``, the new set contains only new
-    task IDs. Otherwise it may carry over completed, still-valid members of
-    the superseded set by task ID; their results move with them, and their
-    Task.continuation_id keeps naming the continuation they were registered
-    with. Members of a carried-over set may have different plan versions.
+    task IDs. Otherwise it may carry over still-valid members of the
+    superseded set by task ID, whether completed or still executing. Collected
+    results move with them, and results arriving later are delivered to the
+    superseding continuation. Their Task.continuation_id keeps naming the
+    continuation they were registered with. Members of a carried-over set may
+    have different plan versions.
 
     Fields are shallow-frozen. Task IDs become a tuple and JSON metadata is
     deep-copied. The handler is kept by reference, never inspected beyond

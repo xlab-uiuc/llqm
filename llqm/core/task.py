@@ -142,9 +142,9 @@ class Task:
     final step that produces the terminal result. The continuation's required
     task set, fan-in state, and whether it computes inline or invokes a phase
     creating more tasks are owned outside Task. Independent tasks may share a
-    continuation ID without depending on each other. If a refresh carries a
-    completed task into a superseding continuation, this field still names the
-    continuation the task was registered with.
+    continuation ID. If a refresh carries a completed task into a superseding
+    continuation, this field still names the continuation the task was
+    registered with.
 
     ``backend_id`` is a binding to an execution backend, never a preference.
     It is mandatory for QPU work; None lets the Planner place classical work.
