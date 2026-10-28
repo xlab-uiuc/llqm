@@ -10,6 +10,7 @@ from llqm.common.types import JSONObject, JSONValue
 from llqm.common.validation import (
     validate_aware_datetime,
     validate_finite_real,
+    validate_identifier_mapping,
     validate_identifier_sequence,
     validate_json_object,
     validate_nonempty_string,
@@ -56,6 +57,8 @@ def test_aware_datetime_rejects_timezone_without_offset():
     (validate_sequence, ()),
     (validate_identifier_sequence, ()),
     (validate_identifier_sequence, ["zne", "pec"]),
+    (validate_identifier_mapping, {}),
+    (validate_identifier_mapping, {"left": "a-1", "right": "a-1"}),
     (validate_finite_real, -3.5),
     (validate_nonnegative_real, 0),
     (validate_nonnegative_integer, 0),
@@ -98,6 +101,17 @@ def test_identifier_sequence_rejects_invalid_entries_and_duplicates(value, error
     # string identifiers; invalid entries must fail before use by consumers.
     with pytest.raises(error, match="field"):
         validate_identifier_sequence(value, "field")
+
+
+@pytest.mark.parametrize("value, error", [
+    ([("a", "b")], TypeError), ({1: "b"}, TypeError), ({"": "b"}, ValueError),
+    ({"a": None}, TypeError), ({"a": " "}, ValueError),
+])
+def test_identifier_mapping_rejects_non_string_or_empty_entries(value, error):
+    # Name-to-identifier maps (input references, expected outputs) need
+    # nonempty string keys and values; values may repeat.
+    with pytest.raises(error, match="field"):
+        validate_identifier_mapping(value, "field")
 
 
 @pytest.mark.parametrize("value, error", [
