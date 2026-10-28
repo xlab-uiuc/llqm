@@ -41,10 +41,11 @@ class Continuation:
 
     The Post-processor calls ``handler(inputs)``. Inputs is a read-only-by-
     convention mapping from every required task ID to a tuple of that task's
-    output Artifact records, including an empty tuple if a successful task
-    produces none. Failed, cancelled, or superseded tasks must not be passed
-    as successful empty outputs. Mapping order and arrival order carry no
-    meaning; handlers use task/artifact identities and metadata to bind inputs.
+    output Artifact records: exactly one per name in the task's nonempty
+    ``expected_outputs``, so the tuple is never empty. Failed, cancelled, or
+    superseded tasks never appear in inputs. Mapping and tuple order carry no
+    meaning; handlers bind inputs by task ID and each artifact's
+    ``output_name``.
 
     Bind technique state or JobContext using a closure, bound method, or
     functools.partial. A handler may compute inline (for example, estimation)
