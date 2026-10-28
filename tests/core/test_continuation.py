@@ -27,6 +27,7 @@ def test_continuation_records_work_without_running_handler():
     assert calls == []
     assert continuation.supersedes_continuation_id is None
     assert continuation.technique is continuation.implementation is None
+    assert continuation.expected_outputs == {}
     assert continuation.created_at.utcoffset() == timedelta(0)
 
 
@@ -66,11 +67,16 @@ def test_input_containers_are_detached():
     # continuation's declared fan-in set or recorded context.
     required = ["task-1", "task-2"]
     metadata = {"algorithm": {"tags": ["pec"]}}
-    continuation = make_continuation(required_task_ids=required, metadata=metadata)
+    expected = {"estimate": "expectation_values"}
+    continuation = make_continuation(
+        required_task_ids=required, expected_outputs=expected, metadata=metadata,
+    )
     required.clear()
+    expected.clear()
     metadata["algorithm"]["tags"].clear()
 
     assert continuation.required_task_ids == ("task-1", "task-2")
+    assert continuation.expected_outputs == {"estimate": "expectation_values"}
     assert continuation.metadata == {"algorithm": {"tags": ["pec"]}}
 
 
@@ -120,6 +126,7 @@ def test_fields_cannot_be_reassigned(field):
     ({"required_task_ids": "task-1"}, TypeError, "required_task_ids"),
     ({"required_task_ids": ["t", "t"]}, ValueError, "required_task_ids"),
     ({"supersedes_continuation_id": ""}, ValueError, "supersedes_continuation_id"),
+    ({"expected_outputs": {"estimate": None}}, TypeError, "expected_outputs"),
     ({"continuation_id": "c", "supersedes_continuation_id": "c"},
      ValueError, "supersedes_continuation_id"),
     ({"metadata": {"invalid": object()}}, TypeError, "metadata"),

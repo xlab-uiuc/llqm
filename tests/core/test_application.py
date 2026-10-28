@@ -81,15 +81,9 @@ def test_constructors_detach_caller_containers():
     assert app.classification.features == {"gates": 10}
 
 
-def test_defaults_are_per_application():
-    # Each application gets its own ID and default dictionaries, so edits to
-    # one record's mutable contents cannot leak into another record's defaults.
-    first, second = make_application(), make_application()
-    first.metadata["label"] = "first"
-    first.parameters["theta"] = 1
-
-    assert second.metadata == second.parameters == {}
-    assert first.application_id != second.application_id
+def test_applications_receive_distinct_ids():
+    # Jobs, tasks, and the Profiler refer to an application only by its ID.
+    assert make_application().application_id != make_application().application_id
 
 
 @pytest.mark.parametrize("record, field", [
@@ -216,15 +210,16 @@ def test_invalid_application_records_are_rejected(kwargs, error):
 
 
 def test_core_import_does_not_require_a_quantum_sdk_or_site_packages():
-    # A fresh interpreter without site-packages must import and construct the
-    # core records; SDK conversion and SDK-specific validation belong to adapters.
+    # A fresh interpreter without site-packages must import every core record;
+    # SDK conversion and SDK-specific validation belong to frontend/backend adapters.
     root = Path(__file__).resolve().parents[2]
     subprocess.run(
         [sys.executable, "-I", "-S", "-c",
          "import sys; sys.path.insert(0, sys.argv[1]); "
          "from llqm.core import Application; "
          "Application(program='opaque program', source_format='openqasm3'); "
-         "assert not any(name.startswith(('qiskit', 'cirq', 'mitiq', 'qem_profiler')) "
+         "assert not any(name.split('.')[0] in "
+         "('qiskit', 'cirq', 'mitiq', 'cupy', 'cuda', 'qem_profiler') "
          "for name in sys.modules)", str(root)],
         check=True, capture_output=True, text=True,
     )

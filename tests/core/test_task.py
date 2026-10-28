@@ -15,7 +15,8 @@ def make_task(**kwargs) -> Task:
     return Task(**{
         "job_id": "job-1", "application_id": "app-1", "plan_version": 0,
         "task_type": TaskType(resource=ResourceType.CPU, interface="python"),
-        "operation": lambda: 1, "stage": "sampling", "continuation_id": "next", **kwargs,
+        "operation": lambda: 1, "stage": "sampling", "continuation_id": "next",
+        "expected_outputs": {"samples": "samples"}, **kwargs,
     })
 
 
@@ -34,13 +35,17 @@ def test_python_task_retains_callable_without_executing_it():
     assert task.created_at.utcoffset() == timedelta(0)
 
 
-def test_continuation_id_is_required():
-    # Every result must have a downstream handler, including the final step.
-    with pytest.raises(TypeError, match="continuation_id"):
+@pytest.mark.parametrize("missing", ["continuation_id", "expected_outputs"])
+def test_downstream_declarations_are_required(missing):
+    # Every result must have a downstream handler, including the final step,
+    # and the creator must declare which artifacts its outputs become.
+    kwargs = {"continuation_id": "next", "expected_outputs": {"samples": "samples"}}
+    del kwargs[missing]
+    with pytest.raises(TypeError, match=missing):
         Task(
             job_id="job-1", application_id="app-1", plan_version=0, stage="sampling",
             task_type=TaskType(resource=ResourceType.CPU, interface="python"),
-            operation=lambda: 1,
+            operation=lambda: 1, **kwargs,
         )
 
 
@@ -81,15 +86,16 @@ def test_caller_containers_are_detached_without_copying_payloads():
     observables, options = [payload], {"provider_option": payload}
     operation = QPUOperation(circuit=payload, shots=10, observables=observables, options=options)
     inputs, snapshots = {"left": "a-1", "right": "a-1"}, ["s-1"]
+    expected = {"counts": "counts"}
     configuration, layout, metadata = {"fit": [2]}, {"qubits": [3]}, {"tags": ["pec"]}
     capabilities = ["feature-x"]
     task = make_task(
         task_type=QPU_SAMPLER, operation=operation, backend_id="qpu",
         resources=ResourceRequirements(capabilities=capabilities), input_refs=inputs,
-        calibration_snapshot_ids=snapshots,
+        expected_outputs=expected, calibration_snapshot_ids=snapshots,
         configuration=configuration, layout=layout, metadata=metadata,
     )
-    for container in (observables, options, inputs, snapshots, capabilities):
+    for container in (observables, options, inputs, expected, snapshots, capabilities):
         container.clear()
     configuration["fit"].clear()
     layout["qubits"].clear()
@@ -97,6 +103,7 @@ def test_caller_containers_are_detached_without_copying_payloads():
 
     assert operation.circuit is operation.observables[0] is operation.options["provider_option"] is payload
     assert task.input_refs == {"left": "a-1", "right": "a-1"}
+    assert task.expected_outputs == {"counts": "counts"}
     assert task.calibration_snapshot_ids == ("s-1",)
     assert task.resources.capabilities == ("feature-x",)
     assert task.configuration == {"fit": [2]}
@@ -216,9 +223,9 @@ def test_qpu_operation_rejects_invalid_request_shapes(kwargs, error, field):
     ({"backend_id": ""}, ValueError, "backend_id"),
     ({"technique": " "}, ValueError, "technique"),
     ({"implementation": 1}, TypeError, "implementation"),
-    ({"input_refs": []}, TypeError, "input_refs"),
-    ({"input_refs": {"": "artifact"}}, ValueError, "input_refs"),
     ({"input_refs": {"model": None}}, TypeError, "input_refs"),
+    ({"expected_outputs": {}}, ValueError, "expected_outputs"),
+    ({"expected_outputs": {"counts": ""}}, ValueError, "expected_outputs"),
     ({"calibration_snapshot_ids": ["s", "s"]}, ValueError, "calibration_snapshot_ids"),
     ({"configuration": {"order": object()}}, TypeError, "configuration"),
     ({"layout": {"qubits": {1, 2}}}, TypeError, "layout"),

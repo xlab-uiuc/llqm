@@ -11,7 +11,7 @@ from llqm.core import Artifact, CalibrationSnapshot
 
 def make_artifact(**kwargs) -> Artifact:
     return Artifact(**{
-        "kind": "noise_model", "data": object(), "job_id": "job-1",
+        "kind": "noise_model", "output_name": "model", "data": object(), "job_id": "job-1",
         "producer_task_id": "task-1", "plan_version": 0, **kwargs,
     })
 
@@ -154,6 +154,7 @@ def test_snapshot_interval_uses_chronological_order_across_dst():
 @pytest.mark.parametrize("kwargs, error, field", [
     ({"artifact_id": " "}, ValueError, "artifact_id"),
     ({"kind": ""}, ValueError, "kind"),
+    ({"output_name": " "}, ValueError, "output_name"),
     ({"job_id": None}, TypeError, "job_id"),
     ({"producer_task_id": None}, ValueError, "exactly one producer"),
     ({"producer_continuation_id": "c"}, ValueError, "exactly one producer"),
