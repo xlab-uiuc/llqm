@@ -84,13 +84,17 @@ class Artifact:
     neither copied nor inspected, so SDK objects and large arrays are allowed.
 
     Provenance consists of ``job_id``, the producer, and the producing
-    ``plan_version``. An artifact has exactly one kind of producer: the tasks
-    whose results it was created from (``producer_task_ids``, possibly several
-    for fan-in), or the continuation whose handler computed it inline
-    (``producer_continuation_id``, for example an estimation or the final
-    result). An inline output does not list the contributing tasks again;
-    they are reached through ``dependency_ids`` and the input artifacts'
-    producers, and its plan version is the continuation's. Task identities
+    ``plan_version``. An artifact has exactly one producer: the task whose
+    result the Post-processor created it from (``producer_task_id``), before
+    that task's continuation is invoked, or the continuation whose handler
+    computed it inline (``producer_continuation_id``), such as an estimation
+    or the final result. A task may produce several artifacts, but combining
+    several tasks' outputs is done by a continuation or by a separate task
+    consuming them as inputs. An inline output does not list the contributing
+    tasks; they are reached through ``dependency_ids`` and the input
+    artifacts' producers, and its plan version is the continuation's. The
+    producer identifies the technique phase that owns a refresh and lets the
+    Profiler trace a result back to the work behind it. Task identities
     must distinguish executions/attempts. A refreshed artifact receives a new
     ID; it does not overwrite the provenance of earlier work.
 
@@ -116,7 +120,7 @@ class Artifact:
     data: Any = field(repr=False)
     job_id: str
     plan_version: int
-    producer_task_ids: Sequence[str] = ()
+    producer_task_id: str | None = None
     producer_continuation_id: str | None = None
     artifact_id: str = field(default_factory=lambda: str(uuid4()))
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -132,17 +136,17 @@ class Artifact:
             validate_nonempty_string(getattr(self, name), name)
         validate_nonnegative_integer(self.plan_version, "plan_version")
         validate_aware_datetime(self.created_at, "created_at")
-        for name in ("backend_id", "producer_continuation_id"):
+        for name in ("backend_id", "producer_task_id", "producer_continuation_id"):
             value = getattr(self, name)
             if value is not None:
                 validate_nonempty_string(value, name)
-        for name in ("producer_task_ids", "dependency_ids", "calibration_snapshot_ids"):
+        for name in ("dependency_ids", "calibration_snapshot_ids"):
             value = getattr(self, name)
             validate_identifier_sequence(value, name)
             object.__setattr__(self, name, tuple(value))
-        if bool(self.producer_task_ids) == (self.producer_continuation_id is not None):
+        if (self.producer_task_id is None) == (self.producer_continuation_id is None):
             raise ValueError(
-                "artifact needs exactly one producer: producer_task_ids or "
+                "artifact needs exactly one producer: producer_task_id or "
                 "producer_continuation_id"
             )
         if self.artifact_id in self.dependency_ids:
