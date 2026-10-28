@@ -33,7 +33,7 @@ def validate_nonempty_string(value: Any, name: str) -> None:
 
 def validate_sequence(value: Any, name: str) -> None:
     """Require a sequence, excluding strings and bytes-like objects."""
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray, memoryview)):
         raise TypeError(f"{name} must be a sequence")
 
 

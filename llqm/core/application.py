@@ -144,12 +144,13 @@ class Application:
     for sampling. These references are used by the Fidelity Checker and are
     never inferred here.
 
-    The record is immutable. The classifier's output is attached with
+    Fields cannot be reassigned. The classifier's output is attached with
     ``with_classification``, which returns a new instance with the same
     ``application_id``; the classifier can be disabled if not required.
-    Construction validates the record and copies its containers; SDK payloads
-    and parameter values are kept by reference and must not be modified after
-    submission.
+    Construction validates the record and copies its containers. Freezing is
+    shallow: dictionary contents, the attached Classification's dictionaries,
+    SDK payloads, and parameter values are read-only by convention and are not
+    revalidated after construction.
     """
 
     program: QuantumCircuit = field(repr=False)

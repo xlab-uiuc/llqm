@@ -46,7 +46,9 @@ def test_nonempty_string_rejects_invalid_values(value, error):
         validate_nonempty_string(value, "field")
 
 
-@pytest.mark.parametrize("value", ["ab", b"ab", bytearray(b"ab"), {"a": 1}, {"a"}, None])
+@pytest.mark.parametrize("value", [
+    "ab", b"ab", bytearray(b"ab"), memoryview(b"ab"), {"a": 1}, {"a"}, None,
+])
 def test_sequence_rejects_strings_and_non_sequences(value):
     # Text, byte strings, mappings, sets, and None must not be interpreted as
     # ordered collections of payloads or registry identifiers.
