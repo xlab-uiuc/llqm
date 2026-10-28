@@ -12,6 +12,9 @@ authors = [{ name = "Ayush Bansal" }]
 classifiers = []
 dynamic = ["dependencies"]
 
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
 [tool.setuptools.dynamic]
 # Retain the existing dependencies while modules are migrated into llqm.
 dependencies = { file = ["requirements.txt"] }
@@ -20,3 +23,6 @@ dependencies = { file = ["requirements.txt"] }
 where = ["."]
 include = ["llqm", "llqm.*"]
 namespaces = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
