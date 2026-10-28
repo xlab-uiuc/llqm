@@ -31,6 +31,8 @@ from llqm.common.validation import (
     (validate_probability, 1),
 ])
 def test_valid_values_and_boundaries_are_accepted(validator, value):
+    # Exercise valid inputs and inclusive boundaries, including empty sequences,
+    # zero budgets, and the endpoints of the probability interval.
     validator(value, "field")
 
 
@@ -38,12 +40,16 @@ def test_valid_values_and_boundaries_are_accepted(validator, value):
     (None, TypeError), (3, TypeError), ("", ValueError), (" \t\n", ValueError),
 ])
 def test_nonempty_string_rejects_invalid_values(value, error):
+    # Distinguish incompatible types from empty or whitespace-only strings,
+    # and preserve the caller's field name in the diagnostic.
     with pytest.raises(error, match="field"):
         validate_nonempty_string(value, "field")
 
 
 @pytest.mark.parametrize("value", ["ab", b"ab", bytearray(b"ab"), {"a": 1}, {"a"}, None])
 def test_sequence_rejects_strings_and_non_sequences(value):
+    # Text, byte strings, mappings, sets, and None must not be interpreted as
+    # ordered collections of payloads or registry identifiers.
     with pytest.raises(TypeError, match="field"):
         validate_sequence(value, "field")
 
@@ -53,6 +59,8 @@ def test_sequence_rejects_strings_and_non_sequences(value):
     (["zne", "zne"], ValueError),
 ])
 def test_identifier_sequence_rejects_invalid_entries_and_duplicates(value, error):
+    # Registry preference lists require a proper sequence of unique, nonempty
+    # string identifiers; invalid entries must fail before use by consumers.
     with pytest.raises(error, match="field"):
         validate_identifier_sequence(value, "field")
 
@@ -62,6 +70,8 @@ def test_identifier_sequence_rejects_invalid_entries_and_duplicates(value, error
     (True, TypeError), ("1", TypeError), (1j, TypeError),
 ])
 def test_finite_real_rejects_nonfinite_or_nonnumeric_values(value, error):
+    # Numeric fields must reject NaN/infinity, booleans, numeric strings, and
+    # complex values rather than silently coercing them into real numbers.
     with pytest.raises(error, match="field"):
         validate_finite_real(value, "field")
 
@@ -72,6 +82,8 @@ def test_finite_real_rejects_nonfinite_or_nonnumeric_values(value, error):
     (validate_probability, 1.01),
 ])
 def test_bounded_reals_reject_out_of_range_values(validator, value):
+    # Nonnegative fields reject negatives, and probability fields additionally
+    # enforce an upper bound of one.
     with pytest.raises(ValueError, match="field"):
         validator(value, "field")
 
@@ -80,6 +92,8 @@ def test_bounded_reals_reject_out_of_range_values(validator, value):
     (-1, ValueError), (1.5, TypeError), (True, TypeError),
 ])
 def test_nonnegative_integer_rejects_invalid_values(value, error):
+    # Counts cannot be negative or fractional, and True must not be accepted
+    # as an integer count simply because bool is an int subclass.
     with pytest.raises(error, match="field"):
         validate_nonnegative_integer(value, "field")
 
@@ -90,11 +104,15 @@ def test_nonnegative_integer_rejects_invalid_values(value, error):
     ({"nested": [{"value": float("nan")}]}, ValueError),
 ])
 def test_json_object_rejects_non_json_data(value, error):
+    # Require an object with string keys and JSON-compatible nested values;
+    # reject values that would need lossy coercion or nonstandard JSON numbers.
     with pytest.raises(error, match="metadata"):
         validate_json_object(value, "metadata")
 
 
 def test_json_object_rejects_circular_data():
+    # A self-referencing dictionary cannot be serialized as JSON and must raise
+    # a clear validation error rather than recurse indefinitely.
     circular = {}
     circular["self"] = circular
     with pytest.raises(ValueError, match="circular"):
@@ -102,6 +120,8 @@ def test_json_object_rejects_circular_data():
 
 
 def test_json_object_accepts_shared_nested_values_without_modifying_them():
+    # Reusing a nested value in two branches is valid JSON, not a cycle.
+    # Validation must leave both the data and its existing aliases untouched.
     shared: JSONValue = [1, {"enabled": True}]
     metadata: JSONObject = {"a": shared, "b": shared, "none": None, "value": 1.25}
     original = deepcopy(metadata)

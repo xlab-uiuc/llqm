@@ -15,6 +15,8 @@ def make_application(**kwargs) -> Application:
 
 
 def test_minimal_application_has_no_invented_hints_constraints_or_reference():
+    # A minimal submission leaves optional decisions and benchmark references
+    # unspecified rather than inventing constraints or classification results.
     app = make_application()
 
     assert app.observables == ()
@@ -27,11 +29,15 @@ def test_minimal_application_has_no_invented_hints_constraints_or_reference():
 
 
 def test_source_format_is_required():
+    # Every application must retain the format of the original user input,
+    # even after an adapter has converted its program to the internal format.
     with pytest.raises(TypeError, match="source_format"):
         Application(program=object())
 
 
 def test_opaque_payloads_are_neither_inspected_nor_copied():
+    # Constructing and enriching a record must preserve SDK payload identity;
+    # the sentinels fail if either operation deep-copies or truth-tests a payload.
     class Payload:
         def __bool__(self):
             raise AssertionError("Payload truth value must not be inspected")
@@ -50,6 +56,8 @@ def test_opaque_payloads_are_neither_inspected_nor_copied():
 
 
 def test_constructors_detach_caller_containers():
+    # Mutating caller-owned containers after construction must not change the
+    # application's inputs, hints, metadata, or attached classification data.
     observables, parameters = [object()], {"theta": 0.5}
     metadata = {"experiment": {"tags": ["baseline"]}}
     backends, ranked, features = ["ibm_fez"], ["zne"], {"gates": 10}
@@ -74,6 +82,8 @@ def test_constructors_detach_caller_containers():
 
 
 def test_defaults_are_per_application():
+    # Each application gets its own ID and default dictionaries, so edits to
+    # one record's mutable contents cannot leak into another record's defaults.
     first, second = make_application(), make_application()
     first.metadata["label"] = "first"
     first.parameters["theta"] = 1
@@ -89,11 +99,15 @@ def test_defaults_are_per_application():
     (Classification(), "confidence"),
 ])
 def test_records_are_frozen(record, field):
+    # Frozen dataclasses reject field reassignment. This checks the outer
+    # record only, not whether dictionaries stored inside it are immutable.
     with pytest.raises(FrozenInstanceError):
         setattr(record, field, None)
 
 
 def test_with_classification_returns_a_new_record_and_leaves_the_original():
+    # Classification produces a distinct record while preserving application
+    # identity and supplied details; the original remains unclassified.
     app = make_application(name="vqe-h2")
     classification = Classification(application_type="vqe", confidence=0.9)
 
@@ -112,6 +126,8 @@ def test_with_classification_returns_a_new_record_and_leaves_the_original():
     (None, None, None),
 ])
 def test_hinted_family_takes_precedence_over_classifier(hinted, inferred, expected):
+    # An explicit family hint wins over inference; without a hint, use the
+    # inferred family or retain an unknown type when neither is supplied.
     app = make_application(hints=Hints(application_type=hinted)).with_classification(
         Classification(application_type=inferred)
     )
@@ -119,6 +135,8 @@ def test_hinted_family_takes_precedence_over_classifier(hinted, inferred, expect
 
 
 def test_zero_limits_and_nonpositive_reference_values_are_preserved():
+    # Zero budgets and zero/negative expectation values are meaningful inputs,
+    # whereas None marks an unknown reference; none should be replaced by defaults.
     constraints = Constraints(
         fidelity_target=0.0, quantum_time_budget_s=0, classical_time_budget_s=0,
         memory_budget_bytes=0, shot_budget=0,
@@ -140,6 +158,8 @@ def test_zero_limits_and_nonpositive_reference_values_are_preserved():
     ("shot_budget", 1.5, TypeError),
 ])
 def test_constraints_validate_each_limit(field, value, error):
+    # Exercise each constraint field to verify that it applies the appropriate
+    # shared range/type validator and identifies the invalid limit in its error.
     with pytest.raises(error, match=f"constraints.{field}"):
         Constraints(**{field: value})
 
@@ -151,6 +171,8 @@ def test_constraints_validate_each_limit(field, value, error):
     ({"backends": [""]}, ValueError, "backends"),
 ])
 def test_hints_validate_family_and_preference_lists(kwargs, error, field):
+    # Family hints and ordered preference lists must contain usable registry
+    # identifiers, without duplicate entries or a string masquerading as a list.
     with pytest.raises(error, match=f"hints.{field}"):
         Hints(**kwargs)
 
@@ -165,6 +187,8 @@ def test_hints_validate_family_and_preference_lists(kwargs, error, field):
     ({"metadata": {"invalid": float("nan")}}, ValueError, "metadata"),
 ])
 def test_classification_validates_its_fields(kwargs, error, field):
+    # Classifier output must satisfy its schema: valid identifiers, confidence,
+    # unique rankings, and JSON-compatible features and metadata.
     with pytest.raises(error, match=f"classification.{field}"):
         Classification(**kwargs)
 
@@ -185,11 +209,15 @@ def test_classification_validates_its_fields(kwargs, error, field):
     ({"metadata": {"invalid": object()}}, TypeError),
 ])
 def test_invalid_application_records_are_rejected(kwargs, error):
+    # Reject malformed application records, including mismatched references and
+    # dictionaries supplied in place of the typed hints/constraints/assessment.
     with pytest.raises(error):
         make_application(**kwargs)
 
 
 def test_core_import_does_not_require_a_quantum_sdk_or_site_packages():
+    # A fresh interpreter without site-packages must import and construct the
+    # core records; SDK conversion and SDK-specific validation belong to adapters.
     root = Path(__file__).resolve().parents[2]
     subprocess.run(
         [sys.executable, "-I", "-S", "-c",
