@@ -15,6 +15,7 @@ from llqm.common.validation import (
     validate_nonempty_string,
     validate_nonnegative_integer,
     validate_nonnegative_real,
+    validate_positive_integer,
     validate_probability,
     validate_sequence,
 )
@@ -58,6 +59,7 @@ def test_aware_datetime_rejects_timezone_without_offset():
     (validate_finite_real, -3.5),
     (validate_nonnegative_real, 0),
     (validate_nonnegative_integer, 0),
+    (validate_positive_integer, 1),
     (validate_probability, 0),
     (validate_probability, 1),
 ])
@@ -129,6 +131,16 @@ def test_nonnegative_integer_rejects_invalid_values(value, error):
     # as an integer count simply because bool is an int subclass.
     with pytest.raises(error, match="field"):
         validate_nonnegative_integer(value, "field")
+
+
+@pytest.mark.parametrize("value, error", [
+    (0, ValueError), (-1, ValueError), (1.5, TypeError), (True, TypeError),
+])
+def test_positive_integer_rejects_zero_and_invalid_counts(value, error):
+    # Executable shot counts and CPU allocations require a positive integer;
+    # zero, fractions, and booleans must not silently become valid requests.
+    with pytest.raises(error, match="field"):
+        validate_positive_integer(value, "field")
 
 
 @pytest.mark.parametrize("value, error", [
