@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from llqm.common.measurement import Measurement, MeasurementStatus
-from llqm.core import ResourceUsage, TaskResult, TaskResultStatus, TaskTiming
+from llqm.core import ContinuationRun, ResourceUsage, TaskResult, TaskResultStatus, TaskTiming
 
 
 def observed(value) -> Measurement:
@@ -208,3 +208,61 @@ def test_records_prevent_field_reassignment(record, field):
     # and JSON contents remain read-only by convention.
     with pytest.raises(FrozenInstanceError):
         setattr(record, field, None)
+
+
+def make_run(**kwargs) -> ContinuationRun:
+    return ContinuationRun(**{
+        "continuation_id": "estimate-1", "job_id": "job-1", "plan_version": 0,
+        "status": TaskResultStatus.SUCCEEDED, **kwargs,
+    })
+
+
+def test_continuation_run_records_inline_work_and_published_artifacts():
+    # Inline handler compute is accounted like task work: its CPU time and the
+    # delay before invocation are kept, and published artifacts are listed.
+    published = ["estimate-artifact"]
+    run = make_run(
+        published_artifact_ids=published,
+        timing=TaskTiming(llqm_queue_wait_s=observed(0.2), execution_time_s=observed(3)),
+        usage=ResourceUsage(cpu_time_s=observed(2.5)),
+    )
+    published.clear()
+
+    assert run.published_artifact_ids == ("estimate-artifact",)
+    assert run.usage.cpu_time_s.value == 2.5
+    assert run.timing.execution_time_s.value == 3
+    assert run.run_id != make_run().run_id
+    with pytest.raises(FrozenInstanceError):
+        run.status = TaskResultStatus.FAILED
+
+
+def test_failed_handler_is_recorded_with_its_consumed_usage():
+    # A handler that raises still consumed classical time and must fail visibly.
+    run = make_run(status=TaskResultStatus.FAILED, error="ValueError: fit diverged",
+                   usage=ResourceUsage(cpu_time_s=observed(1)))
+    assert run.status is TaskResultStatus.FAILED
+    assert run.usage.cpu_time_s.value == 1
+
+
+@pytest.mark.parametrize("kwargs, error, field", [
+    ({"continuation_id": ""}, ValueError, "continuation_id"),
+    ({"job_id": None}, TypeError, "job_id"),
+    ({"run_id": " "}, ValueError, "run_id"),
+    ({"plan_version": -1}, ValueError, "plan_version"),
+    ({"status": "failed"}, TypeError, "status"),
+    ({"error": "boom"}, ValueError, "error"),
+    ({"status": TaskResultStatus.FAILED}, ValueError, "error"),
+    ({"published_artifact_ids": ["a", "a"]}, ValueError, "published_artifact_ids"),
+    ({"timing": {}}, TypeError, "timing"),
+    ({"timing": TaskTiming(backend_queue_wait_s=observed(1))}, ValueError, "backend_queue_wait_s"),
+    ({"usage": {}}, TypeError, "usage"),
+    ({"usage": ResourceUsage(quantum_time_s=observed(1))}, ValueError, "quantum_time_s"),
+    ({"usage": ResourceUsage(shots=observed(10))}, ValueError, "shots"),
+    ({"created_at": datetime(2020, 1, 1)}, ValueError, "created_at"),
+    ({"metadata": {"invalid": object()}}, TypeError, "metadata"),
+])
+def test_continuation_run_rejects_invalid_or_impossible_reports(kwargs, error, field):
+    # Same outcome rules as task results; a handler never waits at a backend
+    # or executes on a QPU, so those measurements must stay unavailable.
+    with pytest.raises(error, match=field):
+        make_run(**kwargs)
