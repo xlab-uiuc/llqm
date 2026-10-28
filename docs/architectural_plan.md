@@ -194,7 +194,7 @@ Note: The executor will apply the scheduling policy (for backends which don't do
 
 #### Task Result Object
 
-- **TaskResult record** containing correlation identities, status, output artifacts or references, execution metadata, usage observations, and error information when applicable.
+- **TaskResult record** containing correlation identities, status, output raw payloads, execution metadata, usage observations, and error information when applicable.
 - It represents the outcome of an execution which might also fail.
 
 #### Results Queue
