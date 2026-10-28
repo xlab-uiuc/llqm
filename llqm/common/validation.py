@@ -16,6 +16,7 @@ __all__ = [
     "validate_nonempty_string",
     "validate_sequence",
     "validate_identifier_sequence",
+    "validate_identifier_mapping",
     "validate_finite_real",
     "validate_nonnegative_real",
     "validate_nonnegative_integer",
@@ -55,6 +56,15 @@ def validate_identifier_sequence(value: Any, name: str) -> None:
         validate_nonempty_string(item, f"{name} entry")
     if len(set(value)) != len(value):
         raise ValueError(f"{name} must not contain duplicates")
+
+
+def validate_identifier_mapping(value: Any, name: str) -> None:
+    """Require a dictionary from non-empty string keys to non-empty strings."""
+    if not isinstance(value, dict):
+        raise TypeError(f"{name} must be a dictionary")
+    for key, item in value.items():
+        validate_nonempty_string(key, f"{name} key")
+        validate_nonempty_string(item, f"{name} value")
 
 
 def validate_finite_real(value: Any, name: str) -> None:
