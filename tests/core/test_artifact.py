@@ -12,7 +12,7 @@ from llqm.core import Artifact, CalibrationSnapshot
 def make_artifact(**kwargs) -> Artifact:
     return Artifact(**{
         "kind": "noise_model", "data": object(), "job_id": "job-1",
-        "producer_task_ids": ["task-1"], "plan_version": 0, **kwargs,
+        "producer_task_id": "task-1", "plan_version": 0, **kwargs,
     })
 
 
@@ -21,7 +21,7 @@ def test_minimal_artifact_records_provenance_without_inventing_backend_evidence(
     # a backend, layout, calibration snapshot, or upstream artifact.
     artifact = make_artifact()
 
-    assert artifact.producer_task_ids == ("task-1",)
+    assert artifact.producer_task_id == "task-1"
     assert artifact.producer_continuation_id is None
     assert artifact.dependency_ids == artifact.calibration_snapshot_ids == ()
     assert artifact.backend_id is None
@@ -33,12 +33,12 @@ def test_inline_continuation_output_names_the_continuation_as_producer():
     # An estimate computed inline by a handler is attributed to that
     # continuation; contributing tasks are reached through its input artifacts.
     artifact = make_artifact(
-        kind="estimate", producer_task_ids=[], producer_continuation_id="estimate-1",
+        kind="estimate", producer_task_id=None, producer_continuation_id="estimate-1",
         dependency_ids=["counts-1", "counts-2"],
     )
 
     assert artifact.producer_continuation_id == "estimate-1"
-    assert artifact.producer_task_ids == ()
+    assert artifact.producer_task_id is None
     assert artifact.dependency_ids == ("counts-1", "counts-2")
 
 
@@ -77,22 +77,20 @@ def test_input_containers_are_detached():
     # including the snapshot IDs a fan-in output depends on.
     metadata = {"source": {"tags": ["measured"]}}
     snapshot = CalibrationSnapshot(backend_id="qpu", data=object(), metadata=metadata)
-    producers, dependencies = ["task-1", "task-2"], ["layout-1"]
+    dependencies = ["layout-1"]
     snapshot_ids = [snapshot.snapshot_id]
     layout, configuration = {"physical_qubits": [3, 7]}, {"fit": {"order": 2}}
     artifact = make_artifact(
-        producer_task_ids=producers, dependency_ids=dependencies,
+        dependency_ids=dependencies,
         calibration_snapshot_ids=snapshot_ids, layout=layout,
         configuration=configuration, metadata=metadata,
     )
-    producers.clear()
     dependencies.clear()
     snapshot_ids.clear()
     layout["physical_qubits"].clear()
     configuration["fit"]["order"] = 4
     metadata["source"]["tags"].clear()
 
-    assert artifact.producer_task_ids == ("task-1", "task-2")
     assert artifact.dependency_ids == ("layout-1",)
     assert artifact.calibration_snapshot_ids == (snapshot.snapshot_id,)
     assert artifact.layout == {"physical_qubits": [3, 7]}
@@ -157,10 +155,11 @@ def test_snapshot_interval_uses_chronological_order_across_dst():
     ({"artifact_id": " "}, ValueError, "artifact_id"),
     ({"kind": ""}, ValueError, "kind"),
     ({"job_id": None}, TypeError, "job_id"),
-    ({"producer_task_ids": []}, ValueError, "producer_task_ids"),
-    ({"producer_task_ids": "task"}, TypeError, "producer_task_ids"),
+    ({"producer_task_id": None}, ValueError, "exactly one producer"),
     ({"producer_continuation_id": "c"}, ValueError, "exactly one producer"),
-    ({"producer_task_ids": [], "producer_continuation_id": ""},
+    ({"producer_task_id": ""}, ValueError, "producer_task_id"),
+    ({"producer_task_id": ["task-1"]}, TypeError, "producer_task_id"),
+    ({"producer_task_id": None, "producer_continuation_id": ""},
      ValueError, "producer_continuation_id"),
     ({"dependency_ids": ["a", "a"]}, ValueError, "dependency_ids"),
     ({"artifact_id": "self", "dependency_ids": ["self"]}, ValueError, "dependency_ids"),
