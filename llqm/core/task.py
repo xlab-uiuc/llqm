@@ -132,14 +132,19 @@ class Task:
     resolve these to artifact.data and call operation(**resolved_inputs).
     Other adapters interpret the names according to their interface contract.
     Include provenance inputs even when a prepared payload already contains
-    their data. ``dependency_ids`` names completed upstream tasks, not a set
-    to wait for. JobContext checks availability, ownership, and plan validity
-    before registering work; a record alone cannot establish readiness.
+    their data. Tasks never wait on other tasks: upstream producers are
+    reached through the input artifacts' provenance. JobContext checks
+    availability, ownership, and plan validity before registering work; a
+    record alone cannot establish readiness.
 
-    ``continuation_id`` identifies the downstream handler registered in the
-    job. Its required task set, fan-in state, and whether it computes inline
-    or invokes a phase creating more tasks are owned outside Task. Independent
-    tasks may share a continuation ID without depending on each other.
+    ``continuation_id`` is required and identifies the downstream handler
+    registered in the job; every result has somewhere to go, including the
+    final step that produces the terminal result. The continuation's required
+    task set, fan-in state, and whether it computes inline or invokes a phase
+    creating more tasks are owned outside Task. Independent tasks may share a
+    continuation ID without depending on each other. If a refresh carries a
+    completed task into a superseding continuation, this field still names the
+    continuation the task was registered with.
 
     ``backend_id`` is a binding to an execution backend, never a preference.
     It is mandatory for QPU work; None lets the Planner place classical work.
@@ -152,6 +157,11 @@ class Task:
     an orchestration state. Technique/implementation may be unspecified for
     initial decisions. Artifact creation carries forward input artifact IDs,
     producer identity, plan version, and relevant context from this record.
+    ``calibration_snapshot_ids`` are the snapshots the task was planned
+    against; calibration can change while work waits in a provider queue, so
+    the snapshot in effect at execution is observed and recorded in TaskResult.
+    Common-snapshot requirements of continuations are checked against that
+    observed snapshot.
 
     Fields are shallow-frozen, sequences become tuples, and JSON dictionaries
     are deep-copied. Operation payloads and resource records stay by reference;
@@ -165,12 +175,11 @@ class Task:
     task_type: TaskType
     operation: Any = field(repr=False)
     stage: str
+    continuation_id: str
     task_id: str = field(default_factory=lambda: str(uuid4()))
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     input_refs: dict[str, str] = field(default_factory=dict)
-    dependency_ids: Sequence[str] = ()
     resources: ResourceRequirements = field(default_factory=ResourceRequirements)
-    continuation_id: str | None = None
     backend_id: str | None = None
     technique: str | None = None
     implementation: str | None = None
@@ -180,7 +189,7 @@ class Task:
     metadata: JSONObject = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        for name in ("task_id", "job_id", "application_id", "stage"):
+        for name in ("task_id", "job_id", "application_id", "stage", "continuation_id"):
             validate_nonempty_string(getattr(self, name), name)
         validate_nonnegative_integer(self.plan_version, "plan_version")
         validate_aware_datetime(self.created_at, "created_at")
@@ -188,7 +197,7 @@ class Task:
             raise TypeError("task_type must be a TaskType")
         if not isinstance(self.resources, ResourceRequirements):
             raise TypeError("resources must be ResourceRequirements")
-        for name in ("continuation_id", "backend_id", "technique", "implementation"):
+        for name in ("backend_id", "technique", "implementation"):
             value = getattr(self, name)
             if value is not None:
                 validate_nonempty_string(value, name)
@@ -214,12 +223,10 @@ class Task:
             validate_nonempty_string(name, "input_refs name")
             validate_nonempty_string(artifact_id, "input_refs artifact ID")
         object.__setattr__(self, "input_refs", dict(self.input_refs))
-        for name in ("dependency_ids", "calibration_snapshot_ids"):
-            value = getattr(self, name)
-            validate_identifier_sequence(value, name)
-            object.__setattr__(self, name, tuple(value))
-        if self.task_id in self.dependency_ids:
-            raise ValueError("dependency_ids must not contain the task itself")
+        validate_identifier_sequence(self.calibration_snapshot_ids, "calibration_snapshot_ids")
+        object.__setattr__(
+            self, "calibration_snapshot_ids", tuple(self.calibration_snapshot_ids)
+        )
         for name in ("configuration", "layout", "metadata"):
             value = getattr(self, name)
             validate_json_object(value, name)

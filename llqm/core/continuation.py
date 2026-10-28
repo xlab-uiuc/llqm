@@ -1,0 +1,117 @@
+"""Algorithmic callbacks and their required upstream task sets.
+
+These records declare what a continuation consumes, not its execution state.
+JobContext owns registration, collected outputs, and invocation state; the
+Post-processor invokes a handler after JobContext establishes readiness.
+"""
+
+from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from llqm.common.types import JSONObject
+from llqm.common.validation import (
+    validate_aware_datetime,
+    validate_identifier_sequence,
+    validate_json_object,
+    validate_nonempty_string,
+    validate_nonnegative_integer,
+)
+from llqm.core.artifact import Artifact
+
+# These aliases belong here because their meaning depends on core artifacts.
+type ContinuationInputs = Mapping[str, tuple[Artifact, ...]]
+type ContinuationHandler = Callable[[ContinuationInputs], None]
+
+__all__ = ["Continuation", "ContinuationInputs", "ContinuationHandler"]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class Continuation:
+    """A handler invoked once after its declared upstream work succeeds.
+
+    ``required_task_ids`` is the complete, nonempty fan-in set. One task means
+    an immediate downstream step; multiple tasks mean waiting for all their
+    successful results and published artifacts. For independent streaming
+    branches, register separate single-task continuations. For aggregation,
+    let the contributing tasks share one multi-task continuation ID.
+
+    The Post-processor calls ``handler(inputs)``. Inputs is a read-only-by-
+    convention mapping from every required task ID to a tuple of that task's
+    output Artifact records, including an empty tuple if a successful task
+    produces none. Failed, cancelled, or superseded tasks must not be passed
+    as successful empty outputs. Mapping order and arrival order carry no
+    meaning; handlers use task/artifact identities and metadata to bind inputs.
+
+    Bind technique state or JobContext using a closure, bound method, or
+    functools.partial. A handler may compute inline (for example, estimation)
+    or invoke the next technique phase, which creates further ready tasks.
+    Handlers return None: new work is registered by the next phase and a
+    terminal handler reports its outcome through JobContext. Inline compute
+    counts against the job's classical budget; the Post-processor measures it
+    and reports it to the Profiler under ``stage``, ``technique``, and
+    ``implementation``, as it does for tasks.
+
+    Task IDs and the continuation ID can be allocated before either record is
+    registered. JobContext must check matching job ownership and Task's
+    continuation_id associations, and register the complete set before any
+    member can trigger invocation. Readiness, failure handling, and protection
+    against duplicate invocation belong there, not in this record. An existing
+    fan-in set is never extended while results are arriving.
+
+    ``requires_common_snapshot`` states whether the handler may only combine
+    inputs produced under one calibration state, as ZNE extrapolation and PEC
+    estimation do. Execution independence does not imply independence of
+    hardware state: when any member of such a set is invalidated, the whole
+    set is recomputed, including members that already completed.
+
+    Refreshed or retried work uses new task IDs and a new continuation whose
+    ``supersedes_continuation_id`` names the replaced one; records are never
+    modified. With ``requires_common_snapshot``, the new set contains only new
+    task IDs. Otherwise it may carry over completed, still-valid members of
+    the superseded set by task ID; their results move with them, and their
+    Task.continuation_id keeps naming the continuation they were registered
+    with. Members of a carried-over set may have different plan versions.
+
+    Fields are shallow-frozen. Task IDs become a tuple and JSON metadata is
+    deep-copied. The handler is kept by reference, never inspected beyond
+    callability or invoked at construction. Metadata is read-only by convention;
+    bound technique/job state remains managed by its owner.
+    """
+
+    job_id: str
+    plan_version: int
+    handler: ContinuationHandler = field(repr=False)
+    required_task_ids: Sequence[str]
+    requires_common_snapshot: bool
+    stage: str
+    continuation_id: str = field(default_factory=lambda: str(uuid4()))
+    supersedes_continuation_id: str | None = None
+    technique: str | None = None
+    implementation: str | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    metadata: JSONObject = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for name in ("continuation_id", "job_id", "stage"):
+            validate_nonempty_string(getattr(self, name), name)
+        for name in ("supersedes_continuation_id", "technique", "implementation"):
+            value = getattr(self, name)
+            if value is not None:
+                validate_nonempty_string(value, name)
+        if self.supersedes_continuation_id == self.continuation_id:
+            raise ValueError("supersedes_continuation_id must not name the continuation itself")
+        validate_nonnegative_integer(self.plan_version, "plan_version")
+        validate_aware_datetime(self.created_at, "created_at")
+        if not callable(self.handler):
+            raise TypeError("handler must be callable")
+        if not isinstance(self.requires_common_snapshot, bool):
+            raise TypeError("requires_common_snapshot must be a bool")
+        validate_identifier_sequence(self.required_task_ids, "required_task_ids")
+        if not self.required_task_ids:
+            raise ValueError("required_task_ids must contain at least one task")
+        object.__setattr__(self, "required_task_ids", tuple(self.required_task_ids))
+        validate_json_object(self.metadata, "metadata")
+        object.__setattr__(self, "metadata", deepcopy(self.metadata))
