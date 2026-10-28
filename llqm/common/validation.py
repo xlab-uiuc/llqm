@@ -7,6 +7,7 @@ objects that own them.
 """
 
 from collections.abc import Sequence
+from datetime import datetime
 from math import isfinite
 from numbers import Integral, Real
 from typing import Any
@@ -20,7 +21,16 @@ __all__ = [
     "validate_nonnegative_integer",
     "validate_probability",
     "validate_json_object",
+    "validate_aware_datetime",
 ]
+
+
+def validate_aware_datetime(value: Any, name: str) -> None:
+    """Require a datetime with a UTC offset so timestamps are comparable."""
+    if not isinstance(value, datetime):
+        raise TypeError(f"{name} must be a datetime")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware")
 
 
 def validate_nonempty_string(value: Any, name: str) -> None:
