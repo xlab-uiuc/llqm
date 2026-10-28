@@ -161,6 +161,7 @@ The task / result flow shown in the notes is:
 - If the temporal validity is close to expiration, then invokes the **Pre-Processor** to refresh artifacts and try to minimize the decisions/artifacts to update.
 - Retain valid independent work and invalidate the tasks dependent on expired artifacts, and associate results with a plan version so late results from superseded work are not silently merged.
   - A layout change can invalidate a noise model and every task derived from it; refreshing only the queued circuit would leave inconsistent state.
+  - Independent in execution does not mean independent in hardware state. If the downstream step requires its inputs to come from a single calibration snapshot (for example, ZNE extrapolation over the scaled circuits, or PEC estimation over the sampled circuits), all of its input tasks form one group: when any of them is invalidated, the whole group is recomputed, including tasks that already completed on the old snapshot. Completed work is retained only when the downstream step does not require its inputs to share a snapshot.
 - Make drift handling a pluggable policy with bounded refresh/replan attempts and budget checks.
 
 #### Pre-schedule Planner Class / Object
@@ -281,7 +282,7 @@ Built by the LLQM class before creating and starting interfaces. Includes:
 **Backend completion callback:** after execution completes, returns execution information to the Executor, which publishes to the Results Queue.
 **Algorithmic continuation callback:** invoked by the Post-Processor once it creates the artifact from the results to send to the next pipeline phase; may combine using extrapolation/estimation to produce the final application result. It will never create more tasks, will just invoke next pipeline phase if more tasks are needed.
 
-- A single task's completion is not necessarily a fan-in point. For example, three execution tasks may feed one extrapolation callback. The Post-Processor must know that the callback requires all three results, and must avoid invoking it three times or after only the first result.
+- A single task's completion is not necessarily a fan-in point. For example, three execution tasks may feed one extrapolation callback. The Post-Processor must know that the callback requires all three results, and must avoid invoking it three times or after only the first result. If the callback requires all three results to come from one calibration snapshot, invalidating one of them invalidates all three (see the **Drift Gate**).
 
 A concrete ownership arrangement using the existing objects would be:
 
