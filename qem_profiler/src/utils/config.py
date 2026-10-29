@@ -161,7 +161,10 @@ class ZNEConfig:
 class PECConfig:
     """PEC Parameters"""
     # Mitiq specific parameters
-    max_num_samples: int         # "maximum number of Monte-Carlo samples"
+    # The sample count is derived as Mitiq does, (one_norm / precision)**2, where one_norm
+    # (gamma) comes from the noise model's representations, then capped at max_num_samples.
+    max_num_samples: int         # "maximum number of Monte-Carlo samples" (upper bound)
+    precision: float = 0.03      # target precision for observables bounded by 1 (Mitiq's default)
 
     # IBM specific parameters
     # https://quantum.cloud.ibm.com/docs/en/api/qiskit-ibm-runtime/options-pec-options

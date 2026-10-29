@@ -11,6 +11,7 @@ Two provider backends:
 """
 
 import logging
+import math
 import time
 from typing import List, Any, Callable, Sequence
 import numpy as np
@@ -98,7 +99,8 @@ class PEC_Mitiq(QEMTechniqueBase):
 
         pec_cfg = self.config.technique_config
 
-        num_samples = pec_cfg.max_num_samples
+        # Derived from the representations once sampling starts (see _derive_num_samples)
+        num_samples: int | None = None
 
         time_milestones["start_transpilation_representations"] = time.perf_counter()
         # -- Get transpiled circuit --
@@ -147,7 +149,9 @@ class PEC_Mitiq(QEMTechniqueBase):
             
             logger.info(f"Ran Sample number {len(results)-1}")
             
-            if len(results) == num_samples+1:
+            # None while the unmitigated baseline runs, before the count is derived
+            expected_samples = num_samples
+            if expected_samples is not None and len(results) == expected_samples+1:
                 time_milestones["end_executions"] = time.perf_counter()
                 time_milestones["start_estimation"] = time.perf_counter()
 
@@ -155,9 +159,16 @@ class PEC_Mitiq(QEMTechniqueBase):
 
         unmitigated_value = estimator_executor(transpiled_problem.circuit)
         logger.info(f"Unmitigated value: {unmitigated_value}")
-        logger.info(f"Running PEC with {num_samples} samples")
 
         time_milestones["start_circuit_sampling"] = time.perf_counter()
+
+        num_samples, gamma, required_num_samples = self._derive_num_samples(
+            transpiled_problem.circuit,
+            representations,
+            precision=pec_cfg.precision,
+            max_num_samples=pec_cfg.max_num_samples,
+        )
+        logger.info(f"Running PEC with {num_samples} samples")
 
         pec_data = pec.execute_with_pec(
             circuit=transpiled_problem.circuit,
@@ -197,11 +208,64 @@ class PEC_Mitiq(QEMTechniqueBase):
                 "technique": "pec",
                 "provider": "mitiq",
                 "num_samples": num_samples,
+                "gamma": gamma,
+                "precision": pec_cfg.precision,
+                "required_num_samples": required_num_samples,
+                "max_num_samples": pec_cfg.max_num_samples,
+                "num_samples_capped": required_num_samples > pec_cfg.max_num_samples,
                 "time_milestones": time_milestones,
                 "noise_model": pec_cfg.noise_model,
                 "noise_model_summary": noise_model_summary,
             },
         )
+
+    @staticmethod
+    def _derive_num_samples(
+        circuit: QuantumCircuit,
+        representations: Sequence,
+        precision: float,
+        max_num_samples: int,
+    ) -> tuple[int, float, float]:
+        """
+        Derive the PEC sample count the way Mitiq's ``construct_circuits`` does,
+        ``(one_norm / precision)**2``, and cap it at ``max_num_samples``.
+
+        The one-norm (gamma) is the product of the per-gate norms of the
+        representations, which Mitiq only exposes through a one-sample draw.
+        The rule assumes an observable bounded by 1 (Temme et al., 2017).
+
+        Args:
+            circuit: Circuit the representations were built for
+            representations: Quasi-probability representations of its operations
+            precision: Target precision, in (0, 1]
+            max_num_samples: Upper bound on the returned sample count
+
+        Returns:
+            ``(num_samples, gamma, required_num_samples)``, where the required
+            count is uncapped and kept as a float since gamma grows exponentially
+            with gate count and can overflow to inf.
+        """
+        if not (0 < precision <= 1):
+            raise ValueError(f"PEC precision must be in (0, 1], got {precision}.")
+        if max_num_samples < 1:
+            raise ValueError(f"max_num_samples must be at least 1, got {max_num_samples}.")
+
+        _, _, gamma = pec.sample_circuit(circuit, representations, num_samples=1)
+        required_num_samples = (gamma / precision) ** 2
+
+        if math.isfinite(required_num_samples) and required_num_samples <= max_num_samples:
+            num_samples = max(1, int(required_num_samples))
+        else:
+            num_samples = max_num_samples
+            logger.warning(
+                "PEC needs %.3g samples for precision %g (gamma=%.4g); capping at "
+                "max_num_samples=%d, so the expected precision is only ~%.3g.",
+                required_num_samples, precision, gamma, max_num_samples,
+                gamma / math.sqrt(max_num_samples),
+            )
+
+        logger.info(f"PEC gamma={gamma:.4g}, required samples={required_num_samples:.3g}")
+        return num_samples, gamma, required_num_samples
 
     def _build_pl_representations(
         self,
