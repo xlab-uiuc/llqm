@@ -13,10 +13,11 @@
 # replays the first N shots of each cache, so the budgets are nested subsets of
 # one execution and device drift stays off the shot axis.
 #
-# Every argument is forwarded to motivational_exp.py; the cache directory is the
-# one required one:
+# Every argument is forwarded to motivational_exp.py. Two are required: the
+# cache directory and the instance directory, since the experiment's default
+# for the latter only resolves from the repo root:
 #
-#     scripts/experiments/sqd_replay_sweep.sh \
+#     scripts/experiments/sqd_replay_sweep.sh --sqd-path experiments/sqd \
 #         --load-sqd-execution out/sqd_cache/20261029_120000 --instances h10_r0.95
 #
 # Pass --sqd-survival-only to report survival rates alone: it is forwarded to
@@ -24,7 +25,7 @@
 # --config-recovery and the batch-size axis, which only mean something when
 # there are solves. Only SHOTS x LAYOUTS x REPEATS is swept.
 #
-#     scripts/experiments/sqd_replay_sweep.sh --sqd-survival-only \
+#     scripts/experiments/sqd_replay_sweep.sh --sqd-survival-only --sqd-path experiments/sqd \
 #         --load-sqd-execution out/sqd_cache/20261029_120000
 #
 # Sweep knobs come from the environment:
@@ -62,6 +63,14 @@ exp="$here/motivational_exp.py"
 
 if [[ " $* " != *" --load-sqd-execution "* ]]; then
     echo "error: pass --load-sqd-execution <cache dir> (made by sqd_gen_cache.py)" >&2
+    exit 2
+fi
+
+# motivational_exp.py's default instance directory is relative to the working
+# directory, so a sweep launched from anywhere but the repo root finds no
+# instances and every run silently does nothing. Required rather than defaulted.
+if [[ " $* " != *" --sqd-path "* ]]; then
+    echo "error: pass --sqd-path <instance dir> (the .ham.json sidecars, e.g. experiments/sqd)" >&2
     exit 2
 fi
 
