@@ -45,6 +45,7 @@ deliberate differences:
 from __future__ import annotations
 
 import logging
+import time
 
 import numpy as np
 
@@ -183,7 +184,16 @@ def run_configuration_recovery(
     trace: list[dict] = []
     best: dict | None = None
 
+    # Wall time split into the repair step (recovery, postselection,
+    # subsampling) and the selected-CI solves it feeds. The two scale on
+    # entirely different axes - repair with shots, solves with subspace
+    # dimension - and on a large instance the solves dominate by orders of
+    # magnitude, so a single "recovery time" would hide where it went.
+    loop_start = time.perf_counter()
+    repair_total = solve_total = 0.0
+
     for iteration in range(iterations + 1):
+        repair_start = time.perf_counter()
         if occupancies is None:
             candidates, candidate_probs = unique_matrix, probabilities
         else:
@@ -224,6 +234,8 @@ def run_configuration_recovery(
             # raises here.
             if iteration == 0 and occupancies is None:
                 occupancies = flat_occupancies
+                repair_time = time.perf_counter() - repair_start
+                repair_total += repair_time
                 trace.append({
                     "iteration": iteration,
                     "energy": None,
@@ -231,6 +243,8 @@ def run_configuration_recovery(
                             "from the naive filling ratio",
                     "kept": 0,
                     "recovered_weight": recovered_weight,
+                    "repair_time_s": repair_time,
+                    "solve_time_s": 0.0,
                 })
                 continue
             raise ValueError(
@@ -246,12 +260,19 @@ def run_configuration_recovery(
                 rand_seed=rng,
             )
 
+        solve_start = time.perf_counter()
+        repair_time = solve_start - repair_start
+
         energies, occupancy_estimates, solutions = [], [], []
         for batch in batches:
             energy, sci_state, avg_occupancies, spin_sq = _solve_batch(batch, params)
             energies.append(float(energy))
             occupancy_estimates.append(avg_occupancies)
             solutions.append((float(energy), sci_state, float(spin_sq), batch))
+
+        solve_time = time.perf_counter() - solve_start
+        repair_total += repair_time
+        solve_total += solve_time
 
         # The occupancy estimate that seeds the next repair is averaged over
         # batches, per the addon tutorial. With the default single batch this
@@ -288,6 +309,8 @@ def run_configuration_recovery(
             # after repair. 1.0 means nothing was discarded.
             "recovered_weight": recovered_weight,
             "batch_energies": [e + float(params["core_energy"]) for e in energies],
+            "repair_time_s": repair_time,
+            "solve_time_s": solve_time,
         })
 
         if best is None or energy < best["active_space_energy"]:
@@ -304,4 +327,11 @@ def run_configuration_recovery(
     assert best is not None
     best["trace"] = trace
     best["occupancies"] = occupancies
+    # `total_s` is the whole loop, so it also covers the bookkeeping between
+    # the two timed phases; `repair_s + solve_s` falls short of it by that.
+    best["timing"] = {
+        "total_s": time.perf_counter() - loop_start,
+        "repair_s": repair_total,
+        "solve_s": solve_total,
+    }
     return best

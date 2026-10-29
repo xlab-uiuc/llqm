@@ -341,6 +341,10 @@ def postselect_and_solve(bitstring_matrix: np.ndarray, params: dict) -> dict:
             # postselection gives `survival_fraction`; this is what recovery
             # turned that into, and 1.0 means nothing was discarded.
             "recovered_weight": recovery["recovered_weight"],
+            # Wall time of the recovery loop, split into repair and solves.
+            # All of it falls inside the diagonalization milestone; this is
+            # what lets the two be told apart.
+            "timing": recovery["timing"],
             "trace": recovery["trace"],
             "occupancies": {
                 "alpha": [float(x) for x in np.asarray(recovery["occupancies"][0])],
@@ -387,12 +391,10 @@ class SQD_IBM(QEMTechniqueBase):
         # SQD samples computational-basis bitstrings, so the circuit must be
         # measured and run through the Sampler. We transpile the *unmeasured*
         # circuit and append the measurements afterward.s
+        # No width cap. qiskit-addon-sqd's "< 64" limit belongs to the qubit
+        # solver; the fermion path converts each spin half separately and
+        # switches to Python ints at 64 bits, so 72-qubit [4Fe-4S] is fine.
         num_qubits = problem.circuit.num_qubits
-
-        if num_qubits >= 64:
-            raise ValueError(
-                f"SQD requires < 64 qubits, got {num_qubits}."
-            )
 
         # The Hamiltonian comes from the instance's integrals, not from
         # problem.observable: solve_fermion works in the determinant basis, and
