@@ -19,6 +19,14 @@
 #     scripts/experiments/sqd_replay_sweep.sh \
 #         --load-sqd-execution out/sqd_cache/20261029_120000 --instances h10_r0.95
 #
+# Pass --sqd-survival-only to report survival rates alone: it is forwarded to
+# every run, which then stops after postselection, and the sweep drops
+# --config-recovery and the batch-size axis, which only mean something when
+# there are solves. Only SHOTS x LAYOUTS x REPEATS is swept.
+#
+#     scripts/experiments/sqd_replay_sweep.sh --sqd-survival-only \
+#         --load-sqd-execution out/sqd_cache/20261029_120000
+#
 # Sweep knobs come from the environment:
 #
 #     SHOTS="1000 2000 4096"   budgets to replay (each must fit in the caches)
@@ -57,6 +65,13 @@ if [[ " $* " != *" --load-sqd-execution "* ]]; then
     exit 2
 fi
 
+survival_only=0
+if [[ " $* " == *" --sqd-survival-only "* ]]; then
+    survival_only=1
+    # One placeholder batch, so the point loop below needs no second shape.
+    BATCHES="none"
+fi
+
 sweep_dir="$OUT/replay_sweep_$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$sweep_dir"
 
@@ -90,7 +105,11 @@ case "$ORDER" in
         ;;
 esac
 
-echo "Replaying ${#points[@]} run(s): shots {$SHOTS} x batch {$BATCHES} x layout {$LAYOUTS} x $REPEATS repeat(s)"
+if (( survival_only )); then
+    echo "Replaying ${#points[@]} run(s), survival only: shots {$SHOTS} x layout {$LAYOUTS} x $REPEATS repeat(s)"
+else
+    echo "Replaying ${#points[@]} run(s): shots {$SHOTS} x batch {$BATCHES} x layout {$LAYOUTS} x $REPEATS repeat(s)"
+fi
 echo "Order:   $ORDER (seed $SEED)"
 echo "Output:  $sweep_dir"
 echo
@@ -99,6 +118,7 @@ echo
     printf '{\n'
     printf '  "order": "%s",\n' "$ORDER"
     printf '  "seed": %s,\n' "$SEED"
+    printf '  "survival_only": %s,\n' "$( (( survival_only )) && echo true || echo false )"
     printf '  "args": "%s",\n' "$*"
     printf '  "points": [%s],\n' "$(printf '"%s", ' "${points[@]}" | sed 's/, $//')"
     printf '  "started_at": "%s"\n' "$(date -Is)"
@@ -110,16 +130,25 @@ started=$(date +%s)
 
 for point in "${points[@]}"; do
     read -r shots batch layout r <<< "$point"
-    echo "==> $shots shots, batch $batch, layout $layout, repeat $r"
 
-    batch_args=()
-    [[ $batch != all ]] && batch_args=(--recovery-samples-per-batch "$batch")
     layout_args=()
     [[ $layout != all ]] && layout_args=(--sqd-layouts "$layout")
 
+    if (( survival_only )); then
+        echo "==> $shots shots, survival only, layout $layout, repeat $r"
+        run_dir="$sweep_dir/shots${shots}_survival_${layout}/r${r}"
+        # --sqd-survival-only is already in "$@".
+        mode_args=()
+    else
+        echo "==> $shots shots, batch $batch, layout $layout, repeat $r"
+        run_dir="$sweep_dir/shots${shots}_batch${batch}_${layout}/r${r}"
+        mode_args=(--config-recovery)
+        [[ $batch != all ]] && mode_args+=(--recovery-samples-per-batch "$batch")
+    fi
+
     # Sweep flags last, so they beat any stray copy in "$@".
-    if "$PYTHON" "$exp" --path-file "" --output-dir "$sweep_dir/shots${shots}_batch${batch}_${layout}/r${r}" \
-            "$@" --sqd-shots "$shots" --config-recovery "${batch_args[@]}" "${layout_args[@]}"; then
+    if "$PYTHON" "$exp" --path-file "" --output-dir "$run_dir" \
+            "$@" --sqd-shots "$shots" "${mode_args[@]}" "${layout_args[@]}"; then
         echo "    ok"
     else
         status=$?

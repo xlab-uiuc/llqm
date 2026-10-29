@@ -219,7 +219,11 @@ def parse_args():
     parser.add_argument("--recovery-mode", type=str, default="occupancy", choices=["occupancy", "flat"], help="Where the repair rule gets its occupancies. 'occupancy' is S-CORE proper, guided by the previous solve. 'flat' is the ablation: the prior is pinned at the naive filling ratio and never updated, so the Hamming weight is repaired at random.")
     parser.add_argument("--save-sqd-execution", action="store_true", default=False, help=f"Save each SQD run's sampled bitstrings to {EXECUTION_CACHE_NAME} in its working directory, right after sampling, so the classical half can be replayed with --load-sqd-execution.")
     parser.add_argument("--load-sqd-execution", type=str, default=None, help=f"Output directory of an earlier run made with --save-sqd-execution (the timestamped one). Each instance's bitstrings are read from <dir>/<backend>/<instance>/{EXECUTION_CACHE_NAME} instead of running the circuit, so only postselection, configuration recovery and diagonalization are run and profiled. Needs no API key or backend; implies --sqd-runs and skips every other run.")
-    return parser.parse_args()
+    parser.add_argument("--sqd-survival-only", action="store_true", default=False, help="Stop SQD after postselection: report the survival rate and skip configuration recovery and diagonalization entirely. Energies in the result are null. Cannot be combined with --config-recovery, which needs the solves.")
+    args = parser.parse_args()
+    if args.sqd_survival_only and args.config_recovery:
+        parser.error("--sqd-survival-only skips the solves that --config-recovery is built on; pass one or the other.")
+    return args
 
 if __name__ == "__main__":
 
@@ -898,6 +902,9 @@ if __name__ == "__main__":
                         "seed": args.recovery_seed,
                     }
 
+                if args.sqd_survival_only:
+                    sqd_problem.extra_params["survival_only"] = True
+
                 if cached_execution is not None:
                     sqd_problem.extra_params["cached_execution"] = cached_execution
                 elif args.save_sqd_execution:
@@ -907,7 +914,7 @@ if __name__ == "__main__":
                         "instance": instance_name}
 
                 logging.warning(
-                    f"Running SQD mitigation "
+                    f"Running SQD {'survival only' if args.sqd_survival_only else 'mitigation'} "
                     f"{'from cached execution' if cached_execution else 'with IBM'} "
                     f"on {instance_name} "
                     f"({sqd_problem.circuit.num_qubits} qubits, "
@@ -962,11 +969,14 @@ if __name__ == "__main__":
                 # `diagonalization_time` the solves alone, summed over every
                 # recovery iteration. Without recovery there is one solve and
                 # nothing to separate, so diagonalization is the whole span.
+                # Survival only, there is no solve at all and the span is
+                # postselection alone.
                 recovery_timing = (
                     (mitigated_result.results[0].metadata.get(
                         "configuration_recovery") or {}).get("timing") or {})
-                execution_time_milestones["diagonalization_time"] = recovery_timing.get(
-                    "solve_s", execution_time_milestones["postprocessing_time"])
+                execution_time_milestones["diagonalization_time"] = (
+                    None if args.sqd_survival_only else recovery_timing.get(
+                        "solve_s", execution_time_milestones["postprocessing_time"]))
                 execution_time_milestones["configuration_recovery_time"] = recovery_timing.get("repair_s")
 
                 for i, stamp in enumerate(milestones):
@@ -1057,6 +1067,9 @@ if __name__ == "__main__":
                         "energy_error": energy_error,
                         "below_reference": below_reference,
                         "postselection": postselection,
+                        # True when --sqd-survival-only stopped the run after
+                        # postselection; every energy field is then null.
+                        "survival_only": args.sqd_survival_only,
                         # Null unless --config-recovery ran. Hoisted out of
                         # `eigen` so the trace sits beside the postselection
                         # counts it replaces; trace[0] is the unrecovered

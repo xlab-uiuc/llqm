@@ -234,6 +234,58 @@ def postselect_and_solve(bitstring_matrix: np.ndarray, params: dict) -> dict:
     num_kept = int(in_sector.sum())
     survival = num_kept / len(bitstring_matrix) if len(bitstring_matrix) else 0.0
 
+    # Leakage, measured rather than inferred from the energy. This is
+    # meaningful on every instance, including the ones where a leaked solve
+    # cannot dip below the reference and so leaves no trace in the energy.
+    postselection = {
+        "num_alpha": num_alpha,
+        "num_beta": num_beta,
+        "shots": len(bitstring_matrix),
+        "kept": num_kept,
+        "survival_fraction": survival,
+        "unique_kept": int(
+            np.unique(bitstring_matrix[in_sector], axis=0).shape[0]
+        ),
+        # What a uniformly random n-bit string would achieve, and the
+        # number a raw survival fraction has to be read against. The
+        # sector occupies |sector| of 2^n basis states, so postselection
+        # keeps that fraction of *any* distribution, signal or not; on h6
+        # it is 400/4096 = 9.77%, which a 9.4% measured survival looks
+        # respectable against only until the baseline is written down.
+        "random_baseline": _random_baseline(
+            num_qubits, int(params["num_spatial_orbitals"]),
+            num_alpha, num_beta),
+    }
+
+    # Every shot, packed one bit per qubit. Kept because uniformity could
+    # previously only be tested *indirectly*, through `kept`, `unique_kept`
+    # and the recovered determinant labels - never as a goodness-of-fit
+    # against the uniform distribution over the sector. At one bit per
+    # qubit per shot this is a few kilobytes a run.
+    raw_samples = np.packbits(bitstring_matrix, axis=1)
+
+    # Postselection only: report survival and stop before any recovery or
+    # solve. Same keys as a full run, with the solve's left null, so readers
+    # of the result need no second schema. Zero survivors is a result here,
+    # not an error - there is nothing to diagonalize, but nothing is asked to.
+    if params.get("survival_only"):
+        return {
+            "survival_only": True,
+            "total_energy": None,
+            "active_space_energy": None,
+            "core_energy": core_energy,
+            "sci_state": None,
+            "sci_state_summary": None,
+            "spin_squared": None,
+            "spin_squared_target": spin_sq_target,
+            "subspace_dimension": None,
+            "postselection": postselection,
+            "configuration_recovery": None,
+            "reference_overlap": None,
+            "raw_samples": raw_samples,
+            "raw_samples_num_qubits": num_qubits,
+        }
+
     recovery_config = params.get("configuration_recovery")
 
     if num_kept == 0 and not recovery_config:
@@ -308,28 +360,7 @@ def postselect_and_solve(bitstring_matrix: np.ndarray, params: dict) -> dict:
         "spin_squared": float(spin_sq),
         "spin_squared_target": spin_sq_target,
         "subspace_dimension": int(sci_state.amplitudes.size),
-        # Leakage, measured rather than inferred from the energy. This is
-        # meaningful on every instance, including the ones where a leaked solve
-        # cannot dip below the reference and so leaves no trace in the energy.
-        "postselection": {
-            "num_alpha": num_alpha,
-            "num_beta": num_beta,
-            "shots": len(bitstring_matrix),
-            "kept": num_kept,
-            "survival_fraction": survival,
-            "unique_kept": int(
-                np.unique(bitstring_matrix[in_sector], axis=0).shape[0]
-            ),
-            # What a uniformly random n-bit string would achieve, and the
-            # number a raw survival fraction has to be read against. The
-            # sector occupies |sector| of 2^n basis states, so postselection
-            # keeps that fraction of *any* distribution, signal or not; on h6
-            # it is 400/4096 = 9.77%, which a 9.4% measured survival looks
-            # respectable against only until the baseline is written down.
-            "random_baseline": _random_baseline(
-                num_qubits, int(params["num_spatial_orbitals"]),
-                num_alpha, num_beta),
-        },
+        "postselection": postselection,
         # Null unless configuration recovery ran. The trace is the point: its
         # iteration 0 is the unrecovered solve on the same shots, so every
         # recovered run carries its own control.
@@ -354,13 +385,39 @@ def postselect_and_solve(bitstring_matrix: np.ndarray, params: dict) -> dict:
         # None unless the instance ships a reference CI vector.
         "reference_overlap": reference_overlap(
             sci_state, params.get("reference_ci")),
-        # Every shot, packed one bit per qubit. Kept because uniformity could
-        # previously only be tested *indirectly*, through `kept`, `unique_kept`
-        # and the recovered determinant labels - never as a goodness-of-fit
-        # against the uniform distribution over the sector. At one bit per
-        # qubit per shot this is a few kilobytes a run.
-        "raw_samples": np.packbits(bitstring_matrix, axis=1),
+        "raw_samples": raw_samples,
         "raw_samples_num_qubits": num_qubits,
+    }
+
+
+def eigen_metadata(solved: dict) -> dict:
+    """The ``eigenvalues``/``eigenvectors`` entries of a result's metadata.
+
+    The energy is kept as a one-element spectrum so readers that pull
+    metadata["eigenvalues"]["real"][0] keep working. The solution vector, as
+    determinant amplitudes, is inline only when small; `sci_state_summary`
+    always carries the dominant determinants and the string labels that make
+    them readable, and the saved .npz carries the whole thing. Both are empty
+    on a survival-only run, which solves nothing.
+    """
+    sci_state_summary = solved["sci_state_summary"]
+    if sci_state_summary is None:
+        return {
+            "eigenvalues": {"real": [], "imag": []},
+            "eigenvectors": {"real": [], "imag": [],
+                             "note": "survival only; nothing was diagonalized."},
+        }
+    return {
+        "eigenvalues": _complex_array_to_dict(np.array([solved["total_energy"]])),
+        "eigenvectors": (
+            sci_state_summary["amplitudes"]
+            if sci_state_summary["amplitudes_inline"]
+            else {"real": [], "imag": [],
+                  "note": f"{sci_state_summary['num_amplitudes']} "
+                          "amplitudes; too large to inline. See "
+                          "sci_state_summary.dominant_configurations, "
+                          "or the saved .npz for the full vector."}
+        ),
     }
 
 
@@ -551,8 +608,6 @@ class SQD_IBM(QEMTechniqueBase):
         solved = postselect_and_solve(bitstring_matrix, params)
 
         total_energy = solved["total_energy"]
-        sci_state = solved["sci_state"]
-        sci_state_summary = solved["sci_state_summary"]
 
         time_milestones.append(time.perf_counter())
 
@@ -565,22 +620,7 @@ class SQD_IBM(QEMTechniqueBase):
             measurement_value=total_energy,
             fidelity=0,
             metadata={
-                # Kept as a one-element spectrum so readers that pull
-                # metadata["eigenvalues"]["real"][0] keep working.
-                "eigenvalues": _complex_array_to_dict(np.array([total_energy])),
-                # The solution vector, as determinant amplitudes. Inline only
-                # when small; `sci_state_summary` always carries the dominant
-                # determinants and the string labels that make them readable,
-                # and `sci_state` below carries the whole thing.
-                "eigenvectors": (
-                    sci_state_summary["amplitudes"]
-                    if sci_state_summary["amplitudes_inline"]
-                    else {"real": [], "imag": [],
-                          "note": f"{sci_state_summary['num_amplitudes']} "
-                                  "amplitudes; too large to inline. See "
-                                  "sci_state_summary.dominant_configurations, "
-                                  "or the saved .npz for the full vector."}
-                ),
+                **eigen_metadata(solved),
                 # Everything the shared solver produced: the SCIState summary,
                 # postselection counts with their random baseline, the spanned
                 # reference weight, the spin diagnostics and the packed raw

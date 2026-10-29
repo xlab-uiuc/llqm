@@ -28,7 +28,7 @@ import numpy as np
 from qem_profiler.backends.base import ExecutionResult
 from qem_profiler.techniques.base import QEMTechniqueBase, MitigatedResult
 from qem_profiler.techniques.sqd.ibm import (
-    _complex_array_to_dict,
+    eigen_metadata,
     postselect_and_solve,
 )
 from qem_profiler.utils.config import ResultType
@@ -184,26 +184,14 @@ class SQD_Cached(QEMTechniqueBase):
 
         post_function() if post_function else None
 
-        total_energy = solved["total_energy"]
-        sci_state_summary = solved["sci_state_summary"]
-
         eresult = ExecutionResult(
             job_id=saved.get("job_id"),
             raw_result=None,
             result_type=ResultType.EIGEN,
-            measurement_value=total_energy,
+            measurement_value=solved["total_energy"],
             fidelity=0,
             metadata={
-                "eigenvalues": _complex_array_to_dict(np.array([total_energy])),
-                "eigenvectors": (
-                    sci_state_summary["amplitudes"]
-                    if sci_state_summary["amplitudes_inline"]
-                    else {"real": [], "imag": [],
-                          "note": f"{sci_state_summary['num_amplitudes']} "
-                                  "amplitudes; too large to inline. See "
-                                  "sci_state_summary.dominant_configurations, "
-                                  "or the saved .npz for the full vector."}
-                ),
+                **eigen_metadata(solved),
                 **solved,
                 # The layout the shots were taken on, as recorded at the time.
                 "layout": saved.get("layout"),
