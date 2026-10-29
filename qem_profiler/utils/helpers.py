@@ -32,6 +32,10 @@ class LayoutErrorMetrics:
             ESP = prod_i (1 - e_i) over every operation i (gates + measurements)
             mapped to the hardware. The probability the entire circuit runs with
             no error. Higher is better. Range: [0, 1].
+        log_expected_success_probability:
+            Natural log of the ESP. Deep circuits drive the ESP itself below
+            the smallest float, so every layout reads 0.0 and cannot be
+            compared; this is the form to rank layouts by. Range: (-inf, 0].
         num_operations:
             Number of operations that contributed to the metrics.
         num_skipped:
@@ -40,6 +44,7 @@ class LayoutErrorMetrics:
     """
     circuit_weighted_avg_error: float
     expected_success_probability: float
+    log_expected_success_probability: float
     num_operations: int
     num_skipped: int
 
@@ -47,6 +52,7 @@ class LayoutErrorMetrics:
         return {
             "circuit_weighted_avg_error": self.circuit_weighted_avg_error,
             "expected_success_probability": self.expected_success_probability,
+            "log_expected_success_probability": self.log_expected_success_probability,
             "num_operations": self.num_operations,
             "num_skipped": self.num_skipped,
         }
@@ -145,6 +151,7 @@ def compute_layout_error_metrics(backend_or_target: Any, circuit: Any) -> Layout
         return LayoutErrorMetrics(
             circuit_weighted_avg_error=0.0,
             expected_success_probability=1.0,
+            log_expected_success_probability=0.0,
             num_operations=0,
             num_skipped=num_skipped,
         )
@@ -152,9 +159,35 @@ def compute_layout_error_metrics(backend_or_target: Any, circuit: Any) -> Layout
     return LayoutErrorMetrics(
         circuit_weighted_avg_error=total_error / num_operations,
         expected_success_probability=math.exp(log_success),
+        log_expected_success_probability=log_success,
         num_operations=num_operations,
         num_skipped=num_skipped,
     )
+
+
+def measure_final_layout(isa_circuit: Any, num_qubits: int, register_name: str = "meas") -> Any:
+    """Measure every logical qubit where the transpiled circuit leaves it.
+
+    Appends a ``num_qubits``-bit register and measures logical qubit *i* from
+    the physical qubit holding it at the end of the circuit, so bit *i* of each
+    shot is logical qubit *i* whatever the router did. Falls back to the
+    identity mapping when transpilation applied no layout (e.g. an Aer backend
+    with no coupling map). Modifies ``isa_circuit`` in place and returns the
+    final layout used.
+    """
+    from qiskit import ClassicalRegister
+
+    if isa_circuit.layout is not None:
+        final_layout = isa_circuit.layout.final_index_layout()
+    else:
+        final_layout = list(range(num_qubits))
+
+    creg = ClassicalRegister(num_qubits, register_name)
+    isa_circuit.add_register(creg)
+    for logical_index, physical_qubit in enumerate(final_layout):
+        isa_circuit.measure(physical_qubit, creg[logical_index])
+
+    return final_layout
 
 
 def _lookup_error(target: Any, name: str, circuit: Any, instruction: Any) -> float | None:

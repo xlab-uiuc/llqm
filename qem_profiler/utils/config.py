@@ -131,6 +131,7 @@ class BackendConfig:
 
     # Transpilation
     optimization_level: int = 0             # Qiskit transpiler optimization level (0-3)
+    seed_transpiler: int | None = None      # Fixes the router's randomness; layouts picked by transpiling (select_layouts_for_circuit) only reproduce under the same seed
 
     # qubit-picking criteria
     # TODO add algorithms for the same, currently picked by IBM by default

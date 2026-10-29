@@ -245,6 +245,9 @@ class QubitLayout:
     edges: list[tuple[int, int]]
     two_qubit_weight: float = 1.0
     imputed_qubits: tuple[int, ...] = ()
+    # Routed-circuit metrics the layout was chosen on, when it was chosen by
+    # select_layouts_for_circuit rather than by the patch score alone.
+    circuit_metrics: dict[str, Any] | None = None
 
     @property
     def mean_readout_error(self) -> float:
@@ -289,16 +292,19 @@ class QubitLayout:
             "spanning_edges": [list(e) for e in self.edges],
             "two_qubit_weight": self.two_qubit_weight,
             "imputed_qubits": list(self.imputed_qubits),
+            "circuit_metrics": self.circuit_metrics,
         }
 
 
 def _spanning_tree(
-    errors: DeviceErrors, qubits: Sequence[int]
+    errors: DeviceErrors, qubits: Sequence[int], maximum: bool = False
 ) -> list[tuple[int, int]]:
-    """Minimum spanning tree of the patch, weighted by two-qubit error.
+    """Minimum (or maximum) spanning tree of the patch, weighted by 2q error.
 
-    The cheapest way to keep the patch connected, and therefore a lower bound on
-    what any routing of a connected circuit has to pay in two-qubit error.
+    The minimum tree is the cheapest way to keep the patch connected, and
+    therefore a lower bound on what any routing of a connected circuit has to
+    pay in two-qubit error. The maximum tree is its pessimistic mirror: the
+    couplings a deliberately bad placement inside the patch would lean on.
     Returns fewer than ``len(qubits) - 1`` edges only if the patch is
     disconnected, which the search never produces but a caller-supplied patch
     can be.
@@ -307,11 +313,14 @@ def _spanning_tree(
     if not remaining:
         return []
 
+    # heapq is a min-heap; negating the cost turns it into a max-heap.
+    sign = -1.0 if maximum else 1.0
+
     start = next(iter(remaining))
     visited = {start}
     remaining.discard(start)
     heap: list[tuple[float, int, int]] = [
-        (errors.edge_cost(start, n), start, n)
+        (sign * errors.edge_cost(start, n), start, n)
         for n in errors.adjacency.get(start, ()) if n in remaining
     ]
     heapq.heapify(heap)
@@ -326,20 +335,24 @@ def _spanning_tree(
         tree.append((a, b))
         for n in errors.adjacency.get(b, ()):
             if n in remaining:
-                heapq.heappush(heap, (errors.edge_cost(b, n), b, n))
+                heapq.heappush(heap, (sign * errors.edge_cost(b, n), b, n))
 
     return tree
 
 
 def _order_along_tree(
-    errors: DeviceErrors, qubits: Sequence[int], tree: Sequence[tuple[int, int]]
+    errors: DeviceErrors,
+    qubits: Sequence[int],
+    tree: Sequence[tuple[int, int]],
+    maximum: bool = False,
 ) -> list[int]:
     """Depth-first walk of the spanning tree, starting from a leaf.
 
     Circuit qubits are handed to the layout in this order, so adjacent logical
     qubits sit on adjacent physical ones as far as the patch's shape allows.
     Starting from a leaf keeps the walk from beginning in the middle of a chain
-    and splitting the circuit across two branches.
+    and splitting the circuit across two branches. ``maximum`` explores the
+    most expensive coupling first instead of the cheapest, for the worst arm.
     """
     if not tree:
         return list(qubits)
@@ -361,11 +374,12 @@ def _order_along_tree(
             continue
         seen.add(node)
         order.append(node)
-        # Cheapest coupling explored first, so the walk follows the good edges.
+        # Cheapest coupling explored first, so the walk follows the good edges
+        # (the most expensive first when `maximum`, so it follows the bad ones).
         neighbours = sorted(
             (n for n in adjacency[node] if n not in seen),
             key=lambda n: errors.edge_cost(node, n),
-            reverse=True,   # reversed: the stack pops the cheapest last-in
+            reverse=not maximum,   # the stack pops the last-in first
         )
         stack.extend(neighbours)
 
@@ -393,9 +407,17 @@ def score_layout(
     neighbours, which is what a patch being *proposed* as an initial layout
     wants. Pass False to score a patch that has already run: the qubit order is
     then a fact about the executed circuit and must be reported as it was.
+
+    The ``"worst"`` strategy uses the *maximum* spanning tree, for both the
+    score and the order. Ordered along the minimum tree, a bad patch still has
+    its logical chain steered around its dead couplings, and the router then
+    meets them less often than it does under the transpiler's trivial layout -
+    the worst arm would beat the default one. The worst arm is the worst patch
+    *and* the worst placement within it.
     """
     qubits = list(qubits)
-    tree = _spanning_tree(errors, qubits)
+    maximum = strategy == "worst"
+    tree = _spanning_tree(errors, qubits, maximum=maximum)
 
     readout_errors = [errors.readout[q] for q in qubits]
     single_qubit_errors = [errors.single_qubit[q] for q in qubits]
@@ -406,7 +428,10 @@ def score_layout(
     score = sum(errors.qubit_cost(q) for q in qubits)
     score += two_qubit_weight * sum(_neg_log_success(e) for e in two_qubit_errors)
 
-    ordered = _order_along_tree(errors, qubits, tree) if reorder else qubits
+    ordered = (
+        _order_along_tree(errors, qubits, tree, maximum=maximum)
+        if reorder else qubits
+    )
 
     return QubitLayout(
         strategy=strategy,
@@ -443,9 +468,11 @@ def _grow_patch(
             for neighbour in errors.adjacency.get(member, ()):
                 if neighbour in patch:
                     continue
-                # Cost of attaching this qubit: its own error plus the cheapest
-                # coupling that ties it to what we already hold.
-                attach = min(
+                # Cost of attaching this qubit: its own error plus the coupling
+                # that ties it to what we already hold - the cheapest one for
+                # the best patch, the dearest for the worst, matching the
+                # spanning tree score_layout will build over the result.
+                attach = (min if sign > 0 else max)(
                     errors.edge_cost(neighbour, m)
                     for m in patch if errors.edge_error(neighbour, m) is not None
                 )
@@ -463,32 +490,14 @@ def _grow_patch(
     return sorted(patch)
 
 
-def select_qubits(
-    errors: DeviceErrors,
-    num_qubits: int,
-    strategy: str = "best",
-    two_qubit_weight: float = 1.0,
-) -> QubitLayout:
-    """Choose the best- or worst-calibrated connected patch of ``num_qubits``.
+def _ranked_patches(
+    errors: DeviceErrors, num_qubits: int, strategy: str, two_qubit_weight: float
+) -> list[QubitLayout]:
+    """Every distinct greedy patch of ``num_qubits``, scored, most extreme first.
 
-    Every qubit is used as a seed for a greedy connected growth (cheapest
-    neighbour first for ``"best"``, most expensive for ``"worst"``), and each
-    resulting patch is scored in full by :func:`score_layout`. Greedy growth
-    alone is not a global optimum, but seeding from every qubit and rescoring
-    the completed patches makes it a good deal stronger than a single pass, and
-    the whole search is O(device size) evaluations -- milliseconds on a
-    156-qubit device.
-
-    Args:
-        errors: Calibration data from :func:`extract_device_errors`.
-        num_qubits: Width of the circuit to be laid out.
-        strategy: ``"best"`` (lowest score) or ``"worst"`` (highest).
-        two_qubit_weight: Weight on the spanning-tree two-qubit term relative
-            to the per-qubit readout/1q terms.
-
-    Raises:
-        ValueError: on an unknown strategy, or if the device has no connected
-            component wide enough for the circuit.
+    One greedy growth per seed qubit, deduplicated; ``"best"`` ranks lowest
+    score first and ``"worst"`` highest first. Raises ValueError on an unknown
+    strategy or when no connected patch is wide enough.
     """
     if strategy not in ("best", "worst"):
         raise ValueError(
@@ -518,14 +527,45 @@ def select_qubits(
                      two_qubit_weight=two_qubit_weight)
         for patch in candidates.values()
     ]
-    chosen = min(scored, key=lambda layout: sign * layout.score)
+    return sorted(scored, key=lambda layout: sign * layout.score)
+
+
+def select_qubits(
+    errors: DeviceErrors,
+    num_qubits: int,
+    strategy: str = "best",
+    two_qubit_weight: float = 1.0,
+) -> QubitLayout:
+    """Choose the best- or worst-calibrated connected patch of ``num_qubits``.
+
+    Every qubit is used as a seed for a greedy connected growth (cheapest
+    neighbour first for ``"best"``, most expensive for ``"worst"``), and each
+    resulting patch is scored in full by :func:`score_layout`. Greedy growth
+    alone is not a global optimum, but seeding from every qubit and rescoring
+    the completed patches makes it a good deal stronger than a single pass, and
+    the whole search is O(device size) evaluations -- milliseconds on a
+    156-qubit device.
+
+    Args:
+        errors: Calibration data from :func:`extract_device_errors`.
+        num_qubits: Width of the circuit to be laid out.
+        strategy: ``"best"`` (lowest score) or ``"worst"`` (highest).
+        two_qubit_weight: Weight on the spanning-tree two-qubit term relative
+            to the per-qubit readout/1q terms.
+
+    Raises:
+        ValueError: on an unknown strategy, or if the device has no connected
+            component wide enough for the circuit.
+    """
+    ranked = _ranked_patches(errors, num_qubits, strategy, two_qubit_weight)
+    chosen = ranked[0]
 
     logger.info(
         "Selected %s %d-qubit patch on %s: qubits=%s, ESP=%.4g, "
         "mean readout=%.4g, mean 2q=%.4g (%d candidate patches)",
         strategy, num_qubits, errors.source or "device", chosen.qubits,
         chosen.expected_success_probability, chosen.mean_readout_error,
-        chosen.mean_two_qubit_error, len(scored),
+        chosen.mean_two_qubit_error, len(ranked),
     )
 
     return chosen
@@ -551,4 +591,146 @@ def select_layouts(
                 errors, num_qubits, strategy=strategy,
                 two_qubit_weight=two_qubit_weight,
             )
+    return layouts
+
+
+def _transpile_and_score(
+    circuit: Any,
+    backend: Any,
+    initial_layout: Sequence[int] | None,
+    optimization_level: int,
+    seed_transpiler: int | None,
+) -> Any:
+    """Route ``circuit`` as SQD_IBM.execute does and score the result.
+
+    Same pass manager, same seed, measurements appended on the final layout
+    before scoring - so the metrics are those the real run will record.
+    """
+    from qiskit.transpiler import generate_preset_pass_manager
+
+    from qem_profiler.utils.helpers import (
+        compute_layout_error_metrics,
+        measure_final_layout,
+    )
+
+    pm = generate_preset_pass_manager(
+        backend=backend,
+        optimization_level=optimization_level,
+        initial_layout=list(initial_layout) if initial_layout is not None else None,
+        seed_transpiler=seed_transpiler,
+    )
+    isa_circuit = pm.run(circuit.copy())
+    measure_final_layout(isa_circuit, circuit.num_qubits)
+    return compute_layout_error_metrics(backend, isa_circuit)
+
+
+def select_layouts_for_circuit(
+    errors: DeviceErrors,
+    circuit: Any,
+    backend: Any,
+    strategies: Iterable[str],
+    optimization_level: int = 0,
+    seed_transpiler: int | None = 0,
+    two_qubit_weight: float = 1.0,
+    max_candidates: int | None = None,
+) -> dict[str, QubitLayout | None]:
+    """Choose the best and worst layouts by the ESP of the routed circuit.
+
+    :func:`select_layouts` ranks patches by a circuit-independent proxy, which
+    cannot see what the router does: on wide circuits the realised ESP is
+    dominated by how many gates the router puts on a handful of near-dead
+    couplings, and that depends on the circuit and the placement, not on the
+    patch alone. Patches the proxy scores identically then differ by thousands
+    of decades of real ESP, and the proxy's worst patch can beat the
+    transpiler's own trivial layout.
+
+    So the proxy only proposes. Every distinct greedy patch (or the top
+    ``max_candidates`` by proxy score) is tried in two orders - along its
+    spanning tree, and in physical-index order, the row-major placement the
+    trivial layout uses - and each is transpiled exactly as
+    ``SQD_IBM.execute`` will transpile it and scored with
+    :func:`~qem_profiler.utils.helpers.compute_layout_error_metrics`. The
+    highest log-ESP wins for ``"best"``, the lowest for ``"worst"``.
+
+    The choice is only exact under the same transpiler settings: run the
+    circuit with the same ``optimization_level`` and ``seed_transpiler``
+    (``BackendConfig.seed_transpiler``), or the router may land it elsewhere.
+
+    Args:
+        errors: Calibration data from :func:`extract_device_errors`.
+        circuit: The logical (unmeasured) circuit to be laid out.
+        backend: Backend to transpile against and score with - the one
+            ``SQD_IBM.execute`` transpiles pinned layouts against, i.e.
+            ``source_backend`` under Aer, the device itself otherwise.
+        strategies: Any of ``"best"``, ``"worst"``, ``"default"``; ``"default"``
+            maps to None, as in :func:`select_layouts`.
+        optimization_level: Transpiler optimization level of the real run.
+        seed_transpiler: Transpiler seed of the real run.
+        two_qubit_weight: Passed to the proxy that proposes the candidates.
+        max_candidates: Proxy-ranked patches to try per strategy; None tries
+            all of them.
+
+    Returns:
+        Strategy -> layout, as :func:`select_layouts`. Each chosen layout's
+        ``circuit_metrics`` holds the routed-circuit metrics it was chosen on.
+    """
+    strategies = list(strategies)
+    num_qubits = circuit.num_qubits
+    layouts: dict[str, QubitLayout | None] = {}
+    chosen_log_esp: dict[str, float] = {}
+
+    def score(order: Sequence[int] | None):
+        return _transpile_and_score(
+            circuit, backend, order, optimization_level, seed_transpiler)
+
+    for strategy in strategies:
+        if strategy == "default":
+            layouts[strategy] = None
+            continue
+
+        ranked = _ranked_patches(errors, num_qubits, strategy, two_qubit_weight)
+        if max_candidates is not None:
+            ranked = ranked[:max_candidates]
+
+        sign = 1.0 if strategy == "best" else -1.0
+        chosen_order, chosen_metrics, tried = None, None, 0
+        for patch in ranked:
+            for order in (patch.qubits, sorted(patch.qubits)):
+                metrics = score(order)
+                tried += 1
+                if (chosen_metrics is None
+                        or sign * metrics.log_expected_success_probability
+                        > sign * chosen_metrics.log_expected_success_probability):
+                    chosen_order, chosen_metrics = order, metrics
+
+        layout = score_layout(errors, chosen_order, strategy=strategy,
+                              two_qubit_weight=two_qubit_weight, reorder=False)
+        layout.circuit_metrics = chosen_metrics.to_dict()
+        layouts[strategy] = layout
+        chosen_log_esp[strategy] = chosen_metrics.log_expected_success_probability
+
+        logger.info(
+            "Selected %s %d-qubit layout on %s by routed-circuit ESP: "
+            "qubits=%s, log ESP=%.4g, CWA=%.4g (%d placements tried)",
+            strategy, num_qubits, errors.source or "device", layout.qubits,
+            chosen_metrics.log_expected_success_probability,
+            chosen_metrics.circuit_weighted_avg_error, tried,
+        )
+
+    # The transpiler's own choice, scored the same way, so a run whose arms are
+    # out of order says so before any shots are spent.
+    if "default" in strategies:
+        default = score(None)
+        for strategy, wrong_side in (("best", -1.0), ("worst", 1.0)):
+            if strategy not in chosen_log_esp:
+                continue
+            gap = chosen_log_esp[strategy] - default.log_expected_success_probability
+            if wrong_side * gap >= 0:
+                logger.warning(
+                    "%s layout does not beat the default on routed-circuit ESP "
+                    "(log ESP %.4g vs %.4g); the arms are not ordered.",
+                    strategy, chosen_log_esp[strategy],
+                    default.log_expected_success_probability,
+                )
+
     return layouts

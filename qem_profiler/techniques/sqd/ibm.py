@@ -35,7 +35,6 @@ from typing import Callable
 
 import numpy as np
 
-from qiskit.circuit import ClassicalRegister
 from qiskit.transpiler import generate_preset_pass_manager
 from qiskit_ibm_runtime import SamplerV2 as Sampler
 from qiskit_addon_sqd.fermion import solve_fermion
@@ -43,7 +42,7 @@ from qiskit_addon_sqd.fermion import solve_fermion
 from qem_profiler.backends.base import ExecutionResult
 from qem_profiler.techniques.base import QEMTechniqueBase, MitigatedResult
 from qem_profiler.utils.config import QEMTechnique, QEMProvider, ResultType
-from qem_profiler.utils.helpers import compute_layout_error_metrics
+from qem_profiler.utils.helpers import compute_layout_error_metrics, measure_final_layout
 from qem_profiler.workloads.base import GeneratedProblem
 
 
@@ -439,26 +438,25 @@ class SQD_IBM(QEMTechniqueBase):
         if initial_layout is not None and self.backend_info.source_backend is not None:
             transpile_backend = self.backend_info.source_backend
 
+        # A fixed seed makes the router deterministic, so a layout chosen by
+        # transpiling and scoring this circuit (select_layouts_for_circuit) is
+        # routed here into exactly the circuit that was scored.
         pm = generate_preset_pass_manager(
             backend=transpile_backend,
             optimization_level=self.backend_info.config.optimization_level,
             initial_layout=initial_layout,
+            seed_transpiler=self.backend_info.config.seed_transpiler,
         )
         isa_circuit = pm.run(problem.circuit.copy())
 
-        # Map each logical qubit to the physical qubit holding its state at the
-        # end of the circuit. When transpilation applies no layout (e.g. a
-        # noise-model AerSimulator with no coupling map), qubits map 1:1 and
-        # layout is None, so fall back to the identity mapping.
-        if isa_circuit.layout is not None:
-            final_layout = isa_circuit.layout.final_index_layout()
-        else:
-            final_layout = list(range(num_qubits))
+        # Measure each logical qubit from the physical qubit holding its state
+        # at the end of the circuit.
+        final_layout = measure_final_layout(isa_circuit, num_qubits)
 
         # Score the layout that was actually used, against the calibration data
         # of the device whose noise the run is subject to. `final_layout` says
         # *where* the circuit ended up; this says how good that place is, swaps
-        # the router inserted included.
+        # the router inserted and the measurements included.
         calibration_backend = (
             self.backend_info.source_backend or self.backend_info.backend
         )
@@ -468,11 +466,6 @@ class SQD_IBM(QEMTechniqueBase):
         except Exception as exc:    # no calibration data on this backend
             logger.debug("Could not score the layout: %s", exc)
             layout_metrics = None
-
-        creg = ClassicalRegister(num_qubits, "meas")
-        isa_circuit.add_register(creg)
-        for logical_index, physical_qubit in enumerate(final_layout):
-            isa_circuit.measure(physical_qubit, creg[logical_index])
 
         time_milestones = []
 

@@ -50,7 +50,11 @@ from qem_profiler.utils.config import (
     TechniqueConfig,
     WorkloadType,
 )
-from qem_profiler.utils.qubit_selection import extract_device_errors, select_layouts
+from qem_profiler.utils.qubit_selection import (
+    extract_device_errors,
+    select_layouts,
+    select_layouts_for_circuit,
+)
 from qem_profiler.workloads.applications.sqd import SQDGenerator, discover
 
 logger = logging.getLogger(__name__)
@@ -78,6 +82,9 @@ def parse_args():
     parser.add_argument("--two-qubit-weight", type=float, default=1.0, help="Weight of the coupling error term when scoring candidate qubit patches.")
     parser.add_argument("--max-edge-error", type=float, default=None, help="Exclude couplings whose 2q error exceeds this from qubit selection.")
     parser.add_argument("--optimization-level", type=int, default=0, choices=[0, 1, 2, 3], help="Qiskit transpiler optimization level (0 matches sqd_layout_exp.py).")
+    parser.add_argument("--seed-transpiler", type=int, default=0, help="Transpiler seed. Fixed so the routed circuit that --layout-selection circuit scored is the one that runs.")
+    parser.add_argument("--layout-selection", type=str, default="circuit", choices=["circuit", "patch"], help="'circuit' picks best/worst by the ESP of the routed circuit (select_layouts_for_circuit); 'patch' by the circuit-independent patch score alone.")
+    parser.add_argument("--max-layout-candidates", type=int, default=None, help="Proxy-ranked patches tried per strategy under --layout-selection circuit (default: all).")
     parser.add_argument("--real", action="store_true", default=False, help="Run on real QPUs instead of simulation.")
     parser.add_argument("--fake", action="store_true", default=False, help="Run on a local FakeBackend; needs no API key.")
     parser.add_argument("--backend-name", type=str, default="", help="Name of the backend to execute on.")
@@ -145,6 +152,7 @@ if __name__ == "__main__":
             apikey=token,
             backend_type=backend_type,
             optimization_level=args.optimization_level,
+            seed_transpiler=args.seed_transpiler,
             qubit_picking_strategy=",".join(args.layouts),
         )).get_backend()
 
@@ -170,15 +178,24 @@ if __name__ == "__main__":
                 shots=args.sqd_shots,
                 generate_mirror=False,
             )
-            num_qubits = SQDGenerator(
-                config=problem_config, problem_file=str(sidecar)).generate().circuit.num_qubits
+            probe_circuit = SQDGenerator(
+                config=problem_config, problem_file=str(sidecar)).generate().circuit
+            num_qubits = probe_circuit.num_qubits
 
             if device_errors is None:
                 layouts = {strategy: None for strategy in args.layouts}
             else:
                 try:
-                    layouts = select_layouts(device_errors, num_qubits, args.layouts,
-                                             two_qubit_weight=args.two_qubit_weight)
+                    if args.layout_selection == "circuit":
+                        layouts = select_layouts_for_circuit(
+                            device_errors, probe_circuit, calibration_backend, args.layouts,
+                            optimization_level=args.optimization_level,
+                            seed_transpiler=args.seed_transpiler,
+                            two_qubit_weight=args.two_qubit_weight,
+                            max_candidates=args.max_layout_candidates)
+                    else:
+                        layouts = select_layouts(device_errors, num_qubits, args.layouts,
+                                                 two_qubit_weight=args.two_qubit_weight)
                 except ValueError as exc:
                     logger.warning(f"Skipping {instance_name}: {exc}")
                     continue

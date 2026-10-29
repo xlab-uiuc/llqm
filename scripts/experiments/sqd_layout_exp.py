@@ -64,6 +64,7 @@ from qem_profiler.utils.qubit_selection import (
     extract_device_errors,
     score_layout,
     select_layouts,
+    select_layouts_for_circuit,
 )
 from qem_profiler.workloads.applications.sqd import SQDGenerator, discover
 
@@ -240,6 +241,9 @@ def parse_args():
     parser.add_argument("--recovery-mode", type=str, default="occupancy", choices=["occupancy", "flat"], help="Where the repair rule gets its occupancies. 'occupancy' is S-CORE proper, guided by the previous solve. 'flat' is the ablation: the prior is pinned at the naive filling ratio and never updated, so the Hamming weight is repaired at random. The difference between the two is the value of the occupancy information and nothing else.")
     parser.add_argument("--two-qubit-weight", type=float, default=default_two_qubit_weight, help="Weight of the coupling error term when scoring candidate qubit patches.")
     parser.add_argument("--max-edge-error", type=float, default=None, help="Exclude couplings whose 2q error exceeds this from qubit selection. Devices carry a few effectively dead couplings that otherwise dominate the 'worst' patch; try 0.1 to keep that arm to plausible hardware.")
+    parser.add_argument("--seed-transpiler", type=int, default=0, help="Transpiler seed. Fixed so the routed circuit that --layout-selection circuit scored is the one that runs.")
+    parser.add_argument("--layout-selection", type=str, default="circuit", choices=["circuit", "patch"], help="'circuit' picks best/worst by the ESP of the routed circuit (select_layouts_for_circuit); 'patch' by the circuit-independent patch score alone.")
+    parser.add_argument("--max-layout-candidates", type=int, default=None, help="Proxy-ranked patches tried per strategy under --layout-selection circuit (default: all).")
     parser.add_argument("--optimization-level", type=int, default=0, choices=[0, 1, 2, 3], help="Qiskit transpiler optimization level. The default of 0 matches motivational_exp.py, where the 'default' arm is the trivial layout (physical qubits 0..n-1); levels 2 and 3 bring in Qiskit's own noise-aware layout, which makes the control arm a real competitor rather than a fixed choice.")
     parser.add_argument("--repeats", type=int, default=1, help="Repeat each (instance, layout) run this many times; survival is a sampled statistic and benefits from more than one run.")
     parser.add_argument("--real", action="store_true", default=False, help="Running on real QPUs instead of simulation.")
@@ -726,6 +730,7 @@ if __name__ == "__main__":
             apikey=token,
             backend_type=backend_type,
             optimization_level=args.optimization_level,
+            seed_transpiler=args.seed_transpiler,
             qubit_picking_strategy=",".join(args.layouts),
         )
 
@@ -850,12 +855,26 @@ if __name__ == "__main__":
                 layouts = {strategy: None for strategy in device_strategies}
             else:
                 try:
-                    layouts = select_layouts(
-                        device_errors,
-                        instance_num_qubits,
-                        device_strategies,
-                        two_qubit_weight=args.two_qubit_weight,
-                    ) if device_strategies else {}
+                    if not device_strategies:
+                        layouts = {}
+                    elif args.layout_selection == "circuit":
+                        layouts = select_layouts_for_circuit(
+                            device_errors,
+                            probe_problem.circuit,
+                            calibration_backend,
+                            device_strategies,
+                            optimization_level=args.optimization_level,
+                            seed_transpiler=args.seed_transpiler,
+                            two_qubit_weight=args.two_qubit_weight,
+                            max_candidates=args.max_layout_candidates,
+                        )
+                    else:
+                        layouts = select_layouts(
+                            device_errors,
+                            instance_num_qubits,
+                            device_strategies,
+                            two_qubit_weight=args.two_qubit_weight,
+                        )
                 except ValueError as exc:
                     logger.warning(f"Skipping {instance_name}: {exc}")
                     continue
@@ -1015,6 +1034,7 @@ if __name__ == "__main__":
                             "num_qubits": instance_num_qubits,
                             "shots": args.sqd_shots,
                             "optimization_level": args.optimization_level,
+                            "seed_transpiler": args.seed_transpiler,
                             "layout": {
                                 "requested": layout.qubits if layout else None,
                                 "final": None,
