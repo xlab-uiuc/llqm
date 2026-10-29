@@ -190,6 +190,7 @@ def parse_args():
     parser.add_argument("--qasm-path", type=str, help="Path to QASM files directory.")
     parser.add_argument("--path-file", type=str, default=qasm_programs_list, help="Path to a text file containing paths to QASM files, one per line.")
     parser.add_argument("--sqd-path", type=str, default=sqd_problems_dir, help="Directory of SQD instances (.ham.json sidecars with their .qasm circuits).")
+    parser.add_argument("--instances", type=str, nargs="*", default=None, help="Only run SQD instances whose name contains one of these substrings (default: all discovered).")
     parser.add_argument("--sqd-shots", type=int, default=8192, help="Shots per SQD run; this is the sampling budget that determines the subspace size.")
     parser.add_argument("--real", action="store_true", default=False, help="Running on real QPUs instead of simulation.")
     parser.add_argument("--fake", action="store_true", default=False, help="Run on a local FakeBackend. Noisy, needs no IBM account or API key, and consumes no queue time.")
@@ -203,6 +204,12 @@ def parse_args():
     parser.add_argument("--profiler-runs", action="store_true", default=False, help="Enable the mitiq runs with the profiler")
     parser.add_argument("--unmitigated", action="store_true", default=False, help="Enable the unmitigated runs")
     parser.add_argument("--measurement-mitigated", action="store_true", default=False, help="Enable the measurement mitigated runs")
+    parser.add_argument("--config-recovery", action="store_true", default=False, help="Repair out-of-sector SQD samples with self-consistent configuration recovery (S-CORE) instead of discarding them. This script runs no classical controls, so a recovered energy here is not evidence of a device advantage on its own: on a sector small enough to enumerate, recovery lowers the energy from any input. Use sqd_layout_exp.py for the controlled comparison.")
+    parser.add_argument("--recovery-iterations", type=int, default=5, help="Recovery iterations past the seed solve. Iteration 0 is plain postselection, so the unrecovered control for every run is the first entry of its own trace.")
+    parser.add_argument("--recovery-batches", type=int, default=1, help="Batches per recovery iteration. The default of 1 means no subsampling, which keeps the comparison about recovery rather than about batching.")
+    parser.add_argument("--recovery-samples-per-batch", type=int, default=None, help="Configurations per recovery batch. Unset sends every recovered configuration to the solver.")
+    parser.add_argument("--recovery-seed", type=int, default=0, help="Seed for the recovery repair rule.")
+    parser.add_argument("--recovery-mode", type=str, default="occupancy", choices=["occupancy", "flat"], help="Where the repair rule gets its occupancies. 'occupancy' is S-CORE proper, guided by the previous solve. 'flat' is the ablation: the prior is pinned at the naive filling ratio and never updated, so the Hamming weight is repaired at random.")
     return parser.parse_args()
 
 if __name__ == "__main__":
@@ -766,6 +773,12 @@ if __name__ == "__main__":
 
             sqd_instances = discover(args.sqd_path)
 
+            if args.instances:
+                sqd_instances = [
+                    s for s in sqd_instances
+                    if any(pattern in s.name for pattern in args.instances)
+                ]
+
             if not sqd_instances:
                 logger.warning(
                     f"No SQD instances found in {args.sqd_path}. "
@@ -802,6 +815,18 @@ if __name__ == "__main__":
                     config=sqd_problem_config, problem_file=str(sidecar)
                 ).generate()
 
+                if args.config_recovery:
+                    # Same knobs as sqd_layout_exp.py, minus the per-repeat
+                    # seed offset: this script runs each instance once. See
+                    # qem_profiler.techniques.sqd.recovery.
+                    sqd_problem.extra_params["configuration_recovery"] = {
+                        "iterations": args.recovery_iterations,
+                        "num_batches": args.recovery_batches,
+                        "samples_per_batch": args.recovery_samples_per_batch,
+                        "repair_mode": args.recovery_mode,
+                        "seed": args.recovery_seed,
+                    }
+
                 logging.warning(
                     f"Running SQD mitigation with IBM on {instance_name} "
                     f"({sqd_problem.circuit.num_qubits} qubits, "
@@ -834,7 +859,7 @@ if __name__ == "__main__":
                 # `time_milestones` is a list of perf_counter stamps, rebased onto
                 # the start of the run so phases are comparable across instances.
                 milestones = mitigated_result.metadata.get("time_milestones", [])
-                execution_time_milestones = {"start": 0.0}
+                execution_time_milestones: dict[str, float | None] = {"start": 0.0}
 
                 # Compute the quantum execution time
 
@@ -842,7 +867,22 @@ if __name__ == "__main__":
 
                 # Get the diagonalization time
 
-                execution_time_milestones["diagonalization_time"] = milestones[3] - milestones[2]
+                # Everything after the shots come back: postselection, any
+                # configuration recovery, and the selected-CI solves.
+                execution_time_milestones["postprocessing_time"] = milestones[3] - milestones[2]
+
+                # Recovery interleaves repair and solves inside that span, so
+                # the two are split out of it and reported disjointly:
+                # `configuration_recovery_time` is the repair step alone and
+                # `diagonalization_time` the solves alone, summed over every
+                # recovery iteration. Without recovery there is one solve and
+                # nothing to separate, so diagonalization is the whole span.
+                recovery_timing = (
+                    (mitigated_result.results[0].metadata.get(
+                        "configuration_recovery") or {}).get("timing") or {})
+                execution_time_milestones["diagonalization_time"] = recovery_timing.get(
+                    "solve_s", execution_time_milestones["postprocessing_time"])
+                execution_time_milestones["configuration_recovery_time"] = recovery_timing.get("repair_s")
 
                 for i, stamp in enumerate(milestones):
                     execution_time_milestones[f"phase_{i}"] = stamp - baseline_time
@@ -931,6 +971,12 @@ if __name__ == "__main__":
                         "energy_error": energy_error,
                         "below_reference": below_reference,
                         "postselection": postselection,
+                        # Null unless --config-recovery ran. Hoisted out of
+                        # `eigen` so the trace sits beside the postselection
+                        # counts it replaces; trace[0] is the unrecovered
+                        # control on the same shots.
+                        "configuration_recovery": result.metadata.get(
+                            "configuration_recovery"),
                         "sci_state_file": sci_state_file,
                         "raw_samples_file": raw_samples_file,
                         "reference_overlap": result.metadata.get("reference_overlap"),

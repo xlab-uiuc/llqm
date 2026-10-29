@@ -436,7 +436,11 @@ def summary_row(
             else recovery_seed_energy - data["reference_energy"]
         ),
         "quantum_time_s": times.get("quantum_execution_time"),
+        # Disjoint: the selected-CI solves, and the recovery repair step (null
+        # without --config-recovery). `postprocessing_time_s` spans both.
         "diagonalization_time_s": times.get("diagonalization_time"),
+        "recovery_time_s": times.get("configuration_recovery_time"),
+        "postprocessing_time_s": times.get("postprocessing_time"),
         "total_time_s": times.get("total"),
     }
 
@@ -1047,7 +1051,7 @@ if __name__ == "__main__":
                     # `time_milestones` is a list of perf_counter stamps, rebased onto
                     # the start of the run so phases are comparable across instances.
                     milestones = mitigated_result.metadata.get("time_milestones", [])
-                    execution_time_milestones = {"start": 0.0}
+                    execution_time_milestones: dict[str, float | None] = {"start": 0.0}
 
                     # Compute the quantum execution time
 
@@ -1055,7 +1059,23 @@ if __name__ == "__main__":
 
                     # Get the diagonalization time
 
-                    execution_time_milestones["diagonalization_time"] = milestones[3] - milestones[2]
+                    # Everything after the shots come back: postselection, any
+                    # configuration recovery, and the selected-CI solves.
+                    execution_time_milestones["postprocessing_time"] = milestones[3] - milestones[2]
+
+                    # Recovery interleaves repair and solves inside that span,
+                    # so the two are split out of it and reported disjointly:
+                    # `configuration_recovery_time` is the repair step alone
+                    # and `diagonalization_time` the solves alone, summed over
+                    # every recovery iteration. Without recovery there is one
+                    # solve and nothing to separate, so diagonalization is the
+                    # whole span.
+                    recovery_timing = (
+                        (mitigated_result.results[0].metadata.get(
+                            "configuration_recovery") or {}).get("timing") or {})
+                    execution_time_milestones["diagonalization_time"] = recovery_timing.get(
+                        "solve_s", execution_time_milestones["postprocessing_time"])
+                    execution_time_milestones["configuration_recovery_time"] = recovery_timing.get("repair_s")
 
                     for i, stamp in enumerate(milestones):
                         execution_time_milestones[f"phase_{i}"] = stamp - baseline_time

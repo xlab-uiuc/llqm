@@ -53,12 +53,19 @@ gives a geometry - either a literal PySCF ``atom`` string or a ``chain``/``ring`
 builder - plus optional basis, charge, spin and active space, and may declare a
 ``sweep`` that expands one entry into an instance per parameter value.
 ``--atom`` and friends define a single system on the command line.
+
+An entry may instead name an ``fcidump`` file of precomputed integrals, for
+published active spaces (iron-sulfur clusters and the like) whose orbitals
+cannot be rebuilt from a geometry. The file fixes the orbitals, electron count
+and spin, so ``basis``, ``charge``, ``spin`` and ``active`` are refused beside
+it. ``--fcidump`` is the command-line equivalent.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import sys
 from dataclasses import dataclass, field
@@ -109,7 +116,8 @@ def _deterministic():
     return threadpool_limits(limits=1)
 from qiskit import QuantumCircuit, qasm2, transpile
 
-from pyscf import fci, gto, scf
+from pyscf import ao2mo, cc, fci, gto, mp, scf
+from pyscf.tools import fcidump as pyscf_fcidump
 
 OUT_DIR = Path(__file__).resolve().parents[1] / "experiments" / "sqd"
 
@@ -233,9 +241,13 @@ class Spec:
     alpha/beta pairs - the "L" in LUCJ, and what makes the circuit mappable to
     a heavy-hex device without SWAP networks. It costs accuracy: on H2O at
     n_reps 4, 19.7 mHa local against 1.7 mHa all-to-all.
+
+    Exactly one of ``atom`` and ``fcidump`` is set. With ``fcidump`` the
+    integrals are read from the file and ``basis``, ``charge``, ``spin`` and
+    ``active`` are unused - the file already fixes all four.
     """
     name: str
-    atom: str
+    atom: str | None = None
     basis: str = "sto3g"
     active: tuple[int | tuple[int, int], int] | None = None
     charge: int = 0
@@ -256,6 +268,8 @@ class Spec:
     reference_energy: float | None = None
     reference_method: str | None = None
     reference_source: str | None = None
+
+    fcidump: Path | None = None
 
 
 @dataclass
@@ -352,6 +366,179 @@ def _active_orbitals(mol, spec: Spec) -> tuple[range, int, tuple[int, int] | int
 
 
 def _build(spec: Spec) -> Problem:
+    data, metadata = (_build_from_fcidump(spec) if spec.fcidump is not None
+                      else _build_from_geometry(spec))
+    problem = Problem(name=spec.name, data=data,
+                      metadata={**metadata, **spec.extra})
+
+    # <HF|H|HF> must reproduce the SCF energy. This is the invariant that
+    # silently breaks if the orbital window, the spin split or the JW ordering
+    # is wrong, and every one of those produces a plausible-looking instance
+    # for the wrong system. For an FCIDUMP it also catches an integral
+    # rotation that does not match the orbitals CCSD ran in.
+    #
+    # Evaluated from the integrals in closed form rather than as a sector-space
+    # matvec, so it costs norb^2 and runs at every size - including the
+    # instances above `MAX_SECTOR_DIM`, where a matvec would need a vector of
+    # `sector_dimension` amplitudes (2.4e16 for H30 in a minimal basis).
+    e_hf = _determinant_energy(problem)
+    if not np.isclose(e_hf, data.hf_energy, atol=1e-8):
+        raise ValueError(
+            f"{spec.name}: <HF|H|HF> = {e_hf:.10f} does not match the SCF "
+            f"energy {data.hf_energy:.10f}. The active space or the electron "
+            "count is inconsistent with the integrals."
+        )
+    return problem
+
+
+def _determinant_energy(problem: Problem) -> float:
+    """``<HF|H|HF>`` for the configuration `Problem.occupied` describes.
+
+    Slater-Condon for a single determinant: one-body diagonal, plus Coulomb
+    minus exchange within each spin, plus Coulomb only between the two.
+    ``two_body_tensor`` is in chemists' order, ``(pq|rs)``.
+    """
+    ham = problem.data.hamiltonian
+    h1, eri = ham.one_body_tensor, ham.two_body_tensor
+    num_alpha, num_beta = problem.nelec
+    diag = np.arange(problem.norb)
+    coulomb = eri[diag[:, None], diag[:, None], diag[None, :], diag[None, :]]
+    exchange = eri[diag[:, None], diag[None, :], diag[None, :], diag[:, None]]
+
+    def same_spin(n: int) -> float:
+        occ = slice(0, n)
+        return (np.trace(h1[occ, occ])
+                + 0.5 * (coulomb[occ, occ] - exchange[occ, occ]).sum())
+
+    return float(ham.constant + same_spin(num_alpha) + same_spin(num_beta)
+                 + coulomb[:num_alpha, :num_beta].sum())
+
+
+def _build_from_fcidump(spec: Spec) -> tuple[ffsim.MolecularData, dict]:
+    """Integrals from a file, re-expressed in canonical SCF orbitals.
+
+    The rotation is the point of this function. A published active space -
+    the [Fe4S4(SCH3)4]2- (54e, 36o) model, say - is usually written in
+    localized or natural orbitals, not canonical ones, so its first
+    ``n_alpha`` orbitals are not a Hartree-Fock determinant. CCSD has to run
+    from a converged SCF, and its t1/t2 come out in that SCF's canonical
+    orbitals; LUCJ then applies them in whatever basis the integrals are in.
+    Left in the file's basis, the circuit would be built from amplitudes for
+    a different orbital set - silently, since nothing downstream checks.
+
+    ``MolecularData.from_fcidump`` followed by ``run_ccsd`` has exactly that
+    defect: ``run_ccsd`` solves a fresh SCF and never rotates the integrals.
+    Here the SCF is solved once, its ``mo_coeff`` (orthogonal, since an
+    FCIDUMP's overlap is the identity) rotates the integrals, and CCSD runs on
+    that same SCF object - so integrals, HF determinant and amplitudes share
+    one basis, and there is no second SCF solve to drift.
+    """
+    raw = ffsim.MolecularData.from_fcidump(spec.fcidump)
+    num_alpha, num_beta = (int(x) for x in raw.nelec)
+    norb = int(raw.norb)
+
+    with _deterministic():
+        # RHF for MS2 = 0, ROHF otherwise; `to_scf` picks via `mol.RHF`.
+        mf = pyscf_fcidump.to_scf(str(spec.fcidump))
+        mf.verbose = 0
+        mf.run()
+        # Transition-metal clusters are where first-order SCF stalls. Newton
+        # from the stalled point is the standard rescue and costs little at
+        # active-space size.
+        if not mf.converged:
+            mf = mf.newton().run(mf.mo_coeff, mf.mo_occ)
+        if not mf.converged:
+            raise ValueError(
+                f"{spec.name}: SCF on {spec.fcidump.name} did not converge, "
+                "even with the second-order solver. The CCSD amplitudes that "
+                "seed LUCJ need a converged reference.")
+
+        # The Jordan-Wigner HF state occupies the lowest orbitals, so the SCF
+        # must be aufbau. An excited-determinant solution would put the
+        # amplitudes and `Problem.occupied` on different configurations.
+        aufbau = np.array([2.0] * num_beta + [1.0] * (num_alpha - num_beta)
+                          + [0.0] * (norb - num_alpha))
+        if not np.array_equal(np.asarray(mf.mo_occ), aufbau):
+            raise ValueError(
+                f"{spec.name}: the SCF solution for {spec.fcidump.name} is "
+                "not aufbau-ordered (occupations "
+                f"{np.asarray(mf.mo_occ).tolist()}), so its occupied orbitals "
+                "are not the first n_alpha/n_beta.")
+
+        rotation = np.asarray(mf.mo_coeff)
+        one_body = rotation.T @ raw.one_body_integrals @ rotation
+        two_body = ao2mo.restore(1, ao2mo.full(raw.two_body_integrals,
+                                               rotation), norb)
+
+        ccsd = cc.CCSD(mf)
+        ccsd.verbose = 0
+        ccsd.kernel()
+
+        # A non-converged CCSD leaves an arbitrary iterate, not a seed: on
+        # [4Fe-4S] the closed-shell CCSD wanders rather than settling (|t2|max
+        # 0.12 at 50 cycles, 0.20 at 200), and no level shift, damping or DIIS
+        # setting tried gave it a fixed point. MP2 is non-iterative, so its t2
+        # is well defined wherever the SCF is. No t1: MP2 has none, and with
+        # canonical orbitals there is no orbital-relaxation term to stand in.
+        mp2 = None
+        if not ccsd.converged:
+            mp2 = mp.MP2(mf)
+            mp2.verbose = 0
+            mp2.kernel()
+
+    if mp2 is not None:
+        print(f"warning: {spec.name}: CCSD did not converge; seeding LUCJ "
+              "from MP2 amplitudes instead.", file=sys.stderr)
+
+    data = ffsim.MolecularData(
+        core_energy=float(raw.core_energy),
+        one_body_integrals=one_body,
+        two_body_integrals=two_body,
+        norb=norb,
+        nelec=(num_alpha, num_beta),
+        spin=num_alpha - num_beta,
+        hf_energy=float(mf.e_tot),
+    )
+    # `build_ansatz` reads `ccsd_t1`/`ccsd_t2`, so the MP2 fallback goes in
+    # the same slots. The CCSD energy is withheld in that case: an iterate's
+    # energy is not a CCSD energy, and `_check_energy_ordering` would
+    # otherwise judge the instance by it.
+    if mp2 is None:
+        data.ccsd_energy = float(ccsd.e_tot)
+        data.ccsd_t1 = ccsd.t1
+        data.ccsd_t2 = ccsd.t2
+    else:
+        data.ccsd_t2 = mp2.t2
+
+    spin = num_alpha - num_beta
+    return data, {
+        "fcidump": spec.fcidump.name,
+        "fcidump_sha256": hashlib.sha256(spec.fcidump.read_bytes()).hexdigest(),
+        # The integrals in the sidecar are NOT the file's; they are rotated
+        # into these orbitals. Same Hamiltonian, so every energy agrees, but
+        # an orbital-resolved comparison against the file needs the rotation.
+        "orbital_basis": "scf_canonical",
+        "basis": None,
+        "charge": None,
+        "spin": spin,
+        "scf_method": "rhf" if spin == 0 else "rohf",
+        "active_space": None,
+        "active_orbitals": list(range(norb)),
+        "num_spatial_orbitals": norb,
+        "num_alpha": num_alpha,
+        "num_beta": num_beta,
+        # An FCIDUMP folds nuclear repulsion and the frozen core into a single
+        # constant, and the two cannot be separated again.
+        "nuclear_repulsion_energy": None,
+        "energy_shift": float(raw.core_energy),
+        "ccsd_converged": bool(ccsd.converged),
+        "amplitude_source": ("ccsd_t_amplitudes" if mp2 is None
+                             else "mp2_t2_amplitudes"),
+        "mp2_energy": float(mp2.e_tot) if mp2 is not None else None,
+    }
+
+
+def _build_from_geometry(spec: Spec) -> tuple[ffsim.MolecularData, dict]:
     # RHF doubly-occupies every orbital and so cannot describe an open shell;
     # ROHF is the restricted open-shell equivalent and keeps the spatial
     # orbitals spin-independent, which is what the JW mapping below assumes.
@@ -397,55 +584,23 @@ def _build(spec: Spec) -> Problem:
         )
 
     num_alpha, num_beta = (int(x) for x in data.nelec)
-    problem = Problem(
-        name=spec.name,
-        data=data,
-        metadata={
-            "atom": spec.atom,
-            "basis": spec.basis,
-            "charge": spec.charge,
-            "spin": spec.spin,
-            "scf_method": "rhf" if spec.spin == 0 else "rohf",
-            "active_space": _active_to_json(spec.active),
-            "active_orbitals": list(active),
-            "num_spatial_orbitals": int(ncas),
-            "num_alpha": num_alpha,
-            "num_beta": num_beta,
-            "nuclear_repulsion_energy": float(mol.energy_nuc()),
-            # The constant folded into the Hamiltonian: nuclear repulsion plus,
-            # for an active-space spec, the inactive core energy. Kept so the
-            # absolute energy scale is reconstructible from the sidecar.
-            "energy_shift": float(data.core_energy),
-            **spec.extra,
-        },
-    )
-
-    # <HF|H|HF> must reproduce the SCF energy. This is the invariant that
-    # silently breaks if the orbital window, the spin split or the JW ordering
-    # is wrong, and every one of those produces a plausible-looking instance
-    # for the wrong system. The old script claimed this was verified once by
-    # hand; here it runs every time and costs a single sector-space matvec.
-    #
-    # "A single sector-space matvec" is the catch: it allocates a vector of
-    # `sector_dimension` amplitudes, which for H30 in a minimal basis is 2.4e16
-    # of them. Above the cutoff the check is skipped and the instance goes
-    # through the reduced path in `generate` - no FCI, no prepared state, no
-    # circuit verification. Everything skipped here is a check or a diagnostic;
-    # the integrals and the circuit, which are the instance, are unaffected.
-    if problem.sector_dimension > MAX_SECTOR_DIM:
-        return problem
-
-    hf_vec = ffsim.hartree_fock_state(problem.norb, problem.nelec)
-    ham = ffsim.linear_operator(data.hamiltonian, norb=problem.norb,
-                                nelec=problem.nelec)
-    e_hf = float(np.vdot(hf_vec, ham @ hf_vec).real)
-    if not np.isclose(e_hf, data.hf_energy, atol=1e-8):
-        raise ValueError(
-            f"{spec.name}: <HF|H|HF> = {e_hf:.10f} does not match the SCF "
-            f"energy {data.hf_energy:.10f}. The active space or the electron "
-            "count is inconsistent with the integrals."
-        )
-    return problem
+    return data, {
+        "atom": spec.atom,
+        "basis": spec.basis,
+        "charge": spec.charge,
+        "spin": spec.spin,
+        "scf_method": "rhf" if spec.spin == 0 else "rohf",
+        "active_space": _active_to_json(spec.active),
+        "active_orbitals": list(active),
+        "num_spatial_orbitals": int(ncas),
+        "num_alpha": num_alpha,
+        "num_beta": num_beta,
+        "nuclear_repulsion_energy": float(mol.energy_nuc()),
+        # The constant folded into the Hamiltonian: nuclear repulsion plus,
+        # for an active-space spec, the inactive core energy. Kept so the
+        # absolute energy scale is reconstructible from the sidecar.
+        "energy_shift": float(data.core_energy),
+    }
 
 
 def _active_to_json(active) -> list | None:
@@ -1031,7 +1186,10 @@ def write_problem(problem: Problem, circuit: QuantumCircuit, qasm: str, op,
         "ansatz": {
             "type": ("lucj_spin_balanced" if problem.metadata["spin"] == 0
                      else "lucj_spin_unbalanced"),
-            "source": "ccsd_t_amplitudes",
+            # Only an FCIDUMP instance can fall back to MP2 and so set this;
+            # geometry instances are always CCSD-seeded.
+            "source": problem.metadata.get("amplitude_source",
+                                           "ccsd_t_amplitudes"),
             "n_reps": spec.n_reps,
             "interaction_pairs": spec.interaction_pairs,
             "polished": spec.polish,
@@ -1074,7 +1232,11 @@ _PROBLEM_KEYS = {
     "charge", "spin", "restarts", "maxiter", "extra",
     "n_reps", "interaction_pairs", "polish",
     "reference_energy", "reference_method", "reference_source",
+    "fcidump",
 }
+# An FCIDUMP already fixes the orbitals, electron count and spin. Any of these
+# beside it would be ignored, and an ignored key is a wrong instance.
+_FCIDUMP_EXCLUSIVE = {"atom", "geometry", "basis", "charge", "spin", "active"}
 _DEFAULT_KEYS = {"basis", "charge", "spin", "restarts", "maxiter",
                  "n_reps", "interaction_pairs", "polish"}
 _IGNORED_KEYS = {"restarts"}
@@ -1141,8 +1303,8 @@ def _build_geometry(entry: dict, name: str) -> str:
     has_atom, has_geom = "atom" in entry, "geometry" in entry
     if has_atom == has_geom:
         raise ValueError(
-            f"{name}: give exactly one of 'atom' (a literal geometry string) "
-            "or 'geometry' (a builder)"
+            f"{name}: give exactly one of 'atom' (a literal geometry string), "
+            "'geometry' (a builder) or 'fcidump' (precomputed integrals)"
         )
     if has_atom:
         return entry["atom"]
@@ -1230,10 +1392,25 @@ def load_catalogue(path: Path = CATALOGUE) -> list[Spec]:
                     f"{path}: {name}: 'reference_method'/'reference_source' "
                     "given without a 'reference_energy'.")
 
+            # Relative to the catalogue, not the working directory, so the
+            # same catalogue builds the same instances wherever it is run from.
+            fcidump = resolved.get("fcidump")
+            if fcidump is not None:
+                if clash := set(resolved) & _FCIDUMP_EXCLUSIVE:
+                    raise SystemExit(
+                        f"{path}: {name}: 'fcidump' fixes the orbitals, "
+                        "electron count and spin, so it cannot be combined "
+                        f"with {sorted(clash)}.")
+                fcidump = (path.parent / fcidump).resolve()
+                if not fcidump.is_file():
+                    raise SystemExit(f"{path}: {name}: fcidump not found: {fcidump}")
+
             try:
                 spec = Spec(
                     name=resolved["name"],
-                    atom=_build_geometry(resolved, resolved["name"]),
+                    atom=(None if fcidump is not None
+                          else _build_geometry(resolved, resolved["name"])),
+                    fcidump=fcidump,
                     basis=pick("basis", "sto3g"),
                     active=_as_active(resolved.get("active")),
                     charge=pick("charge", 0),
@@ -1493,10 +1670,40 @@ def main(argv: list[str] | None = None) -> None:
     ad_hoc.add_argument("--active", type=_parse_active, default=None,
                         metavar="ELEC,ORB",
                         help="active space: 'electrons,orbitals' or 'alpha,beta,orbitals'")
+    ad_hoc.add_argument("--fcidump", type=Path, default=None,
+                        help="precomputed integrals instead of --atom; the file "
+                             "fixes basis, charge, spin and active space")
+    ad_hoc.add_argument("--reference-energy", type=float, default=None,
+                        help="external ground-state energy (Hartree), required "
+                             "above --max-sector-dim")
+    ad_hoc.add_argument("--reference-method", default=None,
+                        help="what produced --reference-energy, e.g. dmrg")
+    ad_hoc.add_argument("--reference-source", default=None,
+                        help="citation for --reference-energy")
 
     args = parser.parse_args(argv)
 
-    if args.atom:
+    if args.atom and args.fcidump:
+        parser.error("--atom and --fcidump are alternatives; give one")
+    if args.reference_energy is not None and not args.reference_method:
+        parser.error("--reference-energy needs --reference-method")
+
+    if args.fcidump:
+        if not args.fcidump.is_file():
+            parser.error(f"fcidump not found: {args.fcidump}")
+        specs = [Spec(
+            name=args.name or args.fcidump.stem,
+            fcidump=args.fcidump.resolve(),
+            n_reps=args.n_reps or DEFAULT_N_REPS,
+            interaction_pairs=args.interaction_pairs or "all",
+            polish=args.polish,
+            maxiter=args.maxiter or DEFAULT_MAXITER,
+            extra={"family": "ad_hoc"},
+            reference_energy=args.reference_energy,
+            reference_method=args.reference_method,
+            reference_source=args.reference_source,
+        )]
+    elif args.atom:
         specs = [Spec(
             name=args.name or "".join(args.atom.split()[0::4]).lower() or "ad_hoc",
             atom=args.atom,
@@ -1531,8 +1738,10 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.list:
         for s in specs:
-            print(f"{s.name:>22}  charge={s.charge:+d} spin={s.spin} "
-                  f"basis={s.basis} active={_active_to_json(s.active)} "
+            system = (f"fcidump={s.fcidump.name}" if s.fcidump is not None
+                      else f"charge={s.charge:+d} spin={s.spin} "
+                           f"basis={s.basis} active={_active_to_json(s.active)}")
+            print(f"{s.name:>22}  {system} "
                   f"n_reps={s.n_reps} pairs={s.interaction_pairs} "
                   f"polish={s.polish}")
         return
