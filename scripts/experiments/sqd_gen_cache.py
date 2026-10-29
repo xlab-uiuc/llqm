@@ -69,6 +69,36 @@ backends = ["ibm_kingston", "ibm_fez", "ibm_marrakesh"]
 
 apikey_file = "apikey.json"
 
+# Arms in the order their routed-circuit quality should fall: ESP strictly
+# decreasing and CWA strictly increasing along it.
+layout_order = ["best", "default", "worst"]
+
+layout_metrics_name = "layout_metrics.json"
+
+
+def check_layout_order(metrics: dict[str, dict]) -> list[str]:
+    """Return a description of every broken ESP / CWA invariant, or [] if none.
+
+    ``metrics`` maps strategy to the ``layout.metrics`` dict SQD_IBM.execute
+    records. Arms are compared neighbour to neighbour along ``layout_order``,
+    skipping any not run, so ``best`` and ``worst`` are still compared when
+    ``default`` is left out. ESP is compared in log form: on deep circuits the
+    ESP itself underflows to 0.0 on every arm.
+    """
+    present = [s for s in layout_order if metrics.get(s) is not None]
+    violations = []
+    for better, worse in zip(present, present[1:]):
+        b, w = metrics[better], metrics[worse]
+        if not b["log_expected_success_probability"] > w["log_expected_success_probability"]:
+            violations.append(
+                f"ESP: {better} (log ESP {b['log_expected_success_probability']:.6g}) is not above "
+                f"{worse} ({w['log_expected_success_probability']:.6g})")
+        if not b["circuit_weighted_avg_error"] < w["circuit_weighted_avg_error"]:
+            violations.append(
+                f"CWA: {better} ({b['circuit_weighted_avg_error']:.6g}) is not below "
+                f"{worse} ({w['circuit_weighted_avg_error']:.6g})")
+    return violations
+
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Generate cached SQD quantum executions for later classical replay.")
@@ -138,6 +168,11 @@ if __name__ == "__main__":
 
     written, failed = [], []
 
+    # One row per execution plus one ordering check per (instance, repeat),
+    # rewritten after every instance so a QPU batch that dies part-way still
+    # leaves the metrics of what did run.
+    layout_metrics = {"runs": [], "order_checks": []}
+
     for backend_name in backends:
         if args.fake:
             backend_type = BackendType.IBM.FAKE_IBM
@@ -200,6 +235,9 @@ if __name__ == "__main__":
                     logger.warning(f"Skipping {instance_name}: {exc}")
                     continue
 
+            # repeat -> strategy -> routed-circuit metrics of that execution
+            instance_metrics: dict[int, dict[str, dict]] = {}
+
             for strategy, layout in layouts.items():
                 for repeat in range(args.repeats):
 
@@ -239,6 +277,49 @@ if __name__ == "__main__":
                     written.append(str(cache_file))
 
                     logger.warning(f"Saved {cache_file} (job {execution['metadata']['job_id']}, {time.perf_counter() - start:.1f}s)")
+
+                    metrics = execution["metadata"]["layout"]["metrics"]
+                    if metrics is None:
+                        logger.warning(f"{run_name}: no calibration data to score the layout; ESP/CWA not recorded.")
+                    else:
+                        instance_metrics.setdefault(repeat, {})[strategy] = metrics
+                        logger.warning(
+                            f"{run_name}: log ESP={metrics['log_expected_success_probability']:.6g} "
+                            f"(ESP={metrics['expected_success_probability']:.4g}), "
+                            f"CWA={metrics['circuit_weighted_avg_error']:.4g}")
+                    layout_metrics["runs"].append({
+                        "backend": backend_name,
+                        "instance": instance_name,
+                        "layout_strategy": strategy,
+                        "repeat": repeat,
+                        "cache": str(cache_file),
+                        "job_id": execution["metadata"]["job_id"],
+                        "requested_layout": execution["metadata"]["layout"]["requested"],
+                        "metrics": metrics,
+                    })
+
+            for repeat, by_strategy in sorted(instance_metrics.items()):
+                violations = check_layout_order(by_strategy)
+                for violation in violations:
+                    logger.warning(f"{instance_name} [repeat {repeat}]: layout invariant broken - {violation}")
+                layout_metrics["order_checks"].append({
+                    "backend": backend_name,
+                    "instance": instance_name,
+                    "repeat": repeat,
+                    "strategies": [s for s in layout_order if s in by_strategy],
+                    "satisfied": not violations,
+                    "violations": violations,
+                })
+
+            with open(output_base_dir / layout_metrics_name, "w") as f:
+                json.dump(layout_metrics, f, indent=4)
+
+    broken = [c for c in layout_metrics["order_checks"] if not c["satisfied"]]
+    if broken:
+        logger.warning(
+            f"Layout invariants broken in {len(broken)} of {len(layout_metrics['order_checks'])} "
+            f"(instance, repeat) group(s): "
+            + ", ".join(f"{c['backend']}/{c['instance']}[repeat {c['repeat']}]" for c in broken))
 
     logger.warning(f"Wrote {len(written)} cache(s) under {output_base_dir}; {len(failed)} failed.")
     if written:
