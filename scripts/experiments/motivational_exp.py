@@ -16,6 +16,9 @@ import numpy as np
 import qiskit
 
 from qem_profiler.techniques.sqd.ibm import SQD_IBM
+from qem_profiler.techniques.sqd.cached import (
+    SQD_Cached, EXECUTION_CACHE_NAME, find_executions, load_execution, truncate_execution
+)
 from qem_profiler.techniques.zne.ibm import ZNE_IBM
 from qem_profiler.techniques.pec.ibm import PEC_IBM
 from qem_profiler.utils.config import BackendConfig, BackendType
@@ -45,6 +48,9 @@ qasm_programs_list = "experiments/programs.txt"
 # its problems are (.qasm, .ham.json) pairs rather than bare QASM files and are
 # loaded from here instead of from `qasm_programs_list`.
 sqd_problems_dir = "experiments/sqd"
+
+# Shots per live SQD run when --sqd-shots is not given.
+default_sqd_shots = 8192
 
 ###
 # CPU Pinning Parameters
@@ -191,7 +197,8 @@ def parse_args():
     parser.add_argument("--path-file", type=str, default=qasm_programs_list, help="Path to a text file containing paths to QASM files, one per line.")
     parser.add_argument("--sqd-path", type=str, default=sqd_problems_dir, help="Directory of SQD instances (.ham.json sidecars with their .qasm circuits).")
     parser.add_argument("--instances", type=str, nargs="*", default=None, help="Only run SQD instances whose name contains one of these substrings (default: all discovered).")
-    parser.add_argument("--sqd-shots", type=int, default=8192, help="Shots per SQD run; this is the sampling budget that determines the subspace size.")
+    parser.add_argument("--sqd-shots", type=int, default=None, help=f"Shots per SQD run; this is the sampling budget that determines the subspace size. Defaults to {default_sqd_shots}. With --load-sqd-execution it replays the first N shots of each cache (skipping caches with fewer), and defaults to every cached shot.")
+    parser.add_argument("--sqd-layouts", type=str, nargs="+", default=None, help="With --load-sqd-execution, only replay caches made on these layout strategies (as recorded by sqd_gen_cache.py, e.g. best worst default). Default: every cache found.")
     parser.add_argument("--real", action="store_true", default=False, help="Running on real QPUs instead of simulation.")
     parser.add_argument("--fake", action="store_true", default=False, help="Run on a local FakeBackend. Noisy, needs no IBM account or API key, and consumes no queue time.")
     parser.add_argument("--backend-name", type=str, default="", help="Name of the backend to execute on.")
@@ -210,6 +217,8 @@ def parse_args():
     parser.add_argument("--recovery-samples-per-batch", type=int, default=None, help="Configurations per recovery batch. Unset sends every recovered configuration to the solver.")
     parser.add_argument("--recovery-seed", type=int, default=0, help="Seed for the recovery repair rule.")
     parser.add_argument("--recovery-mode", type=str, default="occupancy", choices=["occupancy", "flat"], help="Where the repair rule gets its occupancies. 'occupancy' is S-CORE proper, guided by the previous solve. 'flat' is the ablation: the prior is pinned at the naive filling ratio and never updated, so the Hamming weight is repaired at random.")
+    parser.add_argument("--save-sqd-execution", action="store_true", default=False, help=f"Save each SQD run's sampled bitstrings to {EXECUTION_CACHE_NAME} in its working directory, right after sampling, so the classical half can be replayed with --load-sqd-execution.")
+    parser.add_argument("--load-sqd-execution", type=str, default=None, help=f"Output directory of an earlier run made with --save-sqd-execution (the timestamped one). Each instance's bitstrings are read from <dir>/<backend>/<instance>/{EXECUTION_CACHE_NAME} instead of running the circuit, so only postselection, configuration recovery and diagonalization are run and profiled. Needs no API key or backend; implies --sqd-runs and skips every other run.")
     return parser.parse_args()
 
 if __name__ == "__main__":
@@ -221,7 +230,11 @@ if __name__ == "__main__":
 
     # A FakeBackend is built entirely from local calibration snapshots, so no
     # credentials are needed (and none should be required to run offline).
-    if args.fake:
+    # Neither does replaying a cached SQD execution, which touches no backend.
+    if args.load_sqd_execution:
+        token = None
+        logger.info("Loading cached SQD executions; skipping API key.")
+    elif args.fake:
         token = None
         logger.info("Fake backend mode; skipping API key.")
     else:
@@ -277,6 +290,13 @@ if __name__ == "__main__":
                 else:
                     logger.warning(f"Warning: Invalid QASM file path in path file: {qasm_file_path}")
     
+    # A cached replay has no backend to run anything else on, so it is SQD only.
+    if args.load_sqd_execution:
+        if progs:
+            logger.warning("--load-sqd-execution runs SQD only; skipping the QASM programs.")
+        progs = []
+        args.sqd_runs = True
+
     logger.info(f"Found {len(progs)} QASM files to process.")
     logger.info(f"programs: {progs}")
 
@@ -291,9 +311,17 @@ if __name__ == "__main__":
 
     if args.backend_name:
         backends = [args.backend_name]
+    elif args.load_sqd_execution:
+        # Replay whichever backends the cached run produced.
+        backends = sorted(
+            entry.name for entry in pathlib.Path(args.load_sqd_execution).iterdir()
+            if entry.is_dir()
+        )
 
     for backend_name in backends:
-        if args.fake:
+        if args.load_sqd_execution:
+            backend_info = None
+        elif args.fake:
             logger.warning("Fake backend mode enabled. Circuits will be executed on a local FakeBackend with no IBM account.")
             backend_type = BackendType.IBM.FAKE_IBM
         elif not args.real:
@@ -303,14 +331,15 @@ if __name__ == "__main__":
             logger.warning("Real QPU mode enabled. Circuits will be executed on real quantum hardware.")
             backend_type = BackendType.IBM.REAL_IBM
 
-        backend_config = BackendConfig(
-            backend_name=backend_name,
-            apikey=token,
-            backend_type=backend_type,
-        )
+        if not args.load_sqd_execution:
+            backend_config = BackendConfig(
+                backend_name=backend_name,
+                apikey=token,
+                backend_type=backend_type,
+            )
 
-        backend_info = IBMBackendProvider(backend_config).get_backend()
-        logger.info(f"Backend Name: {backend_info.name}")
+            backend_info = IBMBackendProvider(backend_config).get_backend()
+            logger.info(f"Backend Name: {backend_info.name}")
 
 
         ################################################################################################################
@@ -769,7 +798,7 @@ if __name__ == "__main__":
         # cannot express. Instances come from `scripts/gen_sqd_problems.py`.
         ##
 
-        if args.sqd_runs and args.ibm_runs:
+        if args.sqd_runs and (args.ibm_runs or args.load_sqd_execution):
 
             sqd_instances = discover(args.sqd_path)
 
@@ -785,15 +814,50 @@ if __name__ == "__main__":
                     "Generate them with: python scripts/gen_sqd_problems.py"
                 )
 
+            # One (sidecar, run name, cache file) per run. Live, that is one run
+            # per instance. Replaying, it is one per cached execution of the
+            # instance: sqd_gen_cache.py writes one per layout and repeat, and
+            # each gets its own working directory named after its cache.
+            sqd_run_list = []
             for sidecar in sqd_instances:
+                instance_name = sidecar.name.replace(".ham.json", "")
+                if not args.load_sqd_execution:
+                    sqd_run_list.append((sidecar, instance_name, None))
+                    continue
+                cache_files = find_executions(
+                    os.path.join(args.load_sqd_execution, os.path.basename(backend_name)),
+                    instance_name, args.sqd_layouts)
+                # Only worth a warning when the instance was asked for by
+                # name; otherwise most of the catalogue has no cache.
+                if not cache_files:
+                    (logger.warning if args.instances else logger.info)(
+                        f"Skipping {instance_name}: no cached execution for it under {args.load_sqd_execution}.")
+                for cache_file in cache_files:
+                    sqd_run_list.append((sidecar, pathlib.Path(cache_file).parent.name, cache_file))
+
+            for sidecar, run_name, cache_file in sqd_run_list:
 
                 instance_name = sidecar.name.replace(".ham.json", "")
 
-                logger.info(f"\n\n=== Running SQD for instance: {instance_name} ===")
+                logger.info(f"\n\n=== Running SQD for instance: {run_name} ===")
 
                 working_dir = os.path.join(
-                    output_base_dir, os.path.basename(backend_name), instance_name
+                    output_base_dir, os.path.basename(backend_name), run_name
                 )
+
+                # Read before the profiler starts, so the disk read is not
+                # counted against the classical postprocessing. An explicit
+                # --sqd-shots replays that prefix of the cache; without one,
+                # every cached shot is used.
+                cached_execution = None
+                if cache_file is not None:
+                    cached_execution = load_execution(cache_file)
+                    if args.sqd_shots is not None:
+                        try:
+                            cached_execution = truncate_execution(cached_execution, args.sqd_shots)
+                        except ValueError as e:
+                            logger.warning(f"Skipping {run_name}: {e}")
+                            continue
 
                 if not os.path.exists(working_dir):
                     os.makedirs(working_dir, exist_ok=True)
@@ -802,13 +866,20 @@ if __name__ == "__main__":
                 # Circuit Generation
                 ###
 
+                # On a replay, whatever was taken from the cache, so the
+                # result JSON reports what was actually solved.
+                if cached_execution is not None:
+                    sqd_shots = cached_execution["shots"]
+                else:
+                    sqd_shots = args.sqd_shots if args.sqd_shots is not None else default_sqd_shots
+
                 # SQDGenerator reads num_qubits from the sidecar, and sets
                 # ideal_measurement_value to the exact ground-state energy in the
                 # correct electron-number sector. No mirroring: a mirrored circuit
                 # prepares |0..0>, whose sampled subspace holds no chemistry.
                 sqd_problem_config = ProblemConfig(
                     problem_type=WorkloadType.Application.SQD,
-                    shots=args.sqd_shots,
+                    shots=sqd_shots,
                     generate_mirror=False,
                 )
                 sqd_problem = SQDGenerator(
@@ -827,10 +898,20 @@ if __name__ == "__main__":
                         "seed": args.recovery_seed,
                     }
 
+                if cached_execution is not None:
+                    sqd_problem.extra_params["cached_execution"] = cached_execution
+                elif args.save_sqd_execution:
+                    sqd_problem.extra_params["execution_cache_file"] = os.path.join(
+                        working_dir, EXECUTION_CACHE_NAME)
+                    sqd_problem.extra_params["execution_cache_metadata"] = {
+                        "instance": instance_name}
+
                 logging.warning(
-                    f"Running SQD mitigation with IBM on {instance_name} "
+                    f"Running SQD mitigation "
+                    f"{'from cached execution' if cached_execution else 'with IBM'} "
+                    f"on {instance_name} "
                     f"({sqd_problem.circuit.num_qubits} qubits, "
-                    f"{args.sqd_shots} shots)..."
+                    f"{sqd_shots} shots)..."
                 )
 
                 technique_config = TechniqueConfig(
@@ -848,7 +929,8 @@ if __name__ == "__main__":
                 baseline_time = time.perf_counter()
 
                 try:
-                    mitigated_result = SQD_IBM(backend_info, technique_config).run(sqd_problem)
+                    technique = SQD_Cached if cached_execution is not None else SQD_IBM
+                    mitigated_result = technique(backend_info, technique_config).run(sqd_problem)
                 except ValueError as e:
                     logger.warning(f"Skipping {instance_name}: {e}")
                     continue
@@ -863,7 +945,10 @@ if __name__ == "__main__":
 
                 # Compute the quantum execution time
 
-                execution_time_milestones["quantum_execution_time"] = milestones[1] - milestones[0]
+                # Null on a replay, which ran nothing quantum; the original
+                # run's time is under `cached_execution` in the result.
+                execution_time_milestones["quantum_execution_time"] = (
+                    None if cached_execution else milestones[1] - milestones[0])
 
                 # Get the diagonalization time
 
@@ -963,9 +1048,10 @@ if __name__ == "__main__":
                 with open(f"{working_dir}/sqd_ibm_result.json", "w") as f:
                     data = {
                         "instance": instance_name,
+                        "run_name": run_name,
                         "eigen": result.metadata,
                         "num_qubits": sqd_problem.circuit.num_qubits,
-                        "shots": args.sqd_shots,
+                        "shots": sqd_shots,
                         "sqd_energy": sqd_energy,
                         "reference_energy": fci_energy,
                         "energy_error": energy_error,
@@ -979,6 +1065,8 @@ if __name__ == "__main__":
                             "configuration_recovery"),
                         "sci_state_file": sci_state_file,
                         "raw_samples_file": raw_samples_file,
+                        # Null unless replayed with --load-sqd-execution.
+                        "cached_execution": result.metadata.get("cached_execution"),
                         "reference_overlap": result.metadata.get("reference_overlap"),
                         "reference": reference,
                         "state": sqd_problem.extra_params.get("state"),

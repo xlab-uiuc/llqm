@@ -373,14 +373,22 @@ def _random_baseline(num_qubits: int, norb: int,
 
 class SQD_IBM(QEMTechniqueBase):
     """SQD via IBM Runtime Estimator.
+
+    ``execute`` is the quantum half on its own - transpile, sample, return the
+    shots - so a caller that only wants the bitstrings (see
+    ``scripts/experiments/sqd_gen_cache.py``) never pays for a solve. ``run``
+    is ``execute`` followed by the classical half.
     """
 
-    def run(
-        self,
-        problem: GeneratedProblem,
-        pre_function: Callable | None = None,
-        post_function: Callable | None = None,
-    ) -> MitigatedResult:
+    def execute(self, problem: GeneratedProblem) -> dict:
+        """Sample the instance's circuit; no postselection, no solve.
+
+        Returns the MSB-first bool ``bitstring_matrix``, the ``job`` and its
+        ``run_result``, the two perf_counter stamps around sampling, and
+        ``metadata`` - the provenance ``save_execution`` writes beside the
+        shots. ``extra_params["execution_cache_metadata"]``, when set, is
+        merged into it so a caller can label the cache (instance, layout).
+        """
 
         # Required Mitigation
         assert(self.config.technique == QEMTechnique.SQD)
@@ -482,6 +490,64 @@ class SQD_IBM(QEMTechniqueBase):
         bit_array = run_result.data.meas
         bitstring_matrix = bit_array.to_bool_array()
 
+        layout = {
+            "requested": (
+                [int(q) for q in initial_layout]
+                if initial_layout is not None else None
+            ),
+            "final": [int(q) for q in final_layout],
+            "transpiled_against": getattr(transpile_backend, "name", None),
+            "scored_against": getattr(calibration_backend, "name", None),
+            "metrics": layout_metrics.to_dict() if layout_metrics else None,
+            "operation_counts": {
+                str(k): int(v) for k, v in isa_circuit.count_ops().items()
+            },
+            "depth": int(isa_circuit.depth()),
+        }
+
+        return {
+            "bitstring_matrix": bitstring_matrix,
+            "job": job,
+            "run_result": run_result,
+            "time_milestones": time_milestones,
+            "metadata": {
+                "job_id": job.job_id(),
+                "backend": getattr(self.backend_info.backend, "name", None),
+                "shots": int(problem.config.shots),
+                "num_alpha": int(params["num_alpha"]),
+                "num_beta": int(params["num_beta"]),
+                "quantum_execution_time": time_milestones[1] - time_milestones[0],
+                "layout": layout,
+                **params.get("execution_cache_metadata", {}),
+            },
+        }
+
+    def run(
+        self,
+        problem: GeneratedProblem,
+        pre_function: Callable | None = None,
+        post_function: Callable | None = None,
+    ) -> MitigatedResult:
+
+        params = problem.extra_params
+
+        execution = self.execute(problem)
+        bitstring_matrix = execution["bitstring_matrix"]
+        job = execution["job"]
+        run_result = execution["run_result"]
+        time_milestones = execution["time_milestones"]
+        layout = execution["metadata"]["layout"]
+
+        # Saved before anything classical runs, so the shots survive a solve
+        # that fails. `SQD_Cached` replays the file. Imported here because
+        # `cached` imports this module.
+        execution_cache_file = params.get("execution_cache_file")
+        if execution_cache_file:
+            from qem_profiler.techniques.sqd.cached import save_execution
+
+            save_execution(execution_cache_file, bitstring_matrix,
+                           execution["metadata"])
+
         pre_function() if pre_function else None
 
         time_milestones.append(time.perf_counter())
@@ -533,20 +599,7 @@ class SQD_IBM(QEMTechniqueBase):
                 # the transpiler chose); `final` is where the circuit ended up
                 # after routing, which can differ when SWAPs move state onto
                 # qubits outside the requested patch.
-                "layout": {
-                    "requested": (
-                        [int(q) for q in initial_layout]
-                        if initial_layout is not None else None
-                    ),
-                    "final": [int(q) for q in final_layout],
-                    "transpiled_against": getattr(transpile_backend, "name", None),
-                    "scored_against": getattr(calibration_backend, "name", None),
-                    "metrics": layout_metrics.to_dict() if layout_metrics else None,
-                    "operation_counts": {
-                        str(k): int(v) for k, v in isa_circuit.count_ops().items()
-                    },
-                    "depth": int(isa_circuit.depth()),
-                },
+                "layout": layout,
             },
         )
 
