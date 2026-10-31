@@ -1,2 +1,1 @@
-ising_n98.qasm
 vqe_uccsd_n6.qasm

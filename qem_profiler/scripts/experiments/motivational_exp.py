@@ -1255,10 +1255,10 @@ if __name__ == "__main__":
                     technique=QEMTechnique.PEC,
                     provider=QEMProvider.Mitiq.PEC,
                     technique_config=PECConfig(
-                        max_num_samples=32,
+                        max_num_samples=100,
                         noise_model="local_depolarizing",
-                        num_sampling_workers=32,
-                        num_execution_workers=32,
+                        num_sampling_workers=100,
+                        num_execution_workers=100,
                         pipelined=False
                     ),
                     rem_config=REMConfig(
