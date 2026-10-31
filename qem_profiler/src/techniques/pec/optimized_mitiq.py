@@ -13,13 +13,17 @@ This variant builds on Mitiq's low-level API (``sample_circuit`` and
   2. The remaining circuits are sampled on a pool of sampling workers, each
      task with its own random stream.  Sampling is pure Python and holds the
      GIL, so the default pool uses spawned processes; threads are kept as an
-     option.
+     option.  The pool starts up during the pilot, inside the sampling window.
   3. Each sampled circuit is handed to a pool of execution threads as soon as
-     it exists, so sampling and QPU execution overlap.
+     it exists, so sampling and QPU execution overlap.  With
+     ``PECConfig.pipelined`` off (used for profiled runs), executions start only
+     after every sample is drawn and the sampling workers have exited, so the
+     two phases are disjoint and resource samples can be attributed to one phase.
   4. Estimation joins on all execution tasks.
 
 Tasks never write shared state: each returns an immutable record with its own
-timings, and the phase milestones are derived from those records after the join.
+timings, and the phase milestones are derived from those records after the join
+(the sampling window opens at pool start-up instead of at its first task).
 Timings taken in worker processes are comparable with the parent's because
 ``time.perf_counter`` reads the system-wide monotonic clock on Linux.
 """
@@ -33,6 +37,7 @@ import tempfile
 import time
 from concurrent.futures import (
     FIRST_COMPLETED,
+    as_completed,
     Executor,
     Future,
     ProcessPoolExecutor,
@@ -220,7 +225,16 @@ class PEC_MitiqOptimized(PEC_Mitiq):
         # so the pilot always gets child 0 and the remaining tasks children 1..N-1.
         seed_sequence = np.random.SeedSequence(self._BASE_SEED)
 
-        # Started before the baseline so that worker start-up overlaps it and the pilot
+        # Unmitigated baseline, run before the pipeline as in PEC_Mitiq so it stays
+        # outside the sampling and execution windows
+        unmitigated_value = self._execute_circuit(
+            transpiled_problem, transpiled_problem.circuit
+        ).measurement_value
+        logger.info(f"Unmitigated value: {unmitigated_value}")
+
+        # The sampling window opens here, not at the first task: worker start-up (spawn,
+        # imports, loading the payload) is a cost of parallel sampling, and it runs
+        # concurrently with the pilot sample below
         sampling_pool_setup_start = time.perf_counter()
         sampling_pool = _SamplingPool(
             pec_cfg.sampling_backend,
@@ -232,14 +246,9 @@ class PEC_MitiqOptimized(PEC_Mitiq):
         execution_pool = ThreadPoolExecutor(
             max_workers=pec_cfg.num_execution_workers, thread_name_prefix="pec-execution"
         )
+        # Set when the sampling workers have exited, in barrier (non-pipelined) mode only
+        sampling_barrier: float | None = None
         try:
-            # Unmitigated baseline, run before the pipeline as in PEC_Mitiq so it stays
-            # outside the sampling and execution windows
-            unmitigated_value = self._execute_circuit(
-                transpiled_problem, transpiled_problem.circuit
-            ).measurement_value
-            logger.info(f"Unmitigated value: {unmitigated_value}")
-
             # -- Pilot sample: gives gamma, hence the sample count, and is kept as sample 0 --
             pilot = self._sample_task(
                 0, transpiled_problem.circuit, representations, seed_sequence.spawn(1)[0]
@@ -248,46 +257,70 @@ class PEC_MitiqOptimized(PEC_Mitiq):
             num_samples, required_num_samples = self._num_samples_for_gamma(
                 gamma, pec_cfg.precision, pec_cfg.max_num_samples
             )
-            logger.info(f"Running pipelined PEC with {num_samples} samples")
+            logger.info(
+                f"Running {'pipelined' if pec_cfg.pipelined else 'barrier'} PEC with {num_samples} samples"
+            )
 
-            # Futures are only created and read on this thread. Waiting on sampling and
-            # execution futures together dispatches each circuit as soon as it is sampled,
-            # and surfaces a failed task of either kind as soon as it happens.
-            pending: set[Future] = {execution_pool.submit(self._execute_task, transpiled_problem, pilot)}
-            pending.update(
+            # Futures are only created and read on this thread
+            sampling_futures = [
                 sampling_pool.submit(index, child_seed)
                 for index, child_seed in enumerate(seed_sequence.spawn(num_samples - 1), start=1)
-            )
-            remaining_samples = num_samples - 1
-            if remaining_samples == 0:
-                sampling_pool.shutdown(wait=False)
-
+            ]
             executed: list[_ExecutedCircuit] = []
-            while pending:
-                done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                for future in done:
-                    outcome = future.result()  # re-raises a failed task's exception
-                    if isinstance(outcome, _SampledCircuit):
-                        pending.add(execution_pool.submit(self._execute_task, transpiled_problem, outcome))
-                        remaining_samples -= 1
-                        if remaining_samples == 0:
-                            # Release the sampling workers while executions finish
-                            sampling_pool.shutdown(wait=False)
-                    else:
-                        executed.append(outcome)
 
-            # -- The only barrier: estimation needs every result --
+            if pec_cfg.pipelined:
+                # Waiting on sampling and execution futures together dispatches each circuit
+                # as soon as it is sampled, and surfaces a failed task of either kind as soon
+                # as it happens.
+                pending: set[Future] = {execution_pool.submit(self._execute_task, transpiled_problem, pilot)}
+                pending.update(sampling_futures)
+                remaining_samples = num_samples - 1
+                if remaining_samples == 0:
+                    sampling_pool.shutdown(wait=False)
+
+                while pending:
+                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        outcome = future.result()  # re-raises a failed task's exception
+                        if isinstance(outcome, _SampledCircuit):
+                            pending.add(execution_pool.submit(self._execute_task, transpiled_problem, outcome))
+                            remaining_samples -= 1
+                            if remaining_samples == 0:
+                                # Release the sampling workers while executions finish
+                                sampling_pool.shutdown(wait=False)
+                        else:
+                            executed.append(outcome)
+            else:
+                # Barrier between the phases, so that every profiler interval belongs to one
+                # phase: all samples are drawn and the sampling workers have exited before the
+                # first execution starts. Parallelism within each phase is kept.
+                sampled = [pilot]
+                sampled.extend(future.result() for future in as_completed(sampling_futures))
+                sampling_pool.shutdown(wait=True)
+                sampling_barrier = time.perf_counter()
+
+                execution_futures = [
+                    execution_pool.submit(self._execute_task, transpiled_problem, sample)
+                    for sample in sampled
+                ]
+                executed.extend(future.result() for future in as_completed(execution_futures))
+
+            # -- Estimation needs every result --
             executed.sort(key=lambda task: task.sample.index)
         finally:
             # On failure, drop queued tasks; running ones still finish before shutdown returns
             sampling_pool.shutdown(wait=True)
             execution_pool.shutdown(wait=True, cancel_futures=True)
 
-        # -- Phase windows: first task start to last task end --
-        # Sampling and execution windows may overlap, so their durations must not be
-        # summed as if they were sequential phases.
-        time_milestones["start_circuit_sampling"] = min(task.sample.sampling_start for task in executed)
-        time_milestones["end_circuit_sampling"] = max(task.sample.sampling_end for task in executed)
+        # -- Phase windows: first task start (pool start-up for sampling) to last task end --
+        # When pipelined, sampling and execution windows may overlap, so their durations
+        # must not be summed as if they were sequential phases. With the barrier, sampling
+        # ends once its workers have exited, so their teardown stays in the sampling window.
+        time_milestones["start_circuit_sampling"] = sampling_pool_setup_start
+        if sampling_barrier is not None:
+            time_milestones["end_circuit_sampling"] = sampling_barrier
+        else:
+            time_milestones["end_circuit_sampling"] = max(task.sample.sampling_end for task in executed)
         time_milestones["start_executions"] = min(task.execution_start for task in executed)
         time_milestones["end_executions"] = max(task.execution_end for task in executed)
 
@@ -347,7 +380,7 @@ class PEC_MitiqOptimized(PEC_Mitiq):
             metadata={
                 "technique": "pec",
                 "provider": "mitiq",
-                "execution_mode": "pipelined",
+                "execution_mode": "pipelined" if pec_cfg.pipelined else "barrier",
                 "num_samples": num_samples,
                 "gamma": gamma,
                 "precision": pec_cfg.precision,

@@ -32,6 +32,7 @@ from qem_profiler.src.techniques.base import NoMitigation
 from qem_profiler.src.profiler.profile import ResourceProfiler, load_defaults
 from qem_profiler.src.techniques.zne.mitiq import ZNE_Mitiq
 from qem_profiler.src.techniques.pec.mitiq import PEC_Mitiq
+from qem_profiler.src.techniques.pec.optimized_mitiq import PEC_MitiqOptimized
 from qem_profiler.src.techniques.pna.open import PNA_Open
 from qem_profiler.src.techniques.pna.open_post import PNA_Open_Post
 from qem_profiler.src.utils.helpers import consolidate_execution_results
@@ -254,6 +255,34 @@ def start_profile_pec():
     profiler.start_background()
 
 
+def start_profile_pec_optimized():
+    """
+    Starts a profiler operation in the background
+    """
+
+    global profiler, working_dir
+
+    # Define the CSV file to store results
+
+    final_csv_name = f"motivational_exp_pec_optimized.csv"
+
+    # Spawned sampling workers start after the profiler, so they are covered
+    # through include_children (psutil) and counter inheritance (perf -p)
+
+    profiler = ResourceProfiler(
+        interval_s=profiler_interval_s,
+        output=final_csv_name,
+        output_dir=working_dir,
+        pid=os.getpid(),
+        include_children=True,
+    )
+    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
+
+    logger.info("Starting profiler in background...")
+
+    profiler.start_background()
+
+
 def start_profile_pna():
     """
     Starts a profiler operation in the background
@@ -347,6 +376,7 @@ def parse_args():
     parser.add_argument("--backend-name", type=str, default="", help="Name of the backend to execute on.")
     parser.add_argument("--verbose", action="store_true", help="Enable verbose logging.")
     parser.add_argument("--mitiq-runs", action="store_true", default=False, help="Enable the mitiq (open source) error mitigation runs without the profiler")
+    parser.add_argument("--optimized-runs", action="store_true", default=False, help="Enable the optimized (pipelined) mitiq error mitigation runs (profiled when --profiler-runs is also set)")
     parser.add_argument("--ibm-runs", action="store_true", default=False, help="Enable the ibm (closed source) error mitigation runs")
     parser.add_argument("--zne-runs", action="store_true", default=False, help="Enable the zne error mitigation runs")
     parser.add_argument("--pec-runs", action="store_true", default=False, help="Enable the pec error mitigation runs")
@@ -1148,6 +1178,131 @@ if __name__ == "__main__":
                     }
                     f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
 
+
+            ################################################################################################################
+            ################################################################################################################
+            ################################################################################################################
+
+            if args.pec_runs and args.optimized_runs and (not args.profiler_runs):
+                ##
+                # PEC Mitigation with Mitiq (open source), pipelined into independent sampling and execution tasks
+                ##
+
+                logging.warning("Running PEC mitigation with optimized (pipelined) Mitiq...")
+
+                technique_config = TechniqueConfig(
+                    technique=QEMTechnique.PEC,
+                    provider=QEMProvider.Mitiq.PEC,
+                    technique_config=PECConfig(
+                        max_num_samples=32,
+                        noise_model="local_depolarizing",
+                        num_sampling_workers=32,
+                        num_execution_workers=32,
+                        pipelined=False
+                    ),
+                    rem_config=REMConfig(
+                        enabled=False,
+                        technique=None
+                    )
+                )
+
+                baseline_time = time.perf_counter()
+
+                mitigated_result = PEC_MitiqOptimized(backend_info, technique_config).run(problem)
+
+                stop_time = time.perf_counter() - baseline_time
+
+                # Add the start time to the milestones
+                # (sampling and execution windows can overlap in the pipelined version)
+
+                execution_time_milestones = {"start": 0.0}
+                if 'time_milestones' in mitigated_result.metadata:
+                    for key, value in mitigated_result.metadata['time_milestones'].items():
+                        execution_time_milestones[key] = value - baseline_time
+                execution_time_milestones["end"] = stop_time
+                execution_time_milestones["total"] = stop_time
+
+                # Consolidated execution results:
+                execution_results = consolidate_execution_results(mitigated_result)
+                mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+                with open(f"{working_dir}/pec_mitiq_optimized_result.json", "w") as f:
+                    data = {
+                        "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                        "mitigated_value": float(mitigated_result.mitigated_value),
+                        "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                        "job_id": execution_results.job_ids,
+                        "quantum_usage_data": execution_results.quantum_usage_data,
+                        "backend_data": execution_results.backend_data,
+                        "metadata": mitigated_result.metadata,
+                        "execution_time_milestones": execution_time_milestones,
+                    }
+                    f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+            ################################################################################################################
+
+
+            if args.pec_runs and args.optimized_runs and args.profiler_runs:
+                ##
+                # PEC Mitigation with Mitiq (open source), parallel sampling and execution tasks, with profiler
+                # (barrier between the phases, so every profiler interval belongs to a single phase)
+                ##
+
+                logging.warning("Running PEC mitigation with optimized (barrier) Mitiq...")
+
+                technique_config = TechniqueConfig(
+                    technique=QEMTechnique.PEC,
+                    provider=QEMProvider.Mitiq.PEC,
+                    technique_config=PECConfig(
+                        max_num_samples=32,
+                        noise_model="local_depolarizing",
+                        num_sampling_workers=32,
+                        num_execution_workers=32,
+                        pipelined=False
+                    ),
+                    rem_config=REMConfig(
+                        enabled=False,
+                        technique=None
+                    )
+                )
+
+                start_profile_pec_optimized()
+
+                baseline_time = time.perf_counter()
+
+                mitigated_result = PEC_MitiqOptimized(backend_info, technique_config).run(problem)
+
+                stop_time = time.perf_counter() - baseline_time
+
+                stop_profile()
+
+                # Add the start time to the milestones
+                # (sampling and execution windows can overlap in the pipelined version)
+
+                execution_time_milestones = {"start": 0.0}
+                if 'time_milestones' in mitigated_result.metadata:
+                    for key, value in mitigated_result.metadata['time_milestones'].items():
+                        execution_time_milestones[key] = value - baseline_time
+                execution_time_milestones["end"] = stop_time
+                execution_time_milestones["total"] = stop_time
+
+                # Consolidated execution results:
+                execution_results = consolidate_execution_results(mitigated_result)
+                mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+                with open(f"{working_dir}/pec_mitiq_optimized_result.json", "w") as f:
+                    data = {
+                        "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                        "mitigated_value": float(mitigated_result.mitigated_value),
+                        "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                        "job_id": execution_results.job_ids,
+                        "quantum_usage_data": execution_results.quantum_usage_data,
+                        "backend_data": execution_results.backend_data,
+                        "metadata": mitigated_result.metadata,
+                        "execution_time_milestones": execution_time_milestones,
+                    }
+                    f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
 
             ################################################################################################################
             ################################################################################################################

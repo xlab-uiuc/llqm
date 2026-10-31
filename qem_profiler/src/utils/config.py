@@ -172,6 +172,8 @@ class PECConfig:
     sampling_backend: str = "process"  # "process" (spawned workers) or "thread"
     num_sampling_workers: int = 8      # sampling workers; each process holds its own copy (~0.4 GB + representations)
     num_execution_workers: int = 8     # threads executing sampled circuits (one job in flight each)
+    pipelined: bool = True             # overlap sampling and execution; False adds a barrier between
+                                       # them so profiled resource samples belong to a single phase
 
     # IBM specific parameters
     # https://quantum.cloud.ibm.com/docs/en/api/qiskit-ibm-runtime/options-pec-options
