@@ -21,6 +21,7 @@ from qiskit_ibm_runtime import EstimatorOptions
 
 from qem_profiler.src.utils.helpers import fidelity_calculation
 from qem_profiler.src.workloads.base import GeneratedProblem
+from qem_profiler.src.backends.base import ExecutionResult
 from qem_profiler.src.techniques.base import QEMTechniqueBase, MitigatedResult, REMTechniqueBase
 from qem_profiler.src.backends.ibm import IBMBackendProvider
 from qem_profiler.src.utils.config import QEMProvider, QEMTechnique, PECConfig
@@ -129,22 +130,8 @@ class PEC_Mitiq(QEMTechniqueBase):
             if len(results) == 1:
                 time_milestones["end_circuit_sampling"] = time.perf_counter()
                 time_milestones["start_executions"] = time.perf_counter()
-                
-            updated_problem = GeneratedProblem(
-                config=transpiled_problem.config,
-                circuit=qc,
-                observable=transpiled_problem.observable,
-                ideal_bitstring=transpiled_problem.ideal_bitstring,
-                ideal_measurement_value=transpiled_problem.ideal_measurement_value,
-                extra_params=transpiled_problem.extra_params,
-            )
 
-            new_transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, updated_problem)
-            options = EstimatorOptions()
-            result = REMTechniqueBase.call_method(self.backend_info,
-                                                            self.config.rem_config,
-                                                            new_transpiled_problem,
-                                                            options)
+            result = self._execute_circuit(transpiled_problem, qc)
             results.append(result)
             
             logger.info(f"Ran Sample number {len(results)-1}")
@@ -219,6 +206,28 @@ class PEC_Mitiq(QEMTechniqueBase):
             },
         )
 
+    def _execute_circuit(
+        self,
+        transpiled_problem: GeneratedProblem,
+        circuit: QuantumCircuit,
+    ) -> ExecutionResult:
+        """Run one (sampled) circuit with the problem's observable, under the configured REM."""
+        updated_problem = GeneratedProblem(
+            config=transpiled_problem.config,
+            circuit=circuit,
+            observable=transpiled_problem.observable,
+            ideal_bitstring=transpiled_problem.ideal_bitstring,
+            ideal_measurement_value=transpiled_problem.ideal_measurement_value,
+            extra_params=transpiled_problem.extra_params,
+        )
+
+        new_transpiled_problem = IBMBackendProvider.transpiler(self.backend_info, updated_problem)
+        options = EstimatorOptions()
+        return REMTechniqueBase.call_method(self.backend_info,
+                                            self.config.rem_config,
+                                            new_transpiled_problem,
+                                            options)
+
     @staticmethod
     def _derive_num_samples(
         circuit: QuantumCircuit,
@@ -245,12 +254,29 @@ class PEC_Mitiq(QEMTechniqueBase):
             count is uncapped and kept as a float since gamma grows exponentially
             with gate count and can overflow to inf.
         """
+        _, _, gamma = pec.sample_circuit(circuit, representations, num_samples=1)
+        num_samples, required_num_samples = PEC_Mitiq._num_samples_for_gamma(
+            gamma, precision, max_num_samples
+        )
+        return num_samples, gamma, required_num_samples
+
+    @staticmethod
+    def _num_samples_for_gamma(
+        gamma: float,
+        precision: float,
+        max_num_samples: int,
+    ) -> tuple[int, float]:
+        """
+        Mitiq's sample-count rule, ``(gamma / precision)**2``, capped at ``max_num_samples``.
+
+        Returns:
+            ``(num_samples, required_num_samples)``, with the required count uncapped.
+        """
         if not (0 < precision <= 1):
             raise ValueError(f"PEC precision must be in (0, 1], got {precision}.")
         if max_num_samples < 1:
             raise ValueError(f"max_num_samples must be at least 1, got {max_num_samples}.")
 
-        _, _, gamma = pec.sample_circuit(circuit, representations, num_samples=1)
         required_num_samples = (gamma / precision) ** 2
 
         if math.isfinite(required_num_samples) and required_num_samples <= max_num_samples:
@@ -265,7 +291,7 @@ class PEC_Mitiq(QEMTechniqueBase):
             )
 
         logger.info(f"PEC gamma={gamma:.4g}, required samples={required_num_samples:.3g}")
-        return num_samples, gamma, required_num_samples
+        return num_samples, required_num_samples
 
     def _build_pl_representations(
         self,

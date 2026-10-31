@@ -166,6 +166,13 @@ class PECConfig:
     max_num_samples: int         # "maximum number of Monte-Carlo samples" (upper bound)
     precision: float = 0.03      # target precision for observables bounded by 1 (Mitiq's default)
 
+    # Pipelined Mitiq (PEC_MitiqOptimized) parameters
+    # Mitiq's sampling is pure Python and holds the GIL, so it only scales across processes;
+    # threads would serialize on one core. Execution waits on QPU jobs, so threads suffice there.
+    sampling_backend: str = "process"  # "process" (spawned workers) or "thread"
+    num_sampling_workers: int = 8      # sampling workers; each process holds its own copy (~0.4 GB + representations)
+    num_execution_workers: int = 8     # threads executing sampled circuits (one job in flight each)
+
     # IBM specific parameters
     # https://quantum.cloud.ibm.com/docs/en/api/qiskit-ibm-runtime/options-pec-options
     # max_overhead seems to be same as max_num_samples for IBM
