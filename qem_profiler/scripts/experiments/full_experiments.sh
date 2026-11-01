@@ -21,7 +21,7 @@ $PYTHON scripts/experiments/motivational_exp.py --api-key "yM_o2YQUWM-swBWzIE_Os
 
 # PNA (pre) runs
 
-$PYTHON scripts/experiments/motivational_exp.py --api-key "DvKewx4RHn2Z0diHFI_3SR_24zCbvueRlY1VMtIi2ePG" --path-file "./experiments/programs.txt" --backend-name "ibm_marrakesh" --optimization --pna-runs --pna-optimized-runs --verbose --real
+$PYTHON scripts/experiments/motivational_exp.py --api-key "jaQTTX83G6fvZijDq6wYIqx5CErQc0g3p7EygNAqpcJx" --path-file "./experiments/programs.txt" --backend-name "ibm_marrakesh" --optimization --pna-runs --pna-optimized-runs --verbose --real
 
 $PYTHON scripts/experiments/motivational_exp.py --api-key "DvKewx4RHn2Z0diHFI_3SR_24zCbvueRlY1VMtIi2ePG" --path-file "./experiments/programs_profiler_vqe.txt" --backend-name "ibm_marrakesh" --optimization --pna-runs --pna-optimized-runs --profiler-runs --verbose --real
 
