@@ -1,11 +1,22 @@
 #!/bin/bash
 
+#PYTHON=/home/ayush268/.pyenv/versions/3.12.13/envs/qem_profiler-0.2/bin/python
 PYTHON=/home/ayushb/.pyenv/versions/3.12.13/envs/qem-profiler-0.1/bin/python
 
-# Profiler runs
+# PEC runs
 
-#python scripts/experiments/motivational_exp.py --api-key "DohQaKRE01oxAhZU0NApIJH_SJZ-wh639TOBcfR4mn2b" --path-file "./experiments/programs.txt" --backend-name "ibm_marrakesh" --pec-runs --optimized-runs --verbose --real
+#python scripts/experiments/motivational_exp.py --api-key "DohQaKRE01oxAhZU0NApIJH_SJZ-wh639TOBcfR4mn2b" --path-file "./experiments/programs.txt" --backend-name "ibm_marrakesh" --pec-optimized-runs --verbose --real
 
-$PYTHON scripts/experiments/motivational_exp.py --api-key "yM_o2YQUWM-swBWzIE_OsihF1e13GPeXdW2Eqv61LhTx" --path-file "./experiments/programs_profiler_vqe.txt" --backend-name "ibm_marrakesh" --pec-optimized-runs --profiler-runs --verbose --real
+#$PYTHON scripts/experiments/motivational_exp.py --api-key "yM_o2YQUWM-swBWzIE_OsihF1e13GPeXdW2Eqv61LhTx" --path-file "./experiments/programs_profiler_vqe.txt" --backend-name "ibm_marrakesh" --pec-optimized-runs --profiler-runs --verbose --real
 
-$PYTHON scripts/experiments/motivational_exp.py --api-key "KpM_JOaVwgmLnF85a17JVE_ZmwNteiKisG4beJHW-KdJ" --path-file "./experiments/programs_profiler_ising.txt" --backend-name "ibm_marrakesh" --pec-optimized-runs --profiler-runs --verbose --real
+#$PYTHON scripts/experiments/motivational_exp.py --api-key "KpM_JOaVwgmLnF85a17JVE_ZmwNteiKisG4beJHW-KdJ" --path-file "./experiments/programs_profiler_ising.txt" --backend-name "ibm_marrakesh" --pec-optimized-runs --profiler-runs --verbose --real
+
+# ZNE runs
+
+$PYTHON scripts/experiments/motivational_exp.py --api-key "yM_o2YQUWM-swBWzIE_OsihF1e13GPeXdW2Eqv61LhTx" --path-file "./experiments/programs.txt" --backend-name "ibm_marrakesh" --zne-optimized-runs --verbose --real
+
+$PYTHON scripts/experiments/motivational_exp.py --api-key "yM_o2YQUWM-swBWzIE_OsihF1e13GPeXdW2Eqv61LhTx" --path-file "./experiments/programs_profiler_vqe.txt" --backend-name "ibm_marrakesh" --zne-optimized-runs --profiler-runs --verbose --real
+
+$PYTHON scripts/experiments/motivational_exp.py --api-key "yM_o2YQUWM-swBWzIE_OsihF1e13GPeXdW2Eqv61LhTx" --path-file "./experiments/programs_profiler_ising.txt" --backend-name "ibm_marrakesh" --zne-optimized-runs --profiler-runs --verbose --real
+
+# PNA (pre) runs
