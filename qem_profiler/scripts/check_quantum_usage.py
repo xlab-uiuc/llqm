@@ -68,6 +68,31 @@ def instance_usage(token: str) -> list[dict]:
     return usages
 
 
+TABLE_HEADER = [
+    "Key", "Instance", "Plan", "Remaining (s)", "Used (s)", "Limit (s)",
+    "Period start", "Period end", "Status",
+]
+# Seconds columns are right-aligned
+NUMERIC_COLUMNS = {3, 4, 5}
+
+
+def print_table(rows: list[list]) -> None:
+    """Print the usage rows as an aligned plain-text table."""
+    cells = [TABLE_HEADER] + [["-" if value is None else str(value) for value in row] for row in rows]
+    widths = [max(len(row[col]) for row in cells) for col in range(len(TABLE_HEADER))]
+
+    def format_row(row: list[str]) -> str:
+        return "  ".join(
+            value.rjust(width) if col in NUMERIC_COLUMNS else value.ljust(width)
+            for col, (value, width) in enumerate(zip(row, widths))
+        ).rstrip()
+
+    print(format_row(cells[0]))
+    print("  ".join("-" * width for width in widths))
+    for row in cells[1:]:
+        print(format_row(row))
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Check the remaining IBM Quantum usage (quantum seconds) of an API key'
@@ -90,6 +115,7 @@ def main():
             sys.exit(1)
 
     failed = False
+    rows = []
     for key_name, token in keys:
         try:
             usages = instance_usage(token)
@@ -104,14 +130,20 @@ def main():
 
         for usage in usages:
             period = usage.get("usage_period", {})
-            print(
-                f"[{key_name}] {usage['instance']} ({usage['plan']}): "
-                f"{usage.get('usage_remaining_seconds')} s remaining of "
-                f"{usage.get('usage_limit_seconds')} s "
-                f"(used {usage.get('usage_consumed_seconds')} s, "
-                f"period {period.get('start_time')} to {period.get('end_time')}"
-                f"{', LIMIT REACHED' if usage.get('usage_limit_reached') else ''})"
-            )
+            rows.append([
+                key_name,
+                usage["instance"],
+                usage["plan"],
+                usage.get("usage_remaining_seconds"),
+                usage.get("usage_consumed_seconds"),
+                usage.get("usage_limit_seconds"),
+                str(period.get("start_time", ""))[:10],
+                str(period.get("end_time", ""))[:10],
+                "LIMIT REACHED" if usage.get("usage_limit_reached") else "ok",
+            ])
+
+    if rows:
+        print_table(rows)
 
     sys.exit(1 if failed else 0)
 
