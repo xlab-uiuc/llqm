@@ -212,8 +212,8 @@ class PNAConfig:
     max_obs_terms:   int = 10_000            # max terms of the noise-mitigating observable
     search_step:     int = 4                 # speeds up the largest-term search by search_step**3
     atol:            float = 1e-8            # terms below this are dropped while propagating
-    num_processes:   int = 1                 # worker processes (spawned, needs a __main__ guard)
-    batch_size:      int = 1                 # generators applied to the observable per batch
+    num_processes:   int = 1                 # worker processes (spawned, needs a __main__ guard); PNA_Open_Post only
+    batch_size:      int = 1                 # generators applied to the observable per batch; PNA_Open_Post only
     mp_start_method: str | None = "spawn"    # multiprocessing start method
     print_progress:  bool = False            # print propagation progress
 
@@ -225,7 +225,8 @@ class PNAConfig:
     # compounds the error through every later layer.
     num_terms_to_measure: int | None = None
 
-    # -- Shot allocation across the measured observable --
+    # -- Shot allocation across the measured observable (PNA_OpenOptimized only) --
+    # PNA_Open measures every basis with the same shots, as the reference workflow does.
     # A tier's contribution to the variance of the total scales with its 1-norm, so
     # spending the same number of shots on the tail terms as on the leading ones wastes
     # most of the budget. Splitting the measured observable into tiers by |coeff| and
@@ -242,6 +243,20 @@ class PNAConfig:
     match_uniform_variance: bool = True
     # Bound on how far a tier's precision may move from ``base_precision`` either way.
     max_precision_ratio: float = 8.0
+
+    # -- Parallelism (PNA_OpenOptimized only) --
+    # PNA_Open propagates on one worker process with batch_size=1 and runs its Estimator
+    # jobs one after another. The addon applies the evolved generators to the observable
+    # one at a time, so extra processes only speed up the forward evolution; a batch
+    # size above 1 applies a whole batch to the same observable, which is faster but
+    # drops the products of generators within a batch, so it changes the result.
+    # 16 workers with batches of 4 roughly halve the propagation time on the larger
+    # circuits; against batch_size=1 it moved the exact noisy mitigated value by at
+    # most 0.0003 (four simulable programs) and ⟨0|Õ|0⟩ by 0.002 on ising_n98. Larger
+    # batches are no faster and shift the result further (0.008 at batch 15).
+    optimized_num_processes: int | None = 16  # propagation workers; None = every available core
+    optimized_batch_size:    int = 4          # generators applied to the observable per batch
+    num_execution_workers:   int = 8         # threads running the Estimator jobs concurrently
 
     # Where the Pauli-Lindblad rates come from:
     #   "calibration" - synthesized from reported gate errors (works offline)

@@ -17,9 +17,12 @@ several layers away from the error. These helpers catch it where it happens.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
+import os
 import sys
+from collections.abc import Iterator
 
 import numpy as np
 from qiskit.quantum_info import SparsePauliOp
@@ -35,6 +38,30 @@ MAX_RATE_MASS = 0.5 * math.log(sys.float_info.max)
 # Overheads above this are still representable but need ``gamma**2`` shots, so the
 # run is reported as unusable rather than left to look like a normal result.
 WARN_LOG10_GAMMA = 8.0
+
+# Thread counts the BLAS and OpenMP runtimes read when a process starts
+_THREAD_ENV_VARS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")
+
+
+@contextlib.contextmanager
+def single_threaded_workers() -> Iterator[None]:
+    """
+    Make processes started inside the block run single-threaded maths.
+
+    qiskit-addon-pna spawns its propagation workers, and a spawned process reads
+    these variables once, at start-up. Setting them only for the duration of the
+    call keeps each worker on one core without touching the calling process.
+    """
+    saved = {name: os.environ.get(name) for name in _THREAD_ENV_VARS}
+    os.environ.update({name: "1" for name in _THREAD_ENV_VARS})
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def rate_mass(model: PauliLindbladNoiseModel) -> float:
