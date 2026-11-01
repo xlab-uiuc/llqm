@@ -155,6 +155,13 @@ class ZNEConfig:
     folding_method:     list[str]                               # e.g. ["global", "local", "random"]
     num_trials_per_sf:  list[int] = field(default_factory=list) # (for random folding)
 
+    # Optimized Mitiq ZNE (ZNE_MitiqOptimized) parameters; it only uses global folding
+    # Folding stays sequential (a few seconds in total, and threads would serialize on the
+    # GIL); only executions run concurrently, capped at the number of scale factors.
+    num_execution_workers: int = 4     # threads executing folded circuits (one job in flight each)
+    pipelined: bool = True             # overlap folding and execution; False adds a barrier between
+                                       # them so profiled resource samples belong to a single phase
+
     # Add more as needed
 
 @dataclass
