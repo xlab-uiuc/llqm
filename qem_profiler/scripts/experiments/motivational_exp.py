@@ -376,7 +376,7 @@ def parse_args():
     parser.add_argument("--backend-name", type=str, default="", help="Name of the backend to execute on.")
     parser.add_argument("--verbose", action="store_true", help="Enable verbose logging.")
     parser.add_argument("--mitiq-runs", action="store_true", default=False, help="Enable the mitiq (open source) error mitigation runs without the profiler")
-    parser.add_argument("--optimized-runs", action="store_true", default=False, help="Enable the optimized (pipelined) mitiq error mitigation runs (profiled when --profiler-runs is also set)")
+    parser.add_argument("--pec-optimized-runs", action="store_true", default=False, help="Enable the optimized (pipelined) mitiq error mitigation runs (profiled when --profiler-runs is also set)")
     parser.add_argument("--ibm-runs", action="store_true", default=False, help="Enable the ibm (closed source) error mitigation runs")
     parser.add_argument("--zne-runs", action="store_true", default=False, help="Enable the zne error mitigation runs")
     parser.add_argument("--pec-runs", action="store_true", default=False, help="Enable the pec error mitigation runs")
@@ -1183,7 +1183,7 @@ if __name__ == "__main__":
             ################################################################################################################
             ################################################################################################################
 
-            if args.pec_runs and args.optimized_runs and (not args.profiler_runs):
+            if args.pec_optimized_runs and (not args.profiler_runs):
                 ##
                 # PEC Mitigation with Mitiq (open source), pipelined into independent sampling and execution tasks
                 ##
@@ -1243,7 +1243,7 @@ if __name__ == "__main__":
             ################################################################################################################
 
 
-            if args.pec_runs and args.optimized_runs and args.profiler_runs:
+            if args.pec_optimized_runs and args.profiler_runs:
                 ##
                 # PEC Mitigation with Mitiq (open source), parallel sampling and execution tasks, with profiler
                 # (barrier between the phases, so every profiler interval belongs to a single phase)
