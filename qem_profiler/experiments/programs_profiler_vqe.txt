@@ -1,1 +1,0 @@
-vqe_uccsd_n6.qasm

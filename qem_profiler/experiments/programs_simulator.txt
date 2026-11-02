@@ -1,5 +1,0 @@
-vqe_n4.qasm
-vqe_uccsd_n4.qasm
-ising_n10.qasm
-basis_trotter_n4.qasm
-vqe_uccsd_n6.qasm

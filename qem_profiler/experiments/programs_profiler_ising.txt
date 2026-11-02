@@ -1,1 +1,0 @@
-ising_n98.qasm
