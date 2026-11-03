@@ -33,6 +33,10 @@ class LayoutErrorMetrics:
             ESP = prod_i (1 - e_i) over every operation i (gates + measurements)
             mapped to the hardware. The probability the entire circuit runs with
             no error. Higher is better. Range: [0, 1].
+        log_expected_success_probability:
+            ``log(ESP)``, accumulated directly so it stays finite on wide
+            circuits whose ESP underflows to 0.0. Higher is better.
+            Range: (-inf, 0].
         num_operations:
             Number of operations that contributed to the metrics.
         num_skipped:
@@ -43,11 +47,13 @@ class LayoutErrorMetrics:
     expected_success_probability: float
     num_operations: int
     num_skipped: int
+    log_expected_success_probability: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "circuit_weighted_avg_error": self.circuit_weighted_avg_error,
             "expected_success_probability": self.expected_success_probability,
+            "log_expected_success_probability": self.log_expected_success_probability,
             "num_operations": self.num_operations,
             "num_skipped": self.num_skipped,
         }
@@ -155,6 +161,7 @@ def compute_layout_error_metrics(backend_or_target: Any, circuit: Any) -> Layout
         expected_success_probability=math.exp(log_success),
         num_operations=num_operations,
         num_skipped=num_skipped,
+        log_expected_success_probability=log_success,
     )
 
 
