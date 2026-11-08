@@ -251,7 +251,7 @@ model_repetitions = 1
 # The PNA-pre variant the model describes: the one basic_9_10 runs
 model_variant = "optimized"
 # A configuration is eligible within this much of the layout's highest mean fidelity
-fidelity_tolerance = 0.01
+fidelity_tolerance = 0.02
 # Among the eligible configurations the cheapest by this summary field wins
 cost_metric = "executed_shots_mitigated_mean"
 
@@ -1213,6 +1213,40 @@ def fetch_fresh_device(backend_info):
     return fresh
 
 
+def calibration_differences(old_device, new_device) -> dict:
+    """Calibrated values that differ between two devices' calibrations, counted per parameter.
+
+    The calibration timestamp can move while every value stays the same, so whether a
+    refresh found anything new is judged by the values (gate errors and lengths,
+    readout errors, T1, T2, frequencies, ...), not by the timestamp.
+    """
+    def values(device) -> dict:
+        properties = calibration_snapshot(device)
+        if properties is None:
+            raise ValueError(f"no calibration readable from {device}")
+        found = {}
+        for index, qubit in enumerate(properties.get("qubits", [])):
+            for parameter in qubit:
+                found[("qubit", index, parameter["name"])] = parameter["value"]
+        for gate in properties.get("gates", []):
+            for parameter in gate["parameters"]:
+                found[(gate["gate"], tuple(gate["qubits"]), parameter["name"])] = parameter["value"]
+        return found
+
+    # Only bookkeeping, recorded after the jobs ran: never let it cost a result already paid for
+    try:
+        old, new = values(old_device), values(new_device)
+    except Exception:
+        logger.warning("Could not compare the calibrations; recording no comparison.", exc_info=True)
+        return {"values_changed": None, "changed_by_parameter": None}
+    by_parameter: dict[str, int] = {}
+    for key in old.keys() | new.keys():
+        if old.get(key) != new.get(key):
+            name = f"{'qubit' if key[0] == 'qubit' else 'gate'}.{key[-1]}"
+            by_parameter[name] = by_parameter.get(name, 0) + 1
+    return {"values_changed": bool(by_parameter), "changed_by_parameter": by_parameter}
+
+
 def refreshed_backend_info(backend_info, args):
     """The backend to prepare and execute on now: the QPU with fresh calibration, or a simulator of it."""
     device = fetch_fresh_device(backend_info)
@@ -1870,6 +1904,9 @@ if __name__ == "__main__":
                         "prepared_calibration_last_update": initial_calibration,
                         "executed_on_fresh_simulator": dispatch is not None,
                         "executed_calibration_last_update": calibration_last_update(device_of(technique.backend_info)) if dispatch else None,
+                        # The timestamp can move with no value changed, so the values are compared
+                        "executed_calibration_differences": (calibration_differences(device_of(backend_info), device_of(technique.backend_info))
+                                                             if dispatch else None),
                     },
                 }
                 f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
@@ -1949,6 +1986,9 @@ if __name__ == "__main__":
                         "prepared_calibration_last_update": initial_calibration,
                         "executed_on_fresh_simulator": dispatch is not None,
                         "executed_calibration_last_update": calibration_last_update(device_of(technique.backend_info)) if dispatch else None,
+                        # The timestamp can move with no value changed, so the values are compared
+                        "executed_calibration_differences": (calibration_differences(device_of(backend_info), device_of(technique.backend_info))
+                                                             if dispatch else None),
                     },
                 }
                 f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
@@ -2028,6 +2068,9 @@ if __name__ == "__main__":
                         "prepared_calibration_last_update": initial_calibration,
                         "executed_on_fresh_simulator": dispatch is not None,
                         "executed_calibration_last_update": calibration_last_update(device_of(technique.backend_info)) if dispatch else None,
+                        # The timestamp can move with no value changed, so the values are compared
+                        "executed_calibration_differences": (calibration_differences(device_of(backend_info), device_of(technique.backend_info))
+                                                             if dispatch else None),
                     },
                 }
                 f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
@@ -2109,6 +2152,9 @@ if __name__ == "__main__":
                         "prepared_calibration_last_update": initial_calibration,
                         "executed_on_fresh_simulator": dispatch is not None,
                         "executed_calibration_last_update": calibration_last_update(device_of(technique.backend_info)) if dispatch else None,
+                        # The timestamp can move with no value changed, so the values are compared
+                        "executed_calibration_differences": (calibration_differences(device_of(backend_info), device_of(technique.backend_info))
+                                                             if dispatch else None),
                     },
                 }
                 f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
@@ -2253,7 +2299,9 @@ if __name__ == "__main__":
                         },
                         "refreshed": {
                             "calibration_last_update": fresh_calibration,
-                            "calibration_changed": fresh_calibration != initial_calibration,
+                            # The timestamp can move with no value changed, so the values decide
+                            "calibration_timestamp_changed": fresh_calibration != initial_calibration,
+                            "calibration_differences": calibration_differences(device_of(backend_info), device_of(fresh_backend_info)),
                             "layout_changed": fresh_layout["qubits"] != layout_record["layouts"]["best"]["qubits"],
                             "configuration_changed": (fresh_selection["num_terms"], fresh_selection["reference_shots"])
                                                      != (selection["num_terms"], selection["reference_shots"]),
