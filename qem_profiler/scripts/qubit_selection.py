@@ -763,3 +763,48 @@ def select_layouts_for_circuit(
                 )
 
     return layouts
+
+
+def score_placements_for_circuit(
+    errors: DeviceErrors,
+    circuit: Any,
+    backend: Any,
+    optimization_level: int = 0,
+    seed_transpiler: int | None = 0,
+    two_qubit_weight: float = 1.0,
+    max_candidates: int | None = None,
+) -> list[tuple[list[int], Any]]:
+    """Every candidate placement of ``circuit`` with its routed-circuit metrics.
+
+    The candidates :func:`select_layouts_for_circuit` chooses among, when it
+    takes both strategies' patches: every distinct greedy patch of ``"best"``
+    and ``"worst"`` (or the top ``max_candidates`` of each by proxy score), in
+    its spanning-tree order and in physical-index order, each transpiled and
+    scored as ``IBMBackend.transpiler`` will run it. Use it when a caller needs
+    the whole spread of the device rather than its two ends, e.g. layouts of
+    intermediate quality.
+
+    Returns:
+        ``(placement, LayoutErrorMetrics)`` pairs, highest log-ESP first. The
+        sort is stable, so ties keep the first placement tried.
+    """
+    placements: dict[tuple[int, ...], Any] = {}
+    for strategy in ("best", "worst"):
+        ranked = _ranked_patches(errors, circuit.num_qubits, strategy, two_qubit_weight)
+        if max_candidates is not None:
+            ranked = ranked[:max_candidates]
+        for patch in ranked:
+            for order in (patch.qubits, sorted(patch.qubits)):
+                if tuple(order) not in placements:
+                    placements[tuple(order)] = _transpile_and_score(
+                        circuit, backend, order, optimization_level, seed_transpiler)
+
+    logger.info(
+        "Scored %d placements of a %d-qubit circuit on %s by routed-circuit ESP.",
+        len(placements), circuit.num_qubits, errors.source or "device",
+    )
+
+    return sorted(
+        ((list(order), metrics) for order, metrics in placements.items()),
+        key=lambda item: -item[1].log_expected_success_probability,
+    )
