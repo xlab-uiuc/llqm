@@ -47,7 +47,8 @@ All preparation happens before the first run:
 
 Then each run has its own section, as in ``motivational_exp.py``, enabled by its
 flag (``--baseline-runs``, ``--basic-runs``, ``--basic-9-runs``,
-``--basic-9-10-runs``) and always in the order of the table above.
+``--basic-9-10-runs``) and always in the reverse order of the table above:
+basic_9_10 first, baseline last.
 """
 
 import logging
@@ -557,7 +558,7 @@ def select_layouts(backend_info, problem: GeneratedProblem, args) -> dict:
 
     * default: the transpiler's own layout at optimization level 0.
     * best (finding 9): the highest routed-circuit ESP among qubit_selection's
-      candidates under the sampling-overhead cap and the default layout. The
+      candidates and the default layout that satisfy the sampling-overhead cap. The
       cost-quality model is built on it, and basic_9 and basic_9_10 run on it.
     """
     device = device_of(backend_info)
@@ -587,15 +588,20 @@ def select_layouts(backend_info, problem: GeneratedProblem, args) -> dict:
 
     # -- Best layout (finding 9): the first placement PNA can run on, against the default --
     start = time.perf_counter()
-    first = next((i for i in range(len(scored)) if accepted(i)), None)
-    if first is None:
-        raise ValueError(f"None of the {len(scored)} placements is under log10 gamma {args.max_log10_gamma}.")
-
     default = layout_entry(backend_info, problem, None, None, args.seed_transpiler, strategy="default")
-    candidate = layout_entry(backend_info, problem, scored[first][0], scored[first][1].to_dict(),
-                             args.seed_transpiler, strategy="highest_routed_esp")
-    default_wins = (default["routed_metrics"]["log_expected_success_probability"]
-                    >= candidate["routed_metrics"]["log_expected_success_probability"])
+    default_eligible = default["sampling_overhead"]["log10_gamma"] <= args.max_log10_gamma
+    first = next((i for i in range(len(scored)) if accepted(i)), None)
+    if first is None and not default_eligible:
+        raise ValueError(f"Neither the default layout nor any of the {len(scored)} candidate placements "
+                         f"satisfies the log10 gamma cap of {args.max_log10_gamma}.")
+
+    candidate = (layout_entry(backend_info, problem, scored[first][0], scored[first][1].to_dict(),
+                              args.seed_transpiler, strategy="highest_routed_esp")
+                 if first is not None else None)
+    default_wins = default_eligible and (
+        candidate is None or default["routed_metrics"]["log_expected_success_probability"]
+        >= candidate["routed_metrics"]["log_expected_success_probability"]
+    )
     best = {**(default if default_wins else candidate), "strategy": "default" if default_wins else "highest_routed_esp"}
     selection_seconds = time.perf_counter() - start + scoring_seconds
 
@@ -612,7 +618,8 @@ def select_layouts(backend_info, problem: GeneratedProblem, args) -> dict:
         f"({len(scored)} placements scored, {selection_seconds:.1f}s)"
     )
     if default_wins:
-        logger.warning("The default layout has the highest routed ESP: basic_9 runs on the same layout as basic.")
+        logger.warning("The default layout has the highest routed ESP among feasible layouts: "
+                       "basic_9 runs on the same layout as basic.")
 
     return {
         "backend": getattr(device, "name", None),
@@ -1252,8 +1259,8 @@ if __name__ == "__main__":
         # The model is of the frozen best layout and the calibration snapshot it was
         # built on. The circuit, the PNA setup basic_9_10 runs and the layout must
         # match; in simulation so must the snapshot, so the runs see the model's noise.
-        # Hardware cannot be frozen, so there the device and its calibration may have
-        # moved on since the model was built.
+        # Hardware calibration may have moved on since the model was built, but
+        # the backend must still match: physical qubit indices are device-specific.
         if model.get("fingerprint") is None:
             raise ValueError(f"{args.model_file} has no fingerprint, so what it describes is unknown; rebuild it.")
         expected = {
@@ -1261,7 +1268,7 @@ if __name__ == "__main__":
             "qubits": layout_record["layouts"]["best"]["qubits"],
         }
         mismatch = fingerprint_mismatch(model.get("fingerprint"), expected)
-        drift = {"backend", "calibration_last_update"} if args.real else set()
+        drift = {"calibration_last_update"} if args.real else set()
         if set(mismatch) - drift:
             raise ValueError(f"{args.model_file} does not describe this experiment ({', '.join(sorted(set(mismatch) - drift))} "
                              f"differ); basic_9_10 runs optimized PNA-pre on {problem.extra_params.get('name')} "
@@ -1322,12 +1329,13 @@ if __name__ == "__main__":
     ################################################################################################################
 
 
-    if args.baseline_runs:
+    if args.basic_9_10_runs:
         ##
-        # Baseline: vanilla PNA (pre) with qiskit-addon-pna (open source), default layout and configuration, with profiler
+        # LLQM-Basic + F9 + F10: optimized PNA (pre), parallel propagation and 1-norm tiered shots, best layout and
+        # configuration from the cost-quality model, with profiler
         ##
 
-        logging.warning("Running baseline PNA mitigation with qiskit-addon-pna with profiler...")
+        logging.warning("Running LLQM-Basic + F9 + F10 PNA mitigation with optimized qiskit-addon-pna with profiler...")
 
         technique_config = TechniqueConfig(
             technique=QEMTechnique.PNA,
@@ -1335,7 +1343,8 @@ if __name__ == "__main__":
             technique_config=PNAConfig(
                 max_err_terms=10_000,
                 max_obs_terms=10_000,
-                num_terms_to_measure=args.default_terms
+                num_terms_to_measure=selection["num_terms"],
+                precision_tier_fractions=(0.7, 0.2, 0.07)
             ),
             rem_config=REMConfig(
                 enabled=False,
@@ -1343,14 +1352,14 @@ if __name__ == "__main__":
             )
         )
 
-        # Default layout, default shots per measurement group
-        run_problem = with_shots(pinned_problems["default"], args.default_shots)
+        # Best layout (finding 9), reference shots per measurement group from the model (finding 10)
+        run_problem = with_shots(pinned_problems["best"], selection["reference_shots"])
 
-        start_profile_baseline()
+        start_profile_basic_9_10()
 
         baseline_time = time.perf_counter()
 
-        mitigated_result = PNA_Open(backend_info, technique_config).run(run_problem)
+        mitigated_result = PNA_OpenOptimized(backend_info, technique_config).run(run_problem)
 
         stop_time = time.perf_counter() - baseline_time
 
@@ -1369,7 +1378,7 @@ if __name__ == "__main__":
         execution_results = consolidate_execution_results(mitigated_result)
         mitigated_result.metadata["results_metadata"] = execution_results.metadata
 
-        with open(f"{working_dir}/pna_baseline_result.json", "w") as f:
+        with open(f"{working_dir}/pna_basic_9_10_result.json", "w") as f:
             data = {
                 "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
                 "mitigated_value": float(mitigated_result.mitigated_value),
@@ -1379,7 +1388,76 @@ if __name__ == "__main__":
                 "backend_data": execution_results.backend_data,
                 "metadata": mitigated_result.metadata,
                 "execution_time_milestones": execution_time_milestones,
-                "layout": layout_record["layouts"]["default"],
+                "layout": layout_record["layouts"]["best"],
+                "configuration": {"num_terms_to_measure": selection["num_terms"], "shots_per_group": selection["reference_shots"]},
+                "selection": selection,
+            }
+            f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+    ################################################################################################################
+
+
+    if args.basic_9_runs:
+        ##
+        # LLQM-Basic + F9: optimized PNA (pre), parallel propagation and 1-norm tiered shots, best layout and
+        # default configuration, with profiler
+        ##
+
+        logging.warning("Running LLQM-Basic + F9 PNA mitigation with optimized qiskit-addon-pna with profiler...")
+
+        technique_config = TechniqueConfig(
+            technique=QEMTechnique.PNA,
+            provider=QEMProvider.Qiskit.PNA,
+            technique_config=PNAConfig(
+                max_err_terms=10_000,
+                max_obs_terms=10_000,
+                num_terms_to_measure=args.default_terms,
+                precision_tier_fractions=(0.7, 0.2, 0.07)
+            ),
+            rem_config=REMConfig(
+                enabled=False,
+                technique=None
+            )
+        )
+
+        # Best layout (finding 9), default reference shots per measurement group
+        run_problem = with_shots(pinned_problems["best"], args.default_shots)
+
+        start_profile_basic_9()
+
+        baseline_time = time.perf_counter()
+
+        mitigated_result = PNA_OpenOptimized(backend_info, technique_config).run(run_problem)
+
+        stop_time = time.perf_counter() - baseline_time
+
+        stop_profile()
+
+        # Add the start time to the milestones
+
+        execution_time_milestones = {"start": 0.0}
+        if 'time_milestones' in mitigated_result.metadata:
+            for key, value in mitigated_result.metadata['time_milestones'].items():
+                execution_time_milestones[key] = value - baseline_time
+        execution_time_milestones["end"] = stop_time
+        execution_time_milestones["total"] = stop_time
+
+        # Consolidated execution results:
+        execution_results = consolidate_execution_results(mitigated_result)
+        mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+        with open(f"{working_dir}/pna_basic_9_result.json", "w") as f:
+            data = {
+                "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                "mitigated_value": float(mitigated_result.mitigated_value),
+                "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                "job_id": execution_results.job_ids,
+                "quantum_usage_data": execution_results.quantum_usage_data,
+                "backend_data": execution_results.backend_data,
+                "metadata": mitigated_result.metadata,
+                "execution_time_milestones": execution_time_milestones,
+                "layout": layout_record["layouts"]["best"],
                 "configuration": {"num_terms_to_measure": args.default_terms, "shots_per_group": args.default_shots},
             }
             f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
@@ -1456,13 +1534,12 @@ if __name__ == "__main__":
     ################################################################################################################
 
 
-    if args.basic_9_runs:
+    if args.baseline_runs:
         ##
-        # LLQM-Basic + F9: optimized PNA (pre), parallel propagation and 1-norm tiered shots, best layout and
-        # default configuration, with profiler
+        # Baseline: vanilla PNA (pre) with qiskit-addon-pna (open source), default layout and configuration, with profiler
         ##
 
-        logging.warning("Running LLQM-Basic + F9 PNA mitigation with optimized qiskit-addon-pna with profiler...")
+        logging.warning("Running baseline PNA mitigation with qiskit-addon-pna with profiler...")
 
         technique_config = TechniqueConfig(
             technique=QEMTechnique.PNA,
@@ -1470,8 +1547,7 @@ if __name__ == "__main__":
             technique_config=PNAConfig(
                 max_err_terms=10_000,
                 max_obs_terms=10_000,
-                num_terms_to_measure=args.default_terms,
-                precision_tier_fractions=(0.7, 0.2, 0.07)
+                num_terms_to_measure=args.default_terms
             ),
             rem_config=REMConfig(
                 enabled=False,
@@ -1479,14 +1555,14 @@ if __name__ == "__main__":
             )
         )
 
-        # Best layout (finding 9), default reference shots per measurement group
-        run_problem = with_shots(pinned_problems["best"], args.default_shots)
+        # Default layout, default shots per measurement group
+        run_problem = with_shots(pinned_problems["default"], args.default_shots)
 
-        start_profile_basic_9()
+        start_profile_baseline()
 
         baseline_time = time.perf_counter()
 
-        mitigated_result = PNA_OpenOptimized(backend_info, technique_config).run(run_problem)
+        mitigated_result = PNA_Open(backend_info, technique_config).run(run_problem)
 
         stop_time = time.perf_counter() - baseline_time
 
@@ -1505,7 +1581,7 @@ if __name__ == "__main__":
         execution_results = consolidate_execution_results(mitigated_result)
         mitigated_result.metadata["results_metadata"] = execution_results.metadata
 
-        with open(f"{working_dir}/pna_basic_9_result.json", "w") as f:
+        with open(f"{working_dir}/pna_baseline_result.json", "w") as f:
             data = {
                 "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
                 "mitigated_value": float(mitigated_result.mitigated_value),
@@ -1515,76 +1591,7 @@ if __name__ == "__main__":
                 "backend_data": execution_results.backend_data,
                 "metadata": mitigated_result.metadata,
                 "execution_time_milestones": execution_time_milestones,
-                "layout": layout_record["layouts"]["best"],
+                "layout": layout_record["layouts"]["default"],
                 "configuration": {"num_terms_to_measure": args.default_terms, "shots_per_group": args.default_shots},
-            }
-            f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
-
-
-    ################################################################################################################
-
-
-    if args.basic_9_10_runs:
-        ##
-        # LLQM-Basic + F9 + F10: optimized PNA (pre), parallel propagation and 1-norm tiered shots, best layout and
-        # configuration from the cost-quality model, with profiler
-        ##
-
-        logging.warning("Running LLQM-Basic + F9 + F10 PNA mitigation with optimized qiskit-addon-pna with profiler...")
-
-        technique_config = TechniqueConfig(
-            technique=QEMTechnique.PNA,
-            provider=QEMProvider.Qiskit.PNA,
-            technique_config=PNAConfig(
-                max_err_terms=10_000,
-                max_obs_terms=10_000,
-                num_terms_to_measure=selection["num_terms"],
-                precision_tier_fractions=(0.7, 0.2, 0.07)
-            ),
-            rem_config=REMConfig(
-                enabled=False,
-                technique=None
-            )
-        )
-
-        # Best layout (finding 9), reference shots per measurement group from the model (finding 10)
-        run_problem = with_shots(pinned_problems["best"], selection["reference_shots"])
-
-        start_profile_basic_9_10()
-
-        baseline_time = time.perf_counter()
-
-        mitigated_result = PNA_OpenOptimized(backend_info, technique_config).run(run_problem)
-
-        stop_time = time.perf_counter() - baseline_time
-
-        stop_profile()
-
-        # Add the start time to the milestones
-
-        execution_time_milestones = {"start": 0.0}
-        if 'time_milestones' in mitigated_result.metadata:
-            for key, value in mitigated_result.metadata['time_milestones'].items():
-                execution_time_milestones[key] = value - baseline_time
-        execution_time_milestones["end"] = stop_time
-        execution_time_milestones["total"] = stop_time
-
-        # Consolidated execution results:
-        execution_results = consolidate_execution_results(mitigated_result)
-        mitigated_result.metadata["results_metadata"] = execution_results.metadata
-
-        with open(f"{working_dir}/pna_basic_9_10_result.json", "w") as f:
-            data = {
-                "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
-                "mitigated_value": float(mitigated_result.mitigated_value),
-                "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
-                "job_id": execution_results.job_ids,
-                "quantum_usage_data": execution_results.quantum_usage_data,
-                "backend_data": execution_results.backend_data,
-                "metadata": mitigated_result.metadata,
-                "execution_time_milestones": execution_time_milestones,
-                "layout": layout_record["layouts"]["best"],
-                "configuration": {"num_terms_to_measure": selection["num_terms"], "shots_per_group": selection["reference_shots"]},
-                "selection": selection,
             }
             f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
