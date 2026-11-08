@@ -32,3 +32,7 @@ PYTHON=/home/ayush268/.pyenv/versions/3.12.13/envs/qem_profiler-0.2/bin/python
 #$PYTHON scripts/experiments/motivational_exp.py --api-key "jaQTTX83G6fvZijDq6wYIqx5CErQc0g3p7EygNAqpcJx" --path-file "./experiments/programs_config.txt" --backend-name "ibm_marrakesh" --optimization --pna-runs --pna-post-runs --verbose --real
 
 #$PYTHON scripts/experiments/motivational_exp.py --api-key "jaQTTX83G6fvZijDq6wYIqx5CErQc0g3p7EygNAqpcJx" --path-file "./experiments/programs_config.txt" --backend-name "ibm_marrakesh" --optimization --pna-runs --verbose --real
+
+# End to End runs
+
+$PYTHON scripts/experiments/end_to_end_exp.py --api-key "DvKewx4RHn2Z0diHFI_3SR_24zCbvueRlY1VMtIi2ePG" --backend-name ibm_marrakesh --model-repetitions 3 --baseline-runs --basic-runs --basic-9-runs --basic-9-10-runs --verbose --real
