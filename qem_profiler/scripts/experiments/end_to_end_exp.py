@@ -22,26 +22,27 @@ Four runs, each profiled, separate the contributions of LLQM's optimizations:
     its actual total is recorded rather than forced.
   * Finding 9: the layout with the highest routed-circuit ESP among the
     candidates of ``qubit_selection.py`` and the default layout, CWA recorded.
-  * Finding 10: an offline cost-quality model, built from simulator runs over
-    ``model_layout_tiers`` layouts x ``model_term_budgets`` x
-    ``model_reference_shots`` before any run, and stored as its own file.
-    The best layout is matched to the model's closest layout (routed log-ESP and
-    CWA), and the cheapest configuration within ``fidelity_tolerance`` of that
-    layout's highest fidelity is chosen.
+  * Finding 10: an offline cost-quality model of the best layout, built from
+    simulator runs over ``model_term_budgets`` x ``model_reference_shots``
+    before any run and stored as its own file. The cheapest configuration
+    within ``fidelity_tolerance`` of the highest modeled fidelity is chosen.
+    basic_9 and basic_9_10 run on exactly the layout the model was built on.
   * Finding 11 (artifact freshness) is evaluated separately, not here.
 
 All preparation happens before the first run:
 
-  1. Layouts: the default and best layouts, plus the model's layouts spanning
-     good, intermediate and degraded calibration quality, scored once and saved
-     to ``layouts.json``. ``--layout-file`` reuses them.
-  2. Cost-quality model (no profiler): every configuration of every model layout
-     is run ``--model-repetitions`` times on a simulator of the device. The
-     propagation does not depend on the term or shot budget, so it runs once per
-     layout and every configuration of that layout measures cuts of the same
-     observable. Classical phases are metered separately from the simulator
-     execution. Saved to ``pna_cost_quality_model.json``; ``--model-file`` reuses
-     a stored one and ``--model-only`` stops after building it.
+  1. Layouts: the default and best layouts, scored once and saved to
+     ``layouts.json``. ``--layout-file`` reuses them, which is how the layout
+     stays frozen between the model build and later runs (e.g. on hardware).
+  2. Cost-quality model (no profiler): every configuration is run
+     ``--model-repetitions`` times on the best layout, on a simulator of the
+     device whose calibration snapshot is saved with the model. The
+     propagation does not depend on the term or shot budget, so it runs once and
+     every configuration measures cuts of the same observable. Classical phases
+     are metered separately from the simulator execution. Saved to
+     ``pna_cost_quality_model.json``; ``--model-file`` reuses a stored one and
+     ``--model-only`` stops after building it. A stored model must be of the
+     best layout being run, and in simulation of the same calibration snapshot.
   3. Configuration selection for ``basic_9_10``, saved to ``selection.json``.
 
 Then each run has its own section, as in ``motivational_exp.py``, enabled by its
@@ -230,8 +231,6 @@ precision_tier_fractions = (0.7, 0.2, 0.07)
 model_term_budgets = [100, 500, 2000]
 # Reference shots per measurement group: exact for vanilla, the tier allocation's anchor for optimized
 model_reference_shots = [512, 1024, 2048]
-# Layouts per calibration-quality tier, best tier first
-model_layout_tiers = {"good": 2, "intermediate": 2, "degraded": 2}
 # Repeated estimates of every configuration
 model_repetitions = 1
 # The PNA-pre variant the model describes: the one basic_9_10 runs
@@ -277,7 +276,7 @@ apikey_file = HOME + "/Github/xlab/llqm/apikey.json"
 output_dir_base = HOME + "/data/end_to_end_experiments"
 
 MODEL_FILE_NAME = "pna_cost_quality_model.json"
-MODEL_VERSION = 1
+MODEL_VERSION = 2
 
 ###
 # Temporary global variables
@@ -554,14 +553,12 @@ def layout_entry(backend_info, problem: GeneratedProblem, physical_qubits: list[
 
 
 def select_layouts(backend_info, problem: GeneratedProblem, args) -> dict:
-    """Score every candidate placement once, then pick the default, best and model layouts.
+    """Score every candidate placement once, then pick the default and best layouts.
 
     * default: the transpiler's own layout at optimization level 0.
     * best (finding 9): the highest routed-circuit ESP among qubit_selection's
-      candidates under the sampling-overhead cap and the default layout.
-    * model layouts (finding 10): ``model_layout_tiers`` placements at evenly
-      spaced routed log-ESP between the best placement and the worst one under
-      the cap, each on its own qubits, labelled by tier from the best end.
+      candidates under the sampling-overhead cap and the default layout. The
+      cost-quality model is built on it, and basic_9 and basic_9_10 run on it.
     """
     device = device_of(backend_info)
     errors = extract_device_errors(device).drop_couplings_above(args.max_coupling_error)
@@ -617,42 +614,6 @@ def select_layouts(backend_info, problem: GeneratedProblem, args) -> dict:
     if default_wins:
         logger.warning("The default layout has the highest routed ESP: basic_9 runs on the same layout as basic.")
 
-    # -- Model layouts (finding 10): an even spread of log ESP over what PNA can run on --
-    # Overhead need not fall in ESP order, so every placement's overhead is computed
-    # (one noise-model build each, no propagation or simulation) and the spread is
-    # taken over the placements under the cap.
-    start = time.perf_counter()
-    feasible = [i for i in range(len(scored)) if accepted(i)]
-    logger.warning(f"{len(feasible)} of {len(scored)} placements are under log10 gamma {args.max_log10_gamma} "
-                   f"({time.perf_counter() - start:.1f}s).")
-
-    log_esp = np.array([metrics.log_expected_success_probability for _, metrics in scored])
-    num_layouts = sum(model_layout_tiers.values())
-    targets = np.linspace(log_esp[feasible[0]], log_esp[feasible[-1]], num_layouts)
-    tiers = [tier for tier, count in model_layout_tiers.items() for _ in range(count)]
-
-    model_layouts, used = {}, set()
-    for k, (target, tier) in enumerate(zip(targets, tiers)):
-        unused = [i for i in feasible if frozenset(scored[i][0]) not in used]
-        if not unused:
-            raise ValueError(f"No unused placement under the overhead cap near log ESP {target:.3f}: "
-                             f"{num_layouts} layouts on distinct qubits need more candidates "
-                             f"(raise --max-candidates or --max-log10-gamma).")
-        index = min(unused, key=lambda i: abs(log_esp[i] - target))
-        used.add(frozenset(scored[index][0]))
-
-        layout_id = f"{tier}_{sum(t == tier for t in tiers[:k]) + 1}"
-        model_layouts[layout_id] = {
-            "tier": tier,
-            "target_log_esp": float(target),
-            "qubits": scored[index][0],
-            "routed_metrics": scored[index][1].to_dict(),
-            "sampling_overhead": overheads[tuple(scored[index][0])],
-        }
-        logger.warning(f"Model layout {layout_id} {scored[index][0]}: log ESP {log_esp[index]:.3f} "
-                       f"(target {target:.3f}), CWA {scored[index][1].circuit_weighted_avg_error:.4g}, "
-                       f"log10 gamma {overheads[tuple(scored[index][0])]['log10_gamma']:.2f}")
-
     return {
         "backend": getattr(device, "name", None),
         "circuit": problem.extra_params.get("name"),
@@ -664,10 +625,8 @@ def select_layouts(backend_info, problem: GeneratedProblem, args) -> dict:
         "max_coupling_error": args.max_coupling_error,
         "max_log10_gamma": args.max_log10_gamma,
         "placements_scored": len(scored),
-        "placements_under_cap": len(feasible),
         "best_layout_selection_seconds": selection_seconds,
         "layouts": {"default": default, "best": best},
-        "model_layouts": model_layouts,
     }
 
 
@@ -910,94 +869,93 @@ def run_model_configuration(sim_info, pinned: GeneratedProblem, variant: str, nu
 
 
 def build_model(backend_info, problem: GeneratedProblem, layout_record: dict, args, model_dir: str) -> dict:
-    """Run every configuration of every model layout on a simulator and assemble the model.
+    """Run every configuration on the best layout on a simulator and assemble the model.
 
-    Each configuration's runs are saved as soon as they finish, so an interrupted
-    build continues: a saved result is reused only when its fingerprint (circuit,
-    calibration, PNA setup and layout qubits) matches this build, and only its
-    missing repetitions are run. A saved result that does not match stops the build
-    rather than being mixed in or overwritten.
+    The layout and the simulator's calibration snapshot are frozen for the whole
+    build: both are part of the fingerprint saved with every result and with the
+    model. Each configuration's runs are saved as soon as they finish, so an
+    interrupted build continues: a saved result is reused only when its
+    fingerprint (circuit, calibration, PNA setup and layout qubits) matches this
+    build, and only its missing repetitions are run. A saved result that does not
+    match stops the build rather than being mixed in or overwritten.
     """
     sim_info = simulator_info(backend_info, f"aer_model_{args.backend_name}")
     device = device_of(backend_info)
-    fingerprint = model_fingerprint(problem, args.qasm_file, device, args.model_variant, args.seed_transpiler)
+    layout = layout_record["layouts"]["best"]
+    fingerprint = {
+        **model_fingerprint(problem, args.qasm_file, device, args.model_variant, args.seed_transpiler),
+        "qubits": layout["qubits"],
+    }
 
-    def check_reusable(path: str, stored: dict | None, expected: dict) -> None:
+    def check_reusable(path: str, stored: dict | None) -> None:
         if stored is None:
             raise ValueError(f"{path} has no fingerprint, so its settings are unknown; "
                              f"start a new run directory or remove it.")
-        mismatch = fingerprint_mismatch(stored, expected)
+        mismatch = fingerprint_mismatch(stored, fingerprint)
         if mismatch:
             raise ValueError(f"{path} was produced with different settings ({', '.join(mismatch)}); "
                              f"start a new run directory or remove it.")
 
-    configurations, layouts = [], {}
-    for layout_id, layout in layout_record["model_layouts"].items():
-        layout_fingerprint = {**fingerprint, "qubits": layout["qubits"]}
-        layout_dir = os.path.join(model_dir, layout_id)
-        os.makedirs(layout_dir, exist_ok=True)
-        propagation_file = os.path.join(layout_dir, "propagation.json")
-        propagation = None
-        if os.path.exists(propagation_file):
-            with open(propagation_file, "r") as f:
-                propagation = json.load(f)
-            check_reusable(propagation_file, propagation.get("fingerprint"), layout_fingerprint)
+    os.makedirs(model_dir, exist_ok=True)
+    propagation_file = os.path.join(model_dir, "propagation.json")
+    propagation = None
+    if os.path.exists(propagation_file):
+        with open(propagation_file, "r") as f:
+            propagation = json.load(f)
+        check_reusable(propagation_file, propagation.get("fingerprint"))
 
-        pinned = place(sim_info, problem, layout["qubits"], args.seed_transpiler)
-        cache: dict = {}
+    pinned = place(sim_info, problem, layout["qubits"], args.seed_transpiler)
+    cache: dict = {}
 
-        for num_terms in args.term_budgets:
-            for reference_shots in args.reference_shots:
-                config_dir = os.path.join(layout_dir, configuration_key(num_terms, reference_shots))
-                result_file = os.path.join(config_dir, "result.json")
-                label = f"{layout_id} terms={num_terms} shots/group={reference_shots}"
+    configurations = []
+    for num_terms in args.term_budgets:
+        for reference_shots in args.reference_shots:
+            config_dir = os.path.join(model_dir, configuration_key(num_terms, reference_shots))
+            result_file = os.path.join(config_dir, "result.json")
+            label = f"terms={num_terms} shots/group={reference_shots}"
 
-                runs = []
-                if os.path.exists(result_file):
-                    with open(result_file, "r") as f:
-                        saved = json.load(f)
-                    check_reusable(result_file, saved.get("fingerprint"), layout_fingerprint)
-                    runs = saved["runs"][:args.model_repetitions]
-                    logger.warning(f"Reusing {len(runs)} saved repetition(s) of {label} from {result_file}.")
+            runs = []
+            if os.path.exists(result_file):
+                with open(result_file, "r") as f:
+                    saved = json.load(f)
+                check_reusable(result_file, saved.get("fingerprint"))
+                runs = saved["runs"][:args.model_repetitions]
+                logger.warning(f"Reusing {len(runs)} saved repetition(s) of {label} from {result_file}.")
 
-                missing = args.model_repetitions - len(runs)
-                if missing > 0:
-                    logging.warning(f"Model run {label} ({missing} repetitions)...")
-                    new_runs, metered = run_model_configuration(
-                        sim_info, pinned, args.model_variant, num_terms, reference_shots,
-                        missing, cache, first_repetition=len(runs),
-                    )
-                    runs = runs + new_runs
-                    # The first propagation of the layout in this process; kept from an
-                    # earlier build of the same layout when that one already metered it
-                    if metered is not None and propagation is None:
-                        propagation = {**metered, "fingerprint": layout_fingerprint}
-                        with open(propagation_file, "w") as f:
-                            json.dump(propagation, f, indent=2)
+            missing = args.model_repetitions - len(runs)
+            if missing > 0:
+                logging.warning(f"Model run {label} ({missing} repetitions)...")
+                new_runs, metered = run_model_configuration(
+                    sim_info, pinned, args.model_variant, num_terms, reference_shots,
+                    missing, cache, first_repetition=len(runs),
+                )
+                runs = runs + new_runs
+                # The first propagation in this process; kept from an earlier build
+                # when that one already metered it
+                if metered is not None and propagation is None:
+                    propagation = {**metered, "fingerprint": fingerprint}
+                    with open(propagation_file, "w") as f:
+                        json.dump(propagation, f, indent=2)
 
-                    os.makedirs(config_dir, exist_ok=True)
-                    with open(result_file, "w") as f:
-                        f.write(jsonpickle.encode({"fingerprint": layout_fingerprint, "layout_id": layout_id,
-                                                   "num_terms": num_terms, "reference_shots": reference_shots,
-                                                   "runs": runs},
-                                                  unpicklable=False, keys=True, indent=4))  # type: ignore
+                os.makedirs(config_dir, exist_ok=True)
+                with open(result_file, "w") as f:
+                    f.write(jsonpickle.encode({"fingerprint": fingerprint, "num_terms": num_terms,
+                                               "reference_shots": reference_shots, "runs": runs},
+                                              unpicklable=False, keys=True, indent=4))  # type: ignore
 
-                configurations.append({
-                    "layout_id": layout_id,
-                    "num_terms": num_terms,
-                    "reference_shots": reference_shots,
-                    "result_file": os.path.relpath(result_file, model_dir),
-                    "runs": runs,
-                })
+            configurations.append({
+                "num_terms": num_terms,
+                "reference_shots": reference_shots,
+                "result_file": os.path.relpath(result_file, model_dir),
+                "runs": runs,
+            })
 
-        # Every result was reused but the propagation they shared is gone, so their cost is unknown
-        if propagation is None:
-            raise ValueError(f"{propagation_file} is missing while results of {layout_id} exist; "
-                             f"start a new run directory or remove {layout_dir}.")
-        layouts[layout_id] = {**layout, "propagation": propagation}
+    # Every result was reused but the propagation they shared is gone, so their cost is unknown
+    if propagation is None:
+        raise ValueError(f"{propagation_file} is missing while model results exist; "
+                         f"start a new run directory or remove {model_dir}.")
 
     for configuration in configurations:
-        propagation = layouts[configuration["layout_id"]]["propagation"]
         configuration["summary"] = summarize_configuration(
             configuration["runs"],
             {"wall_s": propagation["wall_s"], "cpu_s": propagation["cpu_s"] + propagation["children_cpu_s"]},
@@ -1031,31 +989,36 @@ def build_model(backend_info, problem: GeneratedProblem, layout_record: dict, ar
         "grid": {
             "term_budgets": args.term_budgets,
             "reference_shots": args.reference_shots,
-            "layout_tiers": model_layout_tiers,
             "repetitions": args.model_repetitions,
         },
-        "layout_features": ["log_expected_success_probability", "circuit_weighted_avg_error"],
-        "layouts": layouts,
+        "layout": {**layout, "propagation": propagation},
         "configurations": configurations,
     }
 
 
+def calibration_snapshot(device) -> dict | None:
+    """The device's full calibration, the snapshot the simulator's noise model is built from."""
+    try:
+        properties = device.properties()
+        return properties.to_dict() if properties is not None else None
+    except Exception:
+        logger.debug("No calibration on %s", device, exc_info=True)
+        return None
+
+
 def write_model_csv(model: dict, path: str) -> None:
     """One row per configuration, for a quick look at the model."""
+    layout = model["layout"]
     rows = []
     for configuration in model["configurations"]:
-        layout = model["layouts"][configuration["layout_id"]]
-        summary = configuration["summary"]
         rows.append({
-            "layout_id": configuration["layout_id"],
-            "tier": layout["tier"],
             "qubits": layout["qubits"],
             "log_esp": layout["routed_metrics"]["log_expected_success_probability"],
             "cwa": layout["routed_metrics"]["circuit_weighted_avg_error"],
             "log10_gamma": layout["sampling_overhead"]["log10_gamma"],
             "num_terms": configuration["num_terms"],
             "reference_shots": configuration["reference_shots"],
-            **{key: value for key, value in summary.items() if key != "classical_phases"},
+            **{key: value for key, value in configuration["summary"].items() if key != "classical_phases"},
         })
     fields = list(dict.fromkeys(key for row in rows for key in row))
     with open(path, "w", newline="") as f:
@@ -1064,28 +1027,17 @@ def write_model_csv(model: dict, path: str) -> None:
         writer.writerows(rows)
 
 
-def nearest_model_layout(model: dict, metrics: dict) -> tuple[str, dict[str, float]]:
-    """The model layout closest to a layout's routed-circuit metrics.
-
-    Euclidean distance over the model's layout features, each scaled by its spread
-    across the model's layouts so log-ESP and CWA weigh alike.
-    """
-    features = model["layout_features"]
-    points = {lid: np.array([layout["routed_metrics"][f] for f in features]) for lid, layout in model["layouts"].items()}
-    spread = np.std(np.stack(list(points.values())), axis=0)
-    spread[spread == 0.0] = 1.0
-    query = np.array([metrics[f] for f in features])
-    distances = {lid: float(np.linalg.norm((point - query) / spread)) for lid, point in points.items()}
-    return min(distances, key=distances.get), distances
-
-
 def select_configuration(model: dict, layout: dict, tolerance: float, cost_key: str) -> dict:
-    """The cheapest configuration within ``tolerance`` of the matched layout's highest mean fidelity.
+    """The cheapest configuration within ``tolerance`` of the model's highest mean fidelity.
 
+    The model is of one frozen layout, so it only configures a run on that layout.
     Ties on ``cost_key`` go to fewer measurement groups, then less classical CPU.
     """
-    layout_id, distances = nearest_model_layout(model, layout["routed_metrics"])
-    candidates = [c for c in model["configurations"] if c["layout_id"] == layout_id]
+    if model["layout"]["qubits"] != layout["qubits"]:
+        raise ValueError(f"The model is of layout {model['layout']['qubits']}, but the best layout is "
+                         f"{layout['qubits']}; pass the layouts.json the model was built with (--layout-file).")
+
+    candidates = model["configurations"]
     highest = max(c["summary"]["fidelity_mean"] for c in candidates)
     eligible = [c for c in candidates if c["summary"]["fidelity_mean"] >= highest - tolerance]
     chosen = min(eligible, key=lambda c: (
@@ -1100,10 +1052,7 @@ def select_configuration(model: dict, layout: dict, tolerance: float, cost_key: 
     return {
         "layout_qubits": layout["qubits"],
         "layout_metrics": layout["routed_metrics"],
-        "matched_model_layout": layout_id,
-        "matched_model_layout_qubits": model["layouts"][layout_id]["qubits"],
-        "exact_match": model["layouts"][layout_id]["qubits"] == layout["qubits"],
-        "distances": distances,
+        "model_calibration_last_update": model["calibration_last_update"],
         "fidelity_tolerance": tolerance,
         "cost_metric": cost_key,
         "highest_fidelity_mean": highest,
@@ -1266,8 +1215,7 @@ if __name__ == "__main__":
         with open(source_layout_file, "r") as f:
             layout_record = json.load(f)
         logger.warning(f"Reusing layouts from {source_layout_file}: default {layout_record['layouts']['default']['qubits']}, "
-                       f"best {layout_record['layouts']['best']['qubits']}, model "
-                       f"{ {lid: layout['qubits'] for lid, layout in layout_record['model_layouts'].items()} }")
+                       f"best {layout_record['layouts']['best']['qubits']}")
 
         if layout_record["num_qubits"] != problem.circuit.num_qubits:
             raise ValueError(f"{source_layout_file} is for a {layout_record['num_qubits']}-qubit circuit, "
@@ -1278,7 +1226,7 @@ if __name__ == "__main__":
             logger.warning(f"{source_layout_file} was scored with seed_transpiler={layout_record['seed_transpiler']}, "
                            f"running with {args.seed_transpiler}: the router may not land where it was scored.")
     else:
-        logging.warning("Selecting the default, best and model layouts...")
+        logging.warning("Selecting the default and best layouts...")
         layout_record = select_layouts(backend_info, problem, args)
 
     # Every run directory carries the layouts it ran on
@@ -1301,21 +1249,27 @@ if __name__ == "__main__":
                        f"{len(model['configurations'])} configurations).")
         if model.get("version") != MODEL_VERSION:
             raise ValueError(f"{args.model_file} is model version {model.get('version')}, expected {MODEL_VERSION}.")
-        # The model is built offline and reused, possibly on hardware later, so its
-        # backend, calibration and seed may differ (the best layout is matched to it by
-        # its metrics); the circuit and the PNA setup basic_9_10 runs may not.
+        # The model is of the frozen best layout and the calibration snapshot it was
+        # built on. The circuit, the PNA setup basic_9_10 runs and the layout must
+        # match; in simulation so must the snapshot, so the runs see the model's noise.
+        # Hardware cannot be frozen, so there the device and its calibration may have
+        # moved on since the model was built.
         if model.get("fingerprint") is None:
             raise ValueError(f"{args.model_file} has no fingerprint, so what it describes is unknown; rebuild it.")
-        expected = model_fingerprint(problem, args.qasm_file, device_of(backend_info), "optimized", args.seed_transpiler)
+        expected = {
+            **model_fingerprint(problem, args.qasm_file, device_of(backend_info), "optimized", args.seed_transpiler),
+            "qubits": layout_record["layouts"]["best"]["qubits"],
+        }
         mismatch = fingerprint_mismatch(model.get("fingerprint"), expected)
-        drift = {"backend", "calibration_last_update", "seed_transpiler"}
+        drift = {"backend", "calibration_last_update"} if args.real else set()
         if set(mismatch) - drift:
             raise ValueError(f"{args.model_file} does not describe this experiment ({', '.join(sorted(set(mismatch) - drift))} "
-                             f"differ); basic_9_10 runs optimized PNA-pre on {problem.extra_params.get('name')}.")
+                             f"differ); basic_9_10 runs optimized PNA-pre on {problem.extra_params.get('name')} "
+                             f"on layout {expected['qubits']} (pass the model's layouts.json with --layout-file).")
         if mismatch:
             logger.warning(f"{args.model_file} was built with a different {', '.join(mismatch)}.")
     elif needs_model:
-        logging.warning(f"Building the cost-quality model: {len(layout_record['model_layouts'])} layouts x "
+        logging.warning(f"Building the cost-quality model on the best layout {layout_record['layouts']['best']['qubits']}: "
                         f"{len(args.term_budgets)} term budgets x {len(args.reference_shots)} reference shots, "
                         f"{args.model_repetitions} repetitions each...")
         start = time.perf_counter()
@@ -1323,6 +1277,13 @@ if __name__ == "__main__":
         model["build_seconds"] = time.perf_counter() - start
 
         model_out = args.model_out or os.path.join(output_base_dir, MODEL_FILE_NAME)
+
+        # The calibration snapshot the simulator's noise model was built from, kept with the model
+        snapshot_file = os.path.splitext(model_out)[0] + "_calibration.json"
+        with open(snapshot_file, "w") as f:
+            json.dump(calibration_snapshot(device_of(backend_info)), f, indent=2, default=str)
+        model["calibration_snapshot_file"] = os.path.basename(snapshot_file)
+
         with open(model_out, "w") as f:
             f.write(jsonpickle.encode(model, unpicklable=False, keys=True, indent=4))  # type: ignore
         write_model_csv(model, os.path.splitext(model_out)[0] + ".csv")
@@ -1343,8 +1304,7 @@ if __name__ == "__main__":
         with open(os.path.join(output_base_dir, "selection.json"), "w") as f:
             json.dump(selection, f, indent=2)
         logger.warning(
-            f"Finding 10: best layout matched to model layout {selection['matched_model_layout']} "
-            f"(exact: {selection['exact_match']}); chose terms={selection['num_terms']}, "
+            f"Finding 10: on the best layout {selection['layout_qubits']}, chose terms={selection['num_terms']}, "
             f"shots/group={selection['reference_shots']} out of {len(selection['eligible'])} eligible "
             f"(highest mean fidelity {selection['highest_fidelity_mean']:.4f})."
         )
