@@ -21,7 +21,11 @@ Four runs, each profiled, separate the contributions of LLQM's optimizations:
     PNA derives its tier precisions from it with its own allocation policy, so
     its actual total is recorded rather than forced.
   * Finding 9: the layout with the highest routed-circuit ESP among the
-    candidates of ``qubit_selection.py`` and the default layout, CWA recorded.
+    candidates of ``qubit_selection.py`` and the transpiler's own layout, every
+    candidate compiled at ``best_layout_optimization_level`` (3), CWA recorded.
+    basic_9, basic_9_10 and the model are compiled at that level too; baseline
+    and basic stay at level 0, so finding 9's gain includes level 3's gate
+    optimization as well as its layout.
   * Finding 10: an offline cost-quality model of the best layout, built from
     simulator runs over ``model_term_budgets`` x ``model_reference_shots``
     before any run and stored as its own file. The cheapest configuration
@@ -237,7 +241,7 @@ model_repetitions = 1
 # The PNA-pre variant the model describes: the one basic_9_10 runs
 model_variant = "optimized"
 # A configuration is eligible within this much of the layout's highest mean fidelity
-fidelity_tolerance = 0.05
+fidelity_tolerance = 0.01
 # Among the eligible configurations the cheapest by this summary field wins
 cost_metric = "executed_shots_mitigated_mean"
 
@@ -247,6 +251,12 @@ cost_metric = "executed_shots_mitigated_mean"
 
 # Optimization level 0 keeps the pinned layout and the mirror (U, barrier, U^dagger)
 optimization_level = 0
+# The runs with finding 9, and the model built for them, are compiled at level 3 instead:
+# its noise-aware layout joins the layout candidates, and every candidate is scored as
+# level 3 compiles it. Level 3 also optimizes the gates themselves, so basic_9 against
+# basic measures the layout and the compiler's optimization together. The barrier of the
+# mirror keeps U and U^dagger from cancelling.
+best_layout_optimization_level = 3
 # Same seed for the layout search and the runs, so the router lands where it was scored
 seed_transpiler = 0
 # Couplings above this 2q error are broken rather than bad; see DeviceErrors.drop_couplings_above
@@ -475,8 +485,9 @@ def simulator_info(backend_info, name: str):
     )
 
 
-def place(backend_info, problem: GeneratedProblem, physical_qubits: list[int] | None, seed: int) -> GeneratedProblem:
-    """Transpile the problem onto the given physical qubits (None: the transpiler's own) and map its observable.
+def place(backend_info, problem: GeneratedProblem, physical_qubits: list[int] | None, seed: int,
+          level: int = optimization_level) -> GeneratedProblem:
+    """Transpile the problem at ``level`` onto the given physical qubits (None: the transpiler's own) and map its observable.
 
     Transpiled against the calibrated device, so under Aer the circuit carries the
     device's qubit indices and the device noise model hits the chosen qubits (the
@@ -486,7 +497,7 @@ def place(backend_info, problem: GeneratedProblem, physical_qubits: list[int] | 
     """
     pm = generate_preset_pass_manager(
         backend=device_of(backend_info),
-        optimization_level=optimization_level,
+        optimization_level=level,
         initial_layout=list(physical_qubits) if physical_qubits is not None else None,
         seed_transpiler=seed,
     )
@@ -513,16 +524,17 @@ def place(backend_info, problem: GeneratedProblem, physical_qubits: list[int] | 
     return pinned
 
 
-def routed_metrics(device, problem: GeneratedProblem, physical_qubits: list[int] | None, seed: int) -> dict:
+def routed_metrics(device, problem: GeneratedProblem, physical_qubits: list[int] | None, seed: int,
+                   level: int = optimization_level) -> dict:
     """ESP and CWA of the measured circuit routed onto a placement, as qubit_selection scores it.
 
-    Measured, so readout error counts, and with the run's pass manager and seed.
+    Measured, so readout error counts, and with the run's pass manager (``level``) and seed.
     """
     measured = problem.circuit.copy()
     measured.measure_all()
     pm = generate_preset_pass_manager(
         backend=device,
-        optimization_level=optimization_level,
+        optimization_level=level,
         initial_layout=list(physical_qubits) if physical_qubits is not None else None,
         seed_transpiler=seed,
     )
@@ -541,14 +553,15 @@ def sampling_overhead(backend_info, pinned: GeneratedProblem) -> dict:
 
 
 def layout_entry(backend_info, problem: GeneratedProblem, physical_qubits: list[int] | None,
-                 metrics: dict | None, seed: int, **extra) -> dict:
-    """Record of one layout: its placement, routed-circuit metrics and PNA sampling overhead."""
-    pinned = place(backend_info, problem, physical_qubits, seed)
+                 metrics: dict | None, seed: int, level: int = optimization_level, **extra) -> dict:
+    """Record of one layout: its placement and level, routed-circuit metrics and PNA sampling overhead."""
+    pinned = place(backend_info, problem, physical_qubits, seed, level)
     return {
         **extra,
         "qubits": pinned.extra_params["initial_layout"],
+        "optimization_level": level,
         "routed_metrics": (metrics if metrics is not None
-                           else routed_metrics(device_of(backend_info), problem, physical_qubits, seed)),
+                           else routed_metrics(device_of(backend_info), problem, physical_qubits, seed, level)),
         "sampling_overhead": sampling_overhead(backend_info, pinned),
     }
 
@@ -556,10 +569,11 @@ def layout_entry(backend_info, problem: GeneratedProblem, physical_qubits: list[
 def select_layouts(backend_info, problem: GeneratedProblem, args) -> dict:
     """Score every candidate placement once, then pick the default and best layouts.
 
-    * default: the transpiler's own layout at optimization level 0.
-    * best (finding 9): the highest routed-circuit ESP among qubit_selection's
-      candidates and the default layout that satisfy the sampling-overhead cap. The
-      cost-quality model is built on it, and basic_9 and basic_9_10 run on it.
+    * default: the transpiler's own layout at optimization level 0, for baseline and basic.
+    * best (finding 9): the highest routed-circuit ESP, every candidate compiled at
+      ``best_layout_optimization_level``, among qubit_selection's candidates and that
+      level's own (noise-aware) layout that satisfy the sampling-overhead cap. The
+      cost-quality model is built on it, and basic_9 and basic_9_10 run on it, at that level.
     """
     device = device_of(backend_info)
     errors = extract_device_errors(device).drop_couplings_above(args.max_coupling_error)
@@ -570,7 +584,7 @@ def select_layouts(backend_info, problem: GeneratedProblem, args) -> dict:
     start = time.perf_counter()
     scored = score_placements_for_circuit(
         errors, measured, device,
-        optimization_level=optimization_level,
+        optimization_level=best_layout_optimization_level,
         seed_transpiler=args.seed_transpiler,
         max_candidates=args.max_candidates,
     )
@@ -581,45 +595,52 @@ def select_layouts(backend_info, problem: GeneratedProblem, args) -> dict:
     def accepted(index: int) -> bool:
         order = tuple(scored[index][0])
         if order not in overheads:
-            overheads[order] = sampling_overhead(backend_info, place(backend_info, problem, list(order), args.seed_transpiler))
+            overheads[order] = sampling_overhead(backend_info, place(backend_info, problem, list(order), args.seed_transpiler,
+                                                                     best_layout_optimization_level))
             logger.info(f"Placement {list(order)}: log ESP {scored[index][1].log_expected_success_probability:.3f}, "
                         f"log10 gamma {overheads[order]['log10_gamma']:.2f}")
         return overheads[order]["log10_gamma"] <= args.max_log10_gamma
 
-    # -- Best layout (finding 9): the first placement PNA can run on, against the default --
-    start = time.perf_counter()
+    # -- Default layout (baseline and basic): the transpiler's own at level 0 --
     default = layout_entry(backend_info, problem, None, None, args.seed_transpiler, strategy="default")
-    default_eligible = default["sampling_overhead"]["log10_gamma"] <= args.max_log10_gamma
+
+    # -- Best layout (finding 9): the first placement PNA can run on, against the transpiler's own at the same level --
+    start = time.perf_counter()
+    level = best_layout_optimization_level
+    # Scored pinned to the qubits the transpiler chose, as the runs on it will be compiled
+    own = place(backend_info, problem, None, args.seed_transpiler, level).extra_params["initial_layout"]
+    transpiler_choice = layout_entry(backend_info, problem, own, None, args.seed_transpiler, level,
+                                     strategy=f"transpiler_level_{level}")
+    transpiler_eligible = transpiler_choice["sampling_overhead"]["log10_gamma"] <= args.max_log10_gamma
     first = next((i for i in range(len(scored)) if accepted(i)), None)
-    if first is None and not default_eligible:
-        raise ValueError(f"Neither the default layout nor any of the {len(scored)} candidate placements "
-                         f"satisfies the log10 gamma cap of {args.max_log10_gamma}.")
+    if first is None and not transpiler_eligible:
+        raise ValueError(f"Neither the level-{level} transpiler's layout nor any of the {len(scored)} candidate "
+                         f"placements satisfies the log10 gamma cap of {args.max_log10_gamma}.")
 
     candidate = (layout_entry(backend_info, problem, scored[first][0], scored[first][1].to_dict(),
-                              args.seed_transpiler, strategy="highest_routed_esp")
+                              args.seed_transpiler, level, strategy="highest_routed_esp")
                  if first is not None else None)
-    default_wins = default_eligible and (
-        candidate is None or default["routed_metrics"]["log_expected_success_probability"]
+    transpiler_wins = transpiler_eligible and (
+        candidate is None or transpiler_choice["routed_metrics"]["log_expected_success_probability"]
         >= candidate["routed_metrics"]["log_expected_success_probability"]
     )
-    best = {**(default if default_wins else candidate), "strategy": "default" if default_wins else "highest_routed_esp"}
+    best = transpiler_choice if transpiler_wins else candidate
     selection_seconds = time.perf_counter() - start + scoring_seconds
 
     logger.warning(
-        f"Default layout {default['qubits']}: log ESP {default['routed_metrics']['log_expected_success_probability']:.3f}, "
+        f"Default layout {default['qubits']} (level {optimization_level}): log ESP {default['routed_metrics']['log_expected_success_probability']:.3f}, "
         f"CWA {default['routed_metrics']['circuit_weighted_avg_error']:.4g}, "
         f"log10 gamma {default['sampling_overhead']['log10_gamma']:.2f}"
     )
     logger.warning(
-        f"Best layout {best['qubits']} ({best['strategy']}): "
+        f"Best layout {best['qubits']} ({best['strategy']}, level {level}): "
         f"log ESP {best['routed_metrics']['log_expected_success_probability']:.3f}, "
         f"CWA {best['routed_metrics']['circuit_weighted_avg_error']:.4g}, "
         f"log10 gamma {best['sampling_overhead']['log10_gamma']:.2f} "
         f"({len(scored)} placements scored, {selection_seconds:.1f}s)"
     )
-    if default_wins:
-        logger.warning("The default layout has the highest routed ESP among feasible layouts: "
-                       "basic_9 runs on the same layout as basic.")
+    if transpiler_wins:
+        logger.warning(f"The level-{level} transpiler's own layout has the highest routed ESP among feasible layouts.")
 
     return {
         "backend": getattr(device, "name", None),
@@ -627,7 +648,6 @@ def select_layouts(backend_info, problem: GeneratedProblem, args) -> dict:
         "num_qubits": problem.circuit.num_qubits,
         "selected_at": datetime.now().isoformat(),
         "calibration_last_update": calibration_last_update(device),
-        "optimization_level": optimization_level,
         "seed_transpiler": args.seed_transpiler,
         "max_coupling_error": args.max_coupling_error,
         "max_log10_gamma": args.max_log10_gamma,
@@ -800,7 +820,8 @@ def summarize_configuration(repetitions: list[dict], propagation: dict) -> dict:
     }
 
 
-def model_fingerprint(problem: GeneratedProblem, qasm_file: str, device, variant: str, seed: int) -> dict:
+def model_fingerprint(problem: GeneratedProblem, qasm_file: str, device, variant: str, seed: int,
+                      level: int = best_layout_optimization_level) -> dict:
     """Everything a model run's result depends on besides its layout and configuration.
 
     Saved with every model result and with the model, and checked before either is
@@ -819,7 +840,7 @@ def model_fingerprint(problem: GeneratedProblem, qasm_file: str, device, variant
         "max_obs_terms": max_obs_terms,
         "precision_tier_fractions": list(precision_tier_fractions) if variant == "optimized" else [],
         "noise_model_source": PNAConfig().noise_model_source,
-        "optimization_level": optimization_level,
+        "optimization_level": level,
         "seed_transpiler": seed,
     }
 
@@ -911,7 +932,7 @@ def build_model(backend_info, problem: GeneratedProblem, layout_record: dict, ar
             propagation = json.load(f)
         check_reusable(propagation_file, propagation.get("fingerprint"))
 
-    pinned = place(sim_info, problem, layout["qubits"], args.seed_transpiler)
+    pinned = place(sim_info, problem, layout["qubits"], args.seed_transpiler, layout["optimization_level"])
     cache: dict = {}
 
     configurations = []
@@ -990,7 +1011,7 @@ def build_model(backend_info, problem: GeneratedProblem, layout_record: dict, ar
             "max_err_terms": max_err_terms,
             "max_obs_terms": max_obs_terms,
             "precision_tier_fractions": list(precision_tier_fractions) if args.model_variant == "optimized" else [],
-            "optimization_level": optimization_level,
+            "optimization_level": best_layout_optimization_level,
             "seed_transpiler": args.seed_transpiler,
         },
         "grid": {
@@ -1229,6 +1250,12 @@ if __name__ == "__main__":
                              f"not {problem.circuit.num_qubits}.")
         if layout_record.get("backend") not in (None, args.backend_name):
             logger.warning(f"{source_layout_file} was selected on {layout_record['backend']}, running on {args.backend_name}.")
+        # The best layout is scored, and its runs and model compiled, at one level; a record
+        # selected at another would pin these runs to a layout chosen for a different circuit
+        if layout_record["layouts"]["best"].get("optimization_level") != best_layout_optimization_level:
+            raise ValueError(f"{source_layout_file}'s best layout was selected at optimization level "
+                             f"{layout_record['layouts']['best'].get('optimization_level', optimization_level)}, "
+                             f"not {best_layout_optimization_level}; select the layouts again.")
         if layout_record.get("seed_transpiler") not in (None, args.seed_transpiler):
             logger.warning(f"{source_layout_file} was scored with seed_transpiler={layout_record['seed_transpiler']}, "
                            f"running with {args.seed_transpiler}: the router may not land where it was scored.")
@@ -1321,7 +1348,8 @@ if __name__ == "__main__":
     if args.baseline_runs or args.basic_runs:
         pinned_problems["default"] = place(backend_info, problem, layout_record["layouts"]["default"]["qubits"], args.seed_transpiler)
     if args.basic_9_runs or args.basic_9_10_runs:
-        pinned_problems["best"] = place(backend_info, problem, layout_record["layouts"]["best"]["qubits"], args.seed_transpiler)
+        pinned_problems["best"] = place(backend_info, problem, layout_record["layouts"]["best"]["qubits"], args.seed_transpiler,
+                                        best_layout_optimization_level)
 
 
     ################################################################################################################
