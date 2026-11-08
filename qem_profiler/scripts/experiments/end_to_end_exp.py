@@ -55,6 +55,7 @@ import atexit
 import contextlib
 import csv
 import dataclasses
+import hashlib
 import json
 import math
 import os
@@ -617,31 +618,27 @@ def select_layouts(backend_info, problem: GeneratedProblem, args) -> dict:
         logger.warning("The default layout has the highest routed ESP: basic_9 runs on the same layout as basic.")
 
     # -- Model layouts (finding 10): an even spread of log ESP over what PNA can run on --
-    # Overhead grows as ESP falls, so the last placement under the cap is found by
-    # bisection; every pick is still checked against the cap on its own.
-    lo, hi = first, len(scored) - 1
-    if not accepted(hi):
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            if accepted(mid):
-                lo = mid
-            else:
-                hi = mid
-        hi = lo
+    # Overhead need not fall in ESP order, so every placement's overhead is computed
+    # (one noise-model build each, no propagation or simulation) and the spread is
+    # taken over the placements under the cap.
+    start = time.perf_counter()
+    feasible = [i for i in range(len(scored)) if accepted(i)]
+    logger.warning(f"{len(feasible)} of {len(scored)} placements are under log10 gamma {args.max_log10_gamma} "
+                   f"({time.perf_counter() - start:.1f}s).")
 
     log_esp = np.array([metrics.log_expected_success_probability for _, metrics in scored])
     num_layouts = sum(model_layout_tiers.values())
-    targets = np.linspace(log_esp[first], log_esp[hi], num_layouts)
+    targets = np.linspace(log_esp[feasible[0]], log_esp[feasible[-1]], num_layouts)
     tiers = [tier for tier, count in model_layout_tiers.items() for _ in range(count)]
 
     model_layouts, used = {}, set()
     for k, (target, tier) in enumerate(zip(targets, tiers)):
-        nearest = sorted(range(first, hi + 1), key=lambda i: abs(log_esp[i] - target))
-        index = next((i for i in nearest if frozenset(scored[i][0]) not in used and accepted(i)), None)
-        if index is None:
+        unused = [i for i in feasible if frozenset(scored[i][0]) not in used]
+        if not unused:
             raise ValueError(f"No unused placement under the overhead cap near log ESP {target:.3f}: "
                              f"{num_layouts} layouts on distinct qubits need more candidates "
                              f"(raise --max-candidates or --max-log10-gamma).")
+        index = min(unused, key=lambda i: abs(log_esp[i] - target))
         used.add(frozenset(scored[index][0]))
 
         layout_id = f"{tier}_{sum(t == tier for t in tiers[:k]) + 1}"
@@ -667,7 +664,7 @@ def select_layouts(backend_info, problem: GeneratedProblem, args) -> dict:
         "max_coupling_error": args.max_coupling_error,
         "max_log10_gamma": args.max_log10_gamma,
         "placements_scored": len(scored),
-        "placements_under_cap_range": [first, hi],
+        "placements_under_cap": len(feasible),
         "best_layout_selection_seconds": selection_seconds,
         "layouts": {"default": default, "best": best},
         "model_layouts": model_layouts,
@@ -837,12 +834,44 @@ def summarize_configuration(repetitions: list[dict], propagation: dict) -> dict:
     }
 
 
+def model_fingerprint(problem: GeneratedProblem, qasm_file: str, device, variant: str, seed: int) -> dict:
+    """Everything a model run's result depends on besides its layout and configuration.
+
+    Saved with every model result and with the model, and checked before either is
+    reused, so a resumed build or a loaded model never mixes in runs of a different
+    circuit, calibration or PNA setup.
+    """
+    with open(qasm_file, "rb") as f:
+        circuit_sha256 = hashlib.sha256(f.read()).hexdigest()
+    return {
+        "circuit": problem.extra_params.get("name"),
+        "circuit_sha256": circuit_sha256,
+        "backend": getattr(device, "name", None),
+        "calibration_last_update": calibration_last_update(device),
+        "variant": variant,
+        "max_err_terms": max_err_terms,
+        "max_obs_terms": max_obs_terms,
+        "precision_tier_fractions": list(precision_tier_fractions) if variant == "optimized" else [],
+        "noise_model_source": PNAConfig().noise_model_source,
+        "optimization_level": optimization_level,
+        "seed_transpiler": seed,
+    }
+
+
+def fingerprint_mismatch(stored: dict | None, expected: dict) -> list[str]:
+    """Keys whose stored value differs from the expected one (every key when nothing was stored)."""
+    if stored is None:
+        return sorted(expected)
+    return sorted(key for key in expected if stored.get(key) != expected[key])
+
+
 def run_model_configuration(sim_info, pinned: GeneratedProblem, variant: str, num_terms: int,
-                            reference_shots: int, repetitions: int, cache: dict) -> tuple[list[dict], dict | None]:
+                            reference_shots: int, repetitions: int, cache: dict,
+                            first_repetition: int = 0) -> tuple[list[dict], dict | None]:
     """Repeated runs of one configuration; returns them and the propagation, if this call metered it."""
     runs, propagation = [], None
     problem = with_shots(pinned, reference_shots)
-    for repetition in range(repetitions):
+    for repetition in range(first_repetition, first_repetition + repetitions):
         technique = MODEL_TECHNIQUES[variant](sim_info, technique_config_for(variant, num_terms), propagation_cache=cache)
 
         start = time.perf_counter()
@@ -883,14 +912,28 @@ def run_model_configuration(sim_info, pinned: GeneratedProblem, variant: str, nu
 def build_model(backend_info, problem: GeneratedProblem, layout_record: dict, args, model_dir: str) -> dict:
     """Run every configuration of every model layout on a simulator and assemble the model.
 
-    Each configuration's runs are saved as soon as they finish, and a configuration
-    with a saved result is not run again, so an interrupted build continues.
+    Each configuration's runs are saved as soon as they finish, so an interrupted
+    build continues: a saved result is reused only when its fingerprint (circuit,
+    calibration, PNA setup and layout qubits) matches this build, and only its
+    missing repetitions are run. A saved result that does not match stops the build
+    rather than being mixed in or overwritten.
     """
     sim_info = simulator_info(backend_info, f"aer_model_{args.backend_name}")
     device = device_of(backend_info)
+    fingerprint = model_fingerprint(problem, args.qasm_file, device, args.model_variant, args.seed_transpiler)
+
+    def check_reusable(path: str, stored: dict | None, expected: dict) -> None:
+        if stored is None:
+            raise ValueError(f"{path} has no fingerprint, so its settings are unknown; "
+                             f"start a new run directory or remove it.")
+        mismatch = fingerprint_mismatch(stored, expected)
+        if mismatch:
+            raise ValueError(f"{path} was produced with different settings ({', '.join(mismatch)}); "
+                             f"start a new run directory or remove it.")
 
     configurations, layouts = [], {}
     for layout_id, layout in layout_record["model_layouts"].items():
+        layout_fingerprint = {**fingerprint, "qubits": layout["qubits"]}
         layout_dir = os.path.join(model_dir, layout_id)
         os.makedirs(layout_dir, exist_ok=True)
         propagation_file = os.path.join(layout_dir, "propagation.json")
@@ -898,6 +941,7 @@ def build_model(backend_info, problem: GeneratedProblem, layout_record: dict, ar
         if os.path.exists(propagation_file):
             with open(propagation_file, "r") as f:
                 propagation = json.load(f)
+            check_reusable(propagation_file, propagation.get("fingerprint"), layout_fingerprint)
 
         pinned = place(sim_info, problem, layout["qubits"], args.seed_transpiler)
         cache: dict = {}
@@ -908,27 +952,34 @@ def build_model(backend_info, problem: GeneratedProblem, layout_record: dict, ar
                 result_file = os.path.join(config_dir, "result.json")
                 label = f"{layout_id} terms={num_terms} shots/group={reference_shots}"
 
+                runs = []
                 if os.path.exists(result_file):
-                    logger.warning(f"Skipping {label}: {result_file} exists.")
                     with open(result_file, "r") as f:
-                        runs = json.load(f)["runs"]
-                else:
-                    logging.warning(f"Model run {label} ({args.model_repetitions} repetitions)...")
-                    runs, metered = run_model_configuration(
+                        saved = json.load(f)
+                    check_reusable(result_file, saved.get("fingerprint"), layout_fingerprint)
+                    runs = saved["runs"][:args.model_repetitions]
+                    logger.warning(f"Reusing {len(runs)} saved repetition(s) of {label} from {result_file}.")
+
+                missing = args.model_repetitions - len(runs)
+                if missing > 0:
+                    logging.warning(f"Model run {label} ({missing} repetitions)...")
+                    new_runs, metered = run_model_configuration(
                         sim_info, pinned, args.model_variant, num_terms, reference_shots,
-                        args.model_repetitions, cache,
+                        missing, cache, first_repetition=len(runs),
                     )
+                    runs = runs + new_runs
                     # The first propagation of the layout in this process; kept from an
                     # earlier build of the same layout when that one already metered it
                     if metered is not None and propagation is None:
-                        propagation = metered
+                        propagation = {**metered, "fingerprint": layout_fingerprint}
                         with open(propagation_file, "w") as f:
                             json.dump(propagation, f, indent=2)
 
                     os.makedirs(config_dir, exist_ok=True)
                     with open(result_file, "w") as f:
-                        f.write(jsonpickle.encode({"layout_id": layout_id, "num_terms": num_terms,
-                                                   "reference_shots": reference_shots, "runs": runs},
+                        f.write(jsonpickle.encode({"fingerprint": layout_fingerprint, "layout_id": layout_id,
+                                                   "num_terms": num_terms, "reference_shots": reference_shots,
+                                                   "runs": runs},
                                                   unpicklable=False, keys=True, indent=4))  # type: ignore
 
                 configurations.append({
@@ -939,6 +990,10 @@ def build_model(backend_info, problem: GeneratedProblem, layout_record: dict, ar
                     "runs": runs,
                 })
 
+        # Every result was reused but the propagation they shared is gone, so their cost is unknown
+        if propagation is None:
+            raise ValueError(f"{propagation_file} is missing while results of {layout_id} exist; "
+                             f"start a new run directory or remove {layout_dir}.")
         layouts[layout_id] = {**layout, "propagation": propagation}
 
     for configuration in configurations:
@@ -964,6 +1019,8 @@ def build_model(backend_info, problem: GeneratedProblem, layout_record: dict, ar
         "circuit": problem.extra_params.get("name"),
         "num_qubits": problem.circuit.num_qubits,
         "variant": args.model_variant,
+        # Checked when the model is loaded with --model-file
+        "fingerprint": fingerprint,
         "fixed": {
             "max_err_terms": max_err_terms,
             "max_obs_terms": max_obs_terms,
@@ -1073,7 +1130,7 @@ def parse_args():
     parser.add_argument("--layout-file", type=str, default=None, help="layouts.json of an earlier run, to reuse its layouts instead of selecting new ones.")
     parser.add_argument("--model-file", type=str, default=None, help="A stored cost-quality model to use instead of building one.")
     parser.add_argument("--model-out", type=str, default=None, help=f"Where to write the built model (default: <run dir>/{MODEL_FILE_NAME}).")
-    parser.add_argument("--model-only", action="store_true", default=False, help="Select the layouts and build the model, but run no arm.")
+    parser.add_argument("--model-only", action="store_true", default=False, help="Select the layouts and build the model, but do no end-to-end run.")
     parser.add_argument("--model-repetitions", type=int, default=model_repetitions, help="Repeated estimates of every model configuration.")
     parser.add_argument("--model-variant", type=str, choices=list(MODEL_TECHNIQUES), default=model_variant, help="PNA-pre variant the model runs.")
     parser.add_argument("--term-budgets", type=int, nargs="+", default=model_term_budgets, help="Model grid: measured terms.")
@@ -1121,8 +1178,13 @@ if __name__ == "__main__":
     logger.info(f"Logging to file: {log_file}")
     logger.info(f"Output directory: {output_base_dir}")
 
+    # The API key is a credential, so it never reaches the run directory
     with open(os.path.join(output_base_dir, "arguments.json"), "w") as f:
-        json.dump(vars(args), f, indent=2)
+        json.dump({**vars(args), "api_key": "<redacted>" if args.api_key else None}, f, indent=2)
+
+    # basic_9_10 runs optimized PNA-pre, so the model it is configured from must describe that variant
+    if args.basic_9_10_runs and not args.model_file and args.model_variant != "optimized":
+        sys.exit(f"--basic-9-10-runs needs a model of optimized PNA-pre, not --model-variant {args.model_variant}.")
 
     # Load the API key (without one, the simulator falls back to the bundled fake device)
     token = ""
@@ -1225,7 +1287,7 @@ if __name__ == "__main__":
 
 
     ###
-    # Preparation 2: Cost-quality model (before any arm, so the baseline runs after it too)
+    # Preparation 2: Cost-quality model (before any run, so the baseline runs after it too)
     ###
 
     model = None
@@ -1239,10 +1301,19 @@ if __name__ == "__main__":
                        f"{len(model['configurations'])} configurations).")
         if model.get("version") != MODEL_VERSION:
             raise ValueError(f"{args.model_file} is model version {model.get('version')}, expected {MODEL_VERSION}.")
-        if model["circuit"] != problem.extra_params.get("name") or model["num_qubits"] != problem.circuit.num_qubits:
-            raise ValueError(f"{args.model_file} models {model['circuit']}, not {problem.extra_params.get('name')}.")
-        if model["variant"] != "optimized":
-            logger.warning(f"The model describes {model['variant']} PNA-pre, basic_9_10 runs optimized PNA-pre.")
+        # The model is built offline and reused, possibly on hardware later, so its
+        # backend, calibration and seed may differ (the best layout is matched to it by
+        # its metrics); the circuit and the PNA setup basic_9_10 runs may not.
+        if model.get("fingerprint") is None:
+            raise ValueError(f"{args.model_file} has no fingerprint, so what it describes is unknown; rebuild it.")
+        expected = model_fingerprint(problem, args.qasm_file, device_of(backend_info), "optimized", args.seed_transpiler)
+        mismatch = fingerprint_mismatch(model.get("fingerprint"), expected)
+        drift = {"backend", "calibration_last_update", "seed_transpiler"}
+        if set(mismatch) - drift:
+            raise ValueError(f"{args.model_file} does not describe this experiment ({', '.join(sorted(set(mismatch) - drift))} "
+                             f"differ); basic_9_10 runs optimized PNA-pre on {problem.extra_params.get('name')}.")
+        if mismatch:
+            logger.warning(f"{args.model_file} was built with a different {', '.join(mismatch)}.")
     elif needs_model:
         logging.warning(f"Building the cost-quality model: {len(layout_record['model_layouts'])} layouts x "
                         f"{len(args.term_budgets)} term budgets x {len(args.reference_shots)} reference shots, "
@@ -1258,7 +1329,7 @@ if __name__ == "__main__":
         logger.warning(f"Cost-quality model written to {model_out} ({model['build_seconds']:.0f}s).")
 
     if args.model_only:
-        logger.warning("Model only, no arm run.")
+        logger.warning("Model only, no end-to-end run.")
         sys.exit(0)
 
 
