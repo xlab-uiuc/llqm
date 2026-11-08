@@ -132,11 +132,13 @@ output_dir_base = HOME + "/data/configuration_experiments"
 
 @dataclass
 class PNABudgetConfig(PNAConfig):
-    """PNA parameters plus the configuration's total measurement-shot budget."""
+    """PNA parameters plus the configuration's measurement shots: a total budget, or a fixed count per group."""
     # Shots of the whole mitigated measurement, summed over every measurement group
-    total_shots: int = 8192
+    total_shots: int | None = 8192
     # Fewest shots a measurement group gets
     min_shots_per_group: int = 1
+    # When set, every measurement group gets exactly this many shots and total_shots is ignored
+    shots_per_group: int | None = None
 
 
 def shots_to_precision(shots: int) -> float:
@@ -204,6 +206,70 @@ def allocate_tier_shots(
     return [int(s) for s in shots]
 
 
+def load_calibration(path: str) -> dict:
+    """A stored device calibration: a run's pna_pre_result.json, or a BackendProperties dict."""
+    with open(path, "r") as f:
+        data = json.load(f)
+    if "gates" in data and "qubits" in data:
+        return data
+    return data["backend_data"][0]["backend_properties"]
+
+
+def replay_calibration(backend, properties: dict) -> dict:
+    """
+    Overwrite a backend's calibration with a stored one (``BackendProperties.to_dict()``).
+
+    Everything Aer's ``NoiseModel.from_backend`` and the Pauli-Lindblad model read
+    is replaced: gate and readout errors with their durations on the target, and
+    every qubit's T1, T2 and frequency. ``properties()`` returns the stored
+    calibration too, so the results record what was simulated. Entries the
+    stored calibration lacks keep the backend's own values and are counted.
+    """
+    from qiskit.providers import QubitProperties
+    from qiskit.transpiler import InstructionProperties
+    from qiskit_ibm_runtime.models import BackendProperties
+
+    scale = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "ms": 1e-3, "s": 1.0, "GHz": 1e9, "MHz": 1e6, "Hz": 1.0, "": 1.0}
+
+    def values(parameters):
+        return {p["name"]: p["value"] * scale.get(p.get("unit", ""), 1.0) for p in parameters}
+
+    gates = {(g["gate"], tuple(g["qubits"])): values(g["parameters"]) for g in properties["gates"]}
+    qubits = [values(q) for q in properties["qubits"]]
+
+    target, replaced, kept = backend.target, 0, 0
+    for name in target.operation_names:
+        for qargs, current in list(target[name].items()):
+            if not qargs or current is None:
+                continue
+            if name == "measure":
+                stored = qubits[qargs[0]] if qargs[0] < len(qubits) else {}
+                error, duration = stored.get("readout_error"), stored.get("readout_length")
+            else:
+                stored = gates.get((name, tuple(qargs))) or gates.get((name, tuple(reversed(qargs)))) or {}
+                error, duration = stored.get("gate_error"), stored.get("gate_length")
+            if error is None:
+                kept += 1
+                continue
+            target.update_instruction_properties(name, qargs, InstructionProperties(
+                duration=duration if duration is not None else current.duration, error=error))
+            replaced += 1
+
+    old = target.qubit_properties or [None] * target.num_qubits
+    target.qubit_properties = [
+        QubitProperties(
+            t1=q.get("T1", getattr(o, "t1", None)),
+            t2=q.get("T2", getattr(o, "t2", None)),
+            frequency=q.get("frequency", getattr(o, "frequency", None)),
+        )
+        for q, o in zip(qubits, old)
+    ]
+
+    stored_properties = BackendProperties.from_dict(properties)
+    backend.properties = lambda *args, **kwargs: stored_properties
+    return {"replaced": replaced, "kept": kept, "last_update_date": properties.get("last_update_date")}
+
+
 def sparse_terms(observable: SparsePauliOp) -> list[dict]:
     """Terms of a device-wide observable as (Pauli, physical qubits, coefficient)."""
     return [
@@ -251,16 +317,21 @@ class PNA_PreBudgeted(PNA_Open):
         tiers = super()._partition_observable(observable, pna_cfg, base_precision)
         assert isinstance(pna_cfg, PNABudgetConfig)
 
-        # Vanilla measures one tier, uniform over its bases; the budget fixes the scale
-        weights = [1.0 / tier.effective_precision**2 for tier in tiers]
         bases = [tier.num_bases for tier in tiers]
-        shots = allocate_tier_shots(bases, weights, pna_cfg.total_shots, pna_cfg.min_shots_per_group)
+        if pna_cfg.shots_per_group is not None:
+            # A fixed count per group: the total follows from how many groups there are
+            shots = [pna_cfg.shots_per_group] * len(tiers)
+        else:
+            # Vanilla measures one tier, uniform over its bases; the budget fixes the scale
+            weights = [1.0 / tier.effective_precision**2 for tier in tiers]
+            shots = allocate_tier_shots(bases, weights, pna_cfg.total_shots, pna_cfg.min_shots_per_group)
 
         for tier, tier_shots in zip(tiers, shots):
             tier.precision = shots_to_precision(tier_shots)
 
         self.last_allocation = {
-            "total_shot_budget": pna_cfg.total_shots,
+            "total_shot_budget": pna_cfg.total_shots if pna_cfg.shots_per_group is None else None,
+            "fixed_shots_per_group": pna_cfg.shots_per_group,
             "min_shots_per_group": pna_cfg.min_shots_per_group,
             "planned_shots": int(np.dot(bases, shots)),
             "tiers": [
@@ -297,18 +368,24 @@ def measurement_plan(tiers, allocation: dict) -> dict:
     return {**allocation, "tiers": plan_tiers}
 
 
-def configuration_key(num_terms: int, total_shots: int) -> str:
+def configuration_key(num_terms: int, shot_setting: int, per_group: bool = False) -> str:
     """Key of one configuration of a layout, also its directory under the layout."""
-    return os.path.join(f"terms_{num_terms}", f"shots_{total_shots}")
+    shots = f"per_group_{shot_setting}" if per_group else f"shots_{shot_setting}"
+    return os.path.join(f"terms_{num_terms}", shots)
 
 
-def result_summary(data: dict, total_shots: int) -> dict:
-    """Summary columns of one saved result."""
+def shot_label(shot_setting: int, per_group: bool) -> str:
+    """How a configuration's shot setting reads in the log."""
+    return f"shots/group={shot_setting}" if per_group else f"shots={shot_setting}"
+
+
+def result_summary(data: dict, budget: int | None) -> dict:
+    """Summary columns of one saved result. ``budget`` is None for fixed shots per group."""
     executed_shots = data["metadata"].get("executed_shots_mitigated")
     return {
         "executed_shots_mitigated": executed_shots,
         "executed_shots_raw": data["metadata"].get("executed_shots_raw"),
-        "budget_utilisation": executed_shots / total_shots if executed_shots is not None else None,
+        "budget_utilisation": executed_shots / budget if executed_shots is not None and budget else None,
         "raw_value": data["raw_value"],
         "mitigated_value": data["mitigated_value"],
         "std_error": data.get("std_error"),
@@ -318,8 +395,8 @@ def result_summary(data: dict, total_shots: int) -> dict:
     }
 
 
-def technique_config_for(num_terms: int, total_shots: int, min_shots: int) -> TechniqueConfig:
-    """The PNA-pre configuration of one cell of the matrix."""
+def technique_config_for(num_terms: int, shot_setting: int, min_shots: int, per_group: bool = False) -> TechniqueConfig:
+    """The PNA-pre configuration of one cell of the matrix: a total budget, or shots per group."""
     return TechniqueConfig(
         technique=QEMTechnique.PNA,
         provider=QEMProvider.Qiskit.PNA,
@@ -327,8 +404,9 @@ def technique_config_for(num_terms: int, total_shots: int, min_shots: int) -> Te
             max_err_terms=max_err_terms,
             max_obs_terms=max_obs_terms,
             num_terms_to_measure=num_terms,
-            total_shots=total_shots,
+            total_shots=None if per_group else shot_setting,
             min_shots_per_group=min_shots,
+            shots_per_group=shot_setting if per_group else None,
         ),
         rem_config=REMConfig(
             enabled=False,
@@ -451,7 +529,8 @@ def pin_layout(backend_info, problem: GeneratedProblem, physical_qubits: list[in
     )
 
 
-def preflight_layout(technique, backend_info, pinned: GeneratedProblem, layout_dir: str, max_gamma: float) -> dict:
+def preflight_layout(technique, backend_info, pinned: GeneratedProblem, layout_dir: str, max_gamma: float,
+                     shot_settings: list[int], per_group: bool) -> dict:
     """Propagate once for a layout, then plan every configuration of it. Submits no jobs."""
 
     pna_cfg = technique.config.technique_config
@@ -530,8 +609,9 @@ def preflight_layout(technique, backend_info, pinned: GeneratedProblem, layout_d
         measured_observable, truncated_one_norm = technique._truncate_observable(
             mitigating_observable, num_terms_to_measure
         )
-        for total_shots in shot_budgets:
-            cfg = technique_config_for(num_terms_to_measure, total_shots, pna_cfg.min_shots_per_group).technique_config
+        for shot_setting in shot_settings:
+            cfg = technique_config_for(num_terms_to_measure, shot_setting, pna_cfg.min_shots_per_group,
+                                       per_group).technique_config
             tiers = technique._partition_observable(measured_observable, cfg, base_precision)
             plan = measurement_plan(tiers, technique.last_allocation)
             plan.update({
@@ -542,7 +622,7 @@ def preflight_layout(technique, backend_info, pinned: GeneratedProblem, layout_d
                 **terms[str(num_terms_to_measure)],
             })
 
-            key = configuration_key(num_terms_to_measure, total_shots)
+            key = configuration_key(num_terms_to_measure, shot_setting, per_group)
             config_dir = os.path.join(layout_dir, key)
             os.makedirs(config_dir, exist_ok=True)
             with open(os.path.join(config_dir, "measurement_plan.json"), "w") as f:
@@ -552,8 +632,9 @@ def preflight_layout(technique, backend_info, pinned: GeneratedProblem, layout_d
             configurations[key] = {**plan, "tiers": technique.last_allocation["tiers"]}
 
             logger.warning(
-                "Plan %s terms=%d shots=%d: %d retained terms in %d groups, %d planned shots %s",
-                name, num_terms_to_measure, total_shots, plan["retained_terms"], plan["measurement_groups"],
+                "Plan %s terms=%d %s: %d retained terms in %d groups, %d planned shots %s",
+                name, num_terms_to_measure, shot_label(shot_setting, per_group), plan["retained_terms"],
+                plan["measurement_groups"],
                 plan["planned_shots"], [t["shots_per_group"] for t in plan["tiers"]],
             )
 
@@ -591,6 +672,8 @@ def parse_args():
     parser.add_argument("--max-log10-gamma", type=float, default=max_log10_gamma, help="Largest PNA sampling overhead (log10 gamma) a selected layout may carry; the bad layout is the worst placement under it.")
     parser.add_argument("--seed-transpiler", type=int, default=seed_transpiler, help="Transpiler seed for layout selection and the runs.")
     parser.add_argument("--min-shots-per-group", type=int, default=min_shots_per_group, help="Fewest shots any measurement group gets.")
+    parser.add_argument("--calibration-from", type=str, default=None, help="Simulate with a stored device calibration instead of the live one: a pna_pre_result.json of an earlier run (or a BackendProperties JSON). Simulation only; needs no API key.")
+    parser.add_argument("--shots-per-group", type=int, nargs="+", default=None, help="Give every measurement group exactly these many shots (one configuration each) instead of splitting the total shot budgets.")
     parser.add_argument("--preflight-only", action="store_true", default=False, help="Select layouts, propagate and save the measurement plans, but submit no jobs.")
     parser.add_argument("--skip-equivalent", action="store_true", default=False, help="Skip configurations whose retained nonzero terms equal those of a smaller term budget.")
     parser.add_argument("--verbose", action="store_true", help="Enable verbose logging.")
@@ -629,9 +712,14 @@ if __name__ == "__main__":
     logger.info(f"Output directory: {output_base_dir}")
 
 
-    # Load the API key
+    if args.calibration_from and args.real:
+        sys.exit("--calibration-from replays a stored calibration in simulation; it cannot be used with --real.")
+
+    # Load the API key (a replayed calibration needs no connection)
     token = ""
-    if args.api_key:
+    if args.calibration_from:
+        pass
+    elif args.api_key:
         token = args.api_key
     else:
         with open(args.api_file, "r") as f:
@@ -658,14 +746,30 @@ if __name__ == "__main__":
         logger.warning("Real QPU mode enabled. Circuits will be executed on real quantum hardware.")
         backend_type = BackendType.IBM.REAL_IBM
 
-    backend_config = BackendConfig(
-        backend_name=args.backend_name,
-        apikey=token,
-        backend_type=backend_type,
-        optimization_level=optimization_level
-    )
+    if args.calibration_from:
+        # The device's bundled fake has the right topology; its calibration is
+        # replaced with the stored one before the simulator's noise model is built
+        fake_name = "fake_" + args.backend_name.removeprefix("ibm_")
+        backend_info = IBMBackendProvider(BackendConfig(
+            backend_name=fake_name,
+            backend_type=BackendType.IBM.FAKE_IBM,
+            optimization_level=optimization_level
+        )).get_backend()
+        if backend_info.source_backend.name != fake_name:
+            sys.exit(f"No bundled fake device {fake_name} to replay a calibration of {args.backend_name} on.")
+        replayed = replay_calibration(backend_info.source_backend, load_calibration(args.calibration_from))
+        logger.warning(f"Replaying the {args.backend_name} calibration of {replayed['last_update_date']} from "
+                       f"{args.calibration_from}: {replayed['replaced']} target entries replaced, "
+                       f"{replayed['kept']} kept from {fake_name}.")
+    else:
+        backend_config = BackendConfig(
+            backend_name=args.backend_name,
+            apikey=token,
+            backend_type=backend_type,
+            optimization_level=optimization_level
+        )
 
-    backend_info = IBMBackendProvider(backend_config).get_backend()
+        backend_info = IBMBackendProvider(backend_config).get_backend()
 
     if not args.real:
         # The layouts pin the circuit to the device's physical qubits (up to 155), but
@@ -679,6 +783,7 @@ if __name__ == "__main__":
             noise_model=simulator.options.noise_model,
             coupling_map=simulator.target.build_coupling_map(),
             num_qubits=simulator.num_qubits,
+            name=f"aer_replay_{args.backend_name}" if args.calibration_from else backend_info.name,
         )
 
     logger.info(f"Backend Name: {backend_info.name}")
@@ -753,11 +858,17 @@ if __name__ == "__main__":
 
     propagation_caches = {name: {} for name in layouts}
 
+    # Each configuration's shots: a fixed count per measurement group, or a total
+    # budget split across the groups
+    per_group = args.shots_per_group is not None
+    shot_settings = args.shots_per_group if per_group else shot_budgets
+
     preflight = {
         "backend": backend_info.name,
         "program": prog,
         "term_budgets": term_budgets,
-        "shot_budgets": shot_budgets,
+        "shot_budgets": None if per_group else shot_budgets,
+        "shots_per_group": shot_settings if per_group else None,
         "min_shots_per_group": args.min_shots_per_group,
         "layouts": {},
     }
@@ -766,11 +877,12 @@ if __name__ == "__main__":
 
         technique = PNA_PreBudgeted(
             backend_info,
-            technique_config_for(max(term_budgets), max(shot_budgets), args.min_shots_per_group),
+            technique_config_for(max(term_budgets), max(shot_settings), args.min_shots_per_group, per_group),
             propagation_cache=propagation_caches[name],
         )
         preflight["layouts"][name] = preflight_layout(
-            technique, backend_info, pinned, os.path.join(working_dir, name), args.max_log10_gamma
+            technique, backend_info, pinned, os.path.join(working_dir, name), args.max_log10_gamma,
+            shot_settings, per_group,
         )
 
     planned_total = sum(
@@ -779,7 +891,8 @@ if __name__ == "__main__":
         for configuration in layout["configurations"].values()
     )
     preflight["planned_mitigated_shots_total"] = planned_total
-    preflight["budget_total"] = len(layouts) * len(term_budgets) * sum(shot_budgets)
+    # Fixed shots per group have no budget: the total follows from the group counts
+    preflight["budget_total"] = planned_total if per_group else len(layouts) * len(term_budgets) * sum(shot_budgets)
     preflight["equivalent_configurations"] = [
         {"layout": name, "term_budget": k, "equivalent_to": info["equivalent_to"]}
         for name, layout in preflight["layouts"].items()
@@ -812,19 +925,23 @@ if __name__ == "__main__":
     summary_rows = []
     failures = 0
     for num_terms_to_measure in term_budgets:
-        for total_shots in shot_budgets:
+        for shot_setting in shot_settings:
             for name, pinned in pinned_problems.items():
 
-                config_key = configuration_key(num_terms_to_measure, total_shots)
+                config_key = configuration_key(num_terms_to_measure, shot_setting, per_group)
                 plan = preflight["layouts"][name]["configurations"][config_key]
                 config_dir = os.path.join(working_dir, name, config_key)
                 result_file = os.path.join(config_dir, "pna_pre_result.json")
+                # A total budget to stay under, or None when each group's shots are fixed
+                budget = None if per_group else shot_setting
+                label = f"{name} terms={num_terms_to_measure} {shot_label(shot_setting, per_group)}"
 
                 row = {
                     "layout": name,
                     "physical_qubits": layouts[name],
                     "term_budget": num_terms_to_measure,
-                    "shot_budget": total_shots,
+                    "shot_budget": budget,
+                    "shots_per_group": shot_setting if per_group else None,
                     "retained_terms": plan["retained_terms"],
                     "retained_nonzero_terms": plan["retained_nonzero_terms"],
                     "equivalent_to": plan["equivalent_to"],
@@ -833,23 +950,22 @@ if __name__ == "__main__":
                 }
 
                 if os.path.exists(result_file):
-                    logger.warning(f"Skipping {name} terms={num_terms_to_measure} shots={total_shots}: {result_file} exists.")
+                    logger.warning(f"Skipping {label}: {result_file} exists.")
                     with open(result_file, "r") as f:
-                        summary_rows.append({**row, "status": "existing", **result_summary(json.load(f), total_shots)})
+                        summary_rows.append({**row, "status": "existing", **result_summary(json.load(f), budget)})
                     continue
                 if args.skip_equivalent and plan["equivalent_to"] is not None:
-                    logger.warning(f"Skipping {name} terms={num_terms_to_measure} shots={total_shots}: "
-                                   f"equivalent to term budget {plan['equivalent_to']}.")
+                    logger.warning(f"Skipping {label}: equivalent to term budget {plan['equivalent_to']}.")
                     summary_rows.append({**row, "status": "skipped_equivalent"})
                     continue
 
                 ##
-                # PNA (pre) Mitigation with qiskit-addon-pna (vanilla), uniform shots scaled to the budget
+                # PNA (pre) Mitigation with qiskit-addon-pna (vanilla), uniform shots per group
                 ##
 
-                logging.warning(f"Running PNA-pre on the {name} layout, terms={num_terms_to_measure}, shots={total_shots}...")
+                logging.warning(f"Running PNA-pre on {label}...")
 
-                technique_config = technique_config_for(num_terms_to_measure, total_shots, args.min_shots_per_group)
+                technique_config = technique_config_for(num_terms_to_measure, shot_setting, args.min_shots_per_group, per_group)
                 technique = PNA_PreBudgeted(backend_info, technique_config, propagation_cache=propagation_caches[name])
 
                 try:
@@ -859,7 +975,7 @@ if __name__ == "__main__":
 
                     stop_time = time.perf_counter() - baseline_time
                 except Exception as e:
-                    logger.exception(f"{name} terms={num_terms_to_measure} shots={total_shots} failed")
+                    logger.exception(f"{label} failed")
                     summary_rows.append({**row, "status": "failed", "error": repr(e)})
                     failures += 1
                     continue
@@ -867,13 +983,12 @@ if __name__ == "__main__":
                 # The run re-plans from the same propagated observable, so it must land
                 # on exactly the plan saved in preflight
                 if technique.last_allocation["tiers"] != plan["tiers"]:
-                    logger.warning(f"{name} terms={num_terms_to_measure} shots={total_shots}: executed allocation "
-                                   f"{technique.last_allocation['tiers']} differs from the saved plan {plan['tiers']}.")
+                    logger.warning(f"{label}: executed allocation {technique.last_allocation['tiers']} "
+                                   f"differs from the saved plan {plan['tiers']}.")
 
                 executed_shots = mitigated_result.metadata["executed_shots_mitigated"]
                 if executed_shots != plan["planned_shots"]:
-                    logger.warning(f"{name} terms={num_terms_to_measure} shots={total_shots}: executed "
-                                   f"{executed_shots} mitigated shots, planned {plan['planned_shots']}.")
+                    logger.warning(f"{label}: executed {executed_shots} mitigated shots, planned {plan['planned_shots']}.")
 
                 # Add the start time to the milestones
 
@@ -892,7 +1007,8 @@ if __name__ == "__main__":
                     "layout": name,
                     "physical_qubits": layouts[name],
                     "term_budget": num_terms_to_measure,
-                    "shot_budget": total_shots,
+                    "shot_budget": budget,
+                    "shots_per_group": shot_setting if per_group else None,
                     "allocation": technique.last_allocation,
                     "planned_shots": plan["planned_shots"],
                     "equivalent_to": plan["equivalent_to"],
@@ -917,7 +1033,7 @@ if __name__ == "__main__":
                 with open(result_file, "w") as f:
                     f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
 
-                summary_rows.append({**row, "status": "done", **result_summary(data, total_shots)})
+                summary_rows.append({**row, "status": "done", **result_summary(data, budget)})
 
                 # Rewritten after every configuration, so a run that dies part way keeps its summary
                 with open(os.path.join(output_base_dir, "configurations_summary.json"), "w") as f:
@@ -928,12 +1044,11 @@ if __name__ == "__main__":
                 # converts it differently every later configuration would spend the
                 # wrong budget too, so stop at the first one that is over budget or off
                 # by more than a shot per group. The result above is kept.
-                if (executed_shots > total_shots
+                if ((budget is not None and executed_shots > budget)
                         or abs(executed_shots - plan["planned_shots"]) > plan["measurement_groups"]):
-                    logger.error(f"Stopping: {name} terms={num_terms_to_measure} shots={total_shots} executed "
-                                 f"{executed_shots} mitigated shots against {plan['planned_shots']} planned "
-                                 f"({plan['measurement_groups']} groups, budget {total_shots}). The backend does "
-                                 f"not turn the requested precision into the planned shots.")
+                    logger.error(f"Stopping: {label} executed {executed_shots} mitigated shots against "
+                                 f"{plan['planned_shots']} planned ({plan['measurement_groups']} groups, budget "
+                                 f"{budget}). The backend does not turn the requested precision into the planned shots.")
                     sys.exit(1)
 
     with open(os.path.join(output_base_dir, "configurations_summary.json"), "w") as f:
