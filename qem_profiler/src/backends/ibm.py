@@ -282,6 +282,7 @@ class IBMBackendProvider(BackendProvider):
         pm = generate_preset_pass_manager(
             backend=backend_info.backend,
             optimization_level=backend_info.config.optimization_level,
+            seed_transpiler=backend_info.config.seed_transpiler,
         )
 
         exec_circuit = pm.run(circuit)

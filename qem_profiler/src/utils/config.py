@@ -137,6 +137,7 @@ class BackendConfig:
 
     # Transpilation
     optimization_level: int = 0             # Qiskit transpiler optimization level (0-3)
+    seed_transpiler: int | None = None      # Reproduce layout search/routing in controlled experiments
 
     # qubit-picking criteria
     # TODO add algorithms for the same, currently picked by IBM by default

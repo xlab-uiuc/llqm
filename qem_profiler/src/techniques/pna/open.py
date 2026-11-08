@@ -243,6 +243,7 @@ class PNA_Open(QEMTechniqueBase):
             result.metadata["measurement_bases"] = bases
             result.metadata["shots_per_basis"] = int(shots_per_basis)
             result.metadata["shots_executed"] = int(shots_per_basis) * bases
+            self._record_execution(result)
 
             return result
 
@@ -267,6 +268,7 @@ class PNA_Open(QEMTechniqueBase):
             for tier in tiers
         ]
 
+        self._before_execution(transpiled_problem)
         time_milestones["start_executions"] = time.perf_counter()
 
         job_results = [job() for job in raw_jobs + mitigated_jobs]
@@ -304,7 +306,7 @@ class PNA_Open(QEMTechniqueBase):
             mitigated_value
         )
 
-        # Both passes are submitted to the backend, so both are charged for
+        # Resource totals describe mitigation only; raw jobs are diagnostics.
         results = mitigated_results
 
         def executed(jobs: list, key: str) -> int:
@@ -373,6 +375,16 @@ class PNA_Open(QEMTechniqueBase):
                 "rem": rem_cfg.enabled,
             },
         )
+
+    def _before_execution(self, problem: GeneratedProblem) -> None:
+        """Optional experiment admission hook, before any measurement jobs are submitted.
+
+        Raising here discards prepared classical artifacts without spending shots.
+        This is a client-side submission boundary, not a device execution hook.
+        """
+
+    def _record_execution(self, result: ExecutionResult) -> None:
+        """Optional experiment journal hook for completed jobs, including raw jobs."""
 
     def _build_noise_model(
         self,
