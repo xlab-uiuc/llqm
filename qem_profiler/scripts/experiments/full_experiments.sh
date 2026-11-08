@@ -35,4 +35,4 @@ PYTHON=/home/ayush268/.pyenv/versions/3.12.13/envs/qem_profiler-0.2/bin/python
 
 # End to End runs
 
-$PYTHON scripts/experiments/end_to_end_exp.py --api-key "DvKewx4RHn2Z0diHFI_3SR_24zCbvueRlY1VMtIi2ePG" --backend-name ibm_marrakesh --model-repetitions 3 --baseline-runs --basic-runs --basic-9-runs --basic-9-10-runs --verbose --real
+$PYTHON scripts/experiments/end_to_end_exp.py --api-key "DvKewx4RHn2Z0diHFI_3SR_24zCbvueRlY1VMtIi2ePG" --backend-name ibm_marrakesh --model-repetitions 3 --baseline-runs --basic-runs --basic-9-runs --basic-9-10-runs --finding-11-runs --wait-times 100 3000 --verbose

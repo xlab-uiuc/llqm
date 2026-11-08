@@ -31,7 +31,17 @@ Four runs, each profiled, separate the contributions of LLQM's optimizations:
     before any run and stored as its own file. The cheapest configuration
     within ``fidelity_tolerance`` of the highest modeled fidelity is chosen.
     basic_9 and basic_9_10 run on exactly the layout the model was built on.
-  * Finding 11 (artifact freshness) is evaluated separately, not here.
+  * Finding 11 (artifact freshness) is a separate experiment, ``--finding-11-runs``
+    with ``--wait-times``, run after any of the runs above. For every wait time,
+    baseline, basic, basic_9, basic_9_10 and Full each do their classical
+    preparation and then wait that long at the submission boundary, once, before
+    any raw or mitigated job. The first four then submit what they prepared. Full
+    prepares exactly as basic_9_10 does, but after the wait discards that
+    preparation unexecuted, fetches fresh calibration, re-selects the layout (level
+    3, under the overhead cap) and the configuration (cost-quality model), prepares
+    again from scratch and submits at once. In simulation every run executes on a
+    simulator of the calibration fetched after its wait, as the QPU would be. Each
+    wait and variant writes to ``finding_11/wait_<w>s/<variant>/``.
 
 All preparation happens before the first run:
 
@@ -413,6 +423,35 @@ def start_profile_basic_9_10():
         interval_s=profiler_interval_s,
         output=final_csv_name,
         output_dir=working_dir,
+        pid=os.getpid(),
+        include_children=True,
+    )
+    load_defaults(profiler, use_perf=profiler_use_perf, use_pcm=profiler_use_pcm)
+
+    logger.info("Starting profiler in background...")
+
+    profiler.start_background()
+
+
+def start_profile_finding_11(run_dir: str, run_name: str, wait_seconds: float):
+    """
+    Starts a profiler operation in the background, for one finding 11 run of one wait time
+    """
+
+    global profiler
+
+    # Define the CSV file to store results, in the run's own directory so no wait or
+    # variant overwrites another
+
+    final_csv_name = f"end_to_end_exp_f11_{run_name}_wait_{wait_seconds:g}s.csv"
+
+    # The propagation workers are spawned after the profiler, so they are covered
+    # through include_children (psutil) and counter inheritance (perf -p)
+
+    profiler = ResourceProfiler(
+        interval_s=profiler_interval_s,
+        output=final_csv_name,
+        output_dir=run_dir,
         pid=os.getpid(),
         include_children=True,
     )
@@ -1055,15 +1094,22 @@ def write_model_csv(model: dict, path: str) -> None:
         writer.writerows(rows)
 
 
-def select_configuration(model: dict, layout: dict, tolerance: float, cost_key: str) -> dict:
+def select_configuration(model: dict, layout: dict, tolerance: float, cost_key: str,
+                         require_model_layout: bool = True) -> dict:
     """The cheapest configuration within ``tolerance`` of the model's highest mean fidelity.
 
-    The model is of one frozen layout, so it only configures a run on that layout.
+    The model is of one frozen layout, so it only configures a run on that layout,
+    unless ``require_model_layout`` is off: finding 11's refresh may re-select another
+    layout, and then takes the model's choice for the layout it was built on.
     Ties on ``cost_key`` go to fewer measurement groups, then less classical CPU.
     """
-    if model["layout"]["qubits"] != layout["qubits"]:
-        raise ValueError(f"The model is of layout {model['layout']['qubits']}, but the best layout is "
-                         f"{layout['qubits']}; pass the layouts.json the model was built with (--layout-file).")
+    layout_matches_model = model["layout"]["qubits"] == layout["qubits"]
+    if not layout_matches_model:
+        if require_model_layout:
+            raise ValueError(f"The model is of layout {model['layout']['qubits']}, but the best layout is "
+                             f"{layout['qubits']}; pass the layouts.json the model was built with (--layout-file).")
+        logger.warning(f"The model is of layout {model['layout']['qubits']}, not {layout['qubits']}; "
+                       f"using its configuration for that layout.")
 
     candidates = model["configurations"]
     highest = max(c["summary"]["fidelity_mean"] for c in candidates)
@@ -1080,6 +1126,7 @@ def select_configuration(model: dict, layout: dict, tolerance: float, cost_key: 
     return {
         "layout_qubits": layout["qubits"],
         "layout_metrics": layout["routed_metrics"],
+        "layout_matches_model": layout_matches_model,
         "model_calibration_last_update": model["calibration_last_update"],
         "fidelity_tolerance": tolerance,
         "cost_metric": cost_key,
@@ -1091,8 +1138,99 @@ def select_configuration(model: dict, layout: dict, tolerance: float, cost_key: 
     }
 
 
+###
+# Finding 11: a wait before submission, and refreshing the prepared artifacts after it
+###
+
+
+class _WaitBeforeExecution:
+    """PNA-pre that waits once at the submission boundary, after all of its classical preparation.
+
+    ``_before_execution`` runs once per run, after every classical phase and before the
+    first job, raw or mitigated, is submitted; optimized PNA calls it before starting its
+    concurrent jobs. So the prepared artifacts age by exactly the wait before any of them
+    reaches the device.
+
+    A simulator does not drift while it waits, so in simulation ``dispatch`` hands back
+    the backend to execute on after the wait: a simulator of the calibration fetched at
+    that moment, as the QPU would be by then. On hardware it is None, as the QPU is
+    already the device as it is at submission.
+    """
+
+    def __init__(self, backend_info, config, wait_seconds: float, dispatch=None) -> None:
+        super().__init__(backend_info, config)
+        self.wait_seconds = wait_seconds
+        self.dispatch = dispatch
+        self.wait_milestones: dict[str, float] = {}
+
+    def _before_execution(self, problem) -> None:
+        super()._before_execution(problem)
+        self.wait_milestones["start_wait"] = time.perf_counter()
+        time.sleep(self.wait_seconds)
+        self.wait_milestones["end_wait"] = time.perf_counter()
+        if self.dispatch is not None:
+            self.wait_milestones["start_dispatch_refresh"] = time.perf_counter()
+            # The jobs read self.backend_info when they are submitted, so they run on this one
+            self.backend_info = self.dispatch()
+            self.wait_milestones["end_dispatch_refresh"] = time.perf_counter()
+
+
+class WaitingPNA_Open(_WaitBeforeExecution, PNA_Open):
+    pass
+
+
+class WaitingPNA_OpenOptimized(_WaitBeforeExecution, PNA_OpenOptimized):
+    pass
+
+
+class DiscardPreparation(Exception):
+    """Raised at the submission boundary, so the prepared artifacts are dropped before any job is submitted."""
+
+
+class StalePNA_OpenOptimized(WaitingPNA_OpenOptimized):
+    """Full's initial preparation: basic_9_10's, waited on, then discarded without executing any of it."""
+
+    def _before_execution(self, problem) -> None:
+        super()._before_execution(problem)
+        raise DiscardPreparation()
+
+
+def fetch_fresh_device(backend_info):
+    """The same device as a new backend object, its calibration fetched from the server now.
+
+    A new object, not a refresh of the one in use, so artifacts prepared on the initial
+    snapshot keep reading that snapshot. The service builds a new backend on every call
+    and ``refresh`` re-fetches its configuration, properties and target, so nothing
+    comes from a cache. A bundled fake device has no service and a fixed calibration,
+    so it is returned as it is.
+    """
+    device = device_of(backend_info)
+    if backend_info.service is None:
+        logger.warning(f"{device.name} has no service to fetch calibration from; its calibration is fixed.")
+        return device
+    fresh = backend_info.service.backend(device.name, use_fractional_gates=backend_info.config.use_fractional_gates)
+    fresh.refresh()
+    return fresh
+
+
+def refreshed_backend_info(backend_info, args):
+    """The backend to prepare and execute on now: the QPU with fresh calibration, or a simulator of it."""
+    device = fetch_fresh_device(backend_info)
+    if args.real:
+        return dataclasses.replace(backend_info, backend=device, source_backend=device)
+    return simulator_info(dataclasses.replace(backend_info, source_backend=device), backend_info.name)
+
+
+def nonnegative_seconds(value: str) -> float:
+    """A wait time in seconds, zero included (the control)."""
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError(f"wait times must be nonnegative seconds, not {value}")
+    return seconds
+
+
 def parse_args():
-    parser = argparse.ArgumentParser(description="Run the PNA-pre end-to-end experiment (baseline, basic, basic+F9, basic+F9+F10).")
+    parser = argparse.ArgumentParser(description="Run the PNA-pre end-to-end experiment (baseline, basic, basic+F9, basic+F9+F10), and the finding 11 experiment.")
     parser.add_argument("--api-key", type=str, default=None, help="Actual api-key to use")
     parser.add_argument("--api-file", type=str, default=apikey_file, help="File containing the API key for IBM Quantum Cloud.")
     parser.add_argument("--output-dir", type=str, default=output_dir_base, help="Directory to store the results under (a timestamped run directory is created).")
@@ -1104,6 +1242,8 @@ def parse_args():
     parser.add_argument("--basic-runs", action="store_true", default=False, help="Enable the LLQM-Basic run: optimized PNA-pre, default layout, default configuration (with the profiler)")
     parser.add_argument("--basic-9-runs", action="store_true", default=False, help="Enable the LLQM-Basic + F9 run: optimized PNA-pre, best layout, default configuration (with the profiler)")
     parser.add_argument("--basic-9-10-runs", action="store_true", default=False, help="Enable the LLQM-Basic + F9 + F10 run: optimized PNA-pre, best layout, configuration from the cost-quality model (with the profiler)")
+    parser.add_argument("--finding-11-runs", action="store_true", default=False, help="Enable the finding 11 experiment, after any other runs: for every --wait-times value, baseline, basic, basic_9, basic_9_10 and Full (basic_9_10 + F11) each wait that long right before their first QPU job; Full then discards and refreshes its preparation (with the profiler)")
+    parser.add_argument("--wait-times", type=nonnegative_seconds, nargs="+", default=None, help="Wait times in seconds for --finding-11-runs (required with it); 0 is the control.")
     parser.add_argument("--layout-file", type=str, default=None, help="layouts.json of an earlier run, to reuse its layouts instead of selecting new ones.")
     parser.add_argument("--model-file", type=str, default=None, help="A stored cost-quality model to use instead of building one.")
     parser.add_argument("--model-out", type=str, default=None, help=f"Where to write the built model (default: <run dir>/{MODEL_FILE_NAME}).")
@@ -1159,9 +1299,15 @@ if __name__ == "__main__":
     with open(os.path.join(output_base_dir, "arguments.json"), "w") as f:
         json.dump({**vars(args), "api_key": "<redacted>" if args.api_key else None}, f, indent=2)
 
-    # basic_9_10 runs optimized PNA-pre, so the model it is configured from must describe that variant
-    if args.basic_9_10_runs and not args.model_file and args.model_variant != "optimized":
-        sys.exit(f"--basic-9-10-runs needs a model of optimized PNA-pre, not --model-variant {args.model_variant}.")
+    # basic_9_10 and Full run optimized PNA-pre, so the model they are configured from must describe that variant
+    if (args.basic_9_10_runs or args.finding_11_runs) and not args.model_file and args.model_variant != "optimized":
+        sys.exit(f"--basic-9-10-runs and --finding-11-runs need a model of optimized PNA-pre, not --model-variant {args.model_variant}.")
+
+    # The finding 11 experiment has no default wait: the wait times are the experiment
+    if args.finding_11_runs and not args.wait_times:
+        sys.exit("--finding-11-runs needs --wait-times (seconds; 0 is the control).")
+    if args.wait_times and not args.finding_11_runs:
+        sys.exit("--wait-times only applies to --finding-11-runs.")
 
     # Load the API key (without one, the simulator falls back to the bundled fake device)
     token = ""
@@ -1273,8 +1419,8 @@ if __name__ == "__main__":
     ###
 
     model = None
-    # Only basic_9_10 picks its configuration from the model
-    needs_model = args.model_only or args.basic_9_10_runs
+    # Only basic_9_10 and Full pick their configuration from the model
+    needs_model = args.model_only or args.basic_9_10_runs or args.finding_11_runs
     if args.model_file:
         with open(args.model_file, "r") as f:
             model = json.load(f)
@@ -1333,7 +1479,7 @@ if __name__ == "__main__":
     ###
 
     selection = None
-    if args.basic_9_10_runs:
+    if args.basic_9_10_runs or args.finding_11_runs:
         selection = select_configuration(model, layout_record["layouts"]["best"], args.fidelity_tolerance, args.cost_metric)
         with open(os.path.join(output_base_dir, "selection.json"), "w") as f:
             json.dump(selection, f, indent=2)
@@ -1345,9 +1491,9 @@ if __name__ == "__main__":
 
     # Pinned once per layout; the runs on the same layout run the same circuit
     pinned_problems = {}
-    if args.baseline_runs or args.basic_runs:
+    if args.baseline_runs or args.basic_runs or args.finding_11_runs:
         pinned_problems["default"] = place(backend_info, problem, layout_record["layouts"]["default"]["qubits"], args.seed_transpiler)
-    if args.basic_9_runs or args.basic_9_10_runs:
+    if args.basic_9_runs or args.basic_9_10_runs or args.finding_11_runs:
         pinned_problems["best"] = place(backend_info, problem, layout_record["layouts"]["best"]["qubits"], args.seed_transpiler,
                                         best_layout_optimization_level)
 
@@ -1623,3 +1769,496 @@ if __name__ == "__main__":
                 "configuration": {"num_terms_to_measure": args.default_terms, "shots_per_group": args.default_shots},
             }
             f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+    ################################################################################################################
+    ################################################################################################################
+    ################################################################################################################
+
+
+    if args.finding_11_runs:
+        ##
+        # Finding 11: for every wait time, each run prepares as usual and then waits that long at the submission
+        # boundary, right before its first QPU job. The first four then submit what they prepared; Full discards
+        # its preparation, refreshes calibration, layout and configuration, prepares again from scratch and
+        # submits at once. All with profiler.
+        ##
+
+        # A simulator does not drift while it waits, so in simulation every run executes on a
+        # simulator of the calibration fetched right after its wait, as the QPU would be by then
+        dispatch = (None if args.real or backend_info.service is None
+                    else (lambda: refreshed_backend_info(backend_info, args)))
+        initial_calibration = calibration_last_update(device_of(backend_info))
+
+        for wait_time in args.wait_times:
+
+            wait_dir = os.path.join(working_dir, "finding_11", f"wait_{wait_time:g}s")
+
+            logging.warning(f"Finding 11: running the five variants with a {wait_time:g}s wait before submission...")
+
+
+            ############################################################################################################
+
+
+            ##
+            # F11 Baseline: vanilla PNA (pre), default layout and configuration, wait before submission
+            ##
+
+            logging.warning(f"Running F11 baseline PNA mitigation (wait {wait_time:g}s) with profiler...")
+
+            technique_config = TechniqueConfig(
+                technique=QEMTechnique.PNA,
+                provider=QEMProvider.Qiskit.PNA,
+                technique_config=PNAConfig(
+                    max_err_terms=10_000,
+                    max_obs_terms=10_000,
+                    num_terms_to_measure=args.default_terms
+                ),
+                rem_config=REMConfig(
+                    enabled=False,
+                    technique=None
+                )
+            )
+
+            # Default layout, default shots per measurement group
+            run_problem = with_shots(pinned_problems["default"], args.default_shots)
+
+            run_dir = os.path.join(wait_dir, "baseline")
+            os.makedirs(run_dir, exist_ok=True)
+
+            start_profile_finding_11(run_dir, "baseline", wait_time)
+
+            baseline_time = time.perf_counter()
+
+            technique = WaitingPNA_Open(backend_info, technique_config, wait_time, dispatch)
+            mitigated_result = technique.run(run_problem)
+
+            stop_time = time.perf_counter() - baseline_time
+
+            stop_profile()
+
+            # Add the start time to the milestones
+
+            execution_time_milestones = {"start": 0.0}
+            if 'time_milestones' in mitigated_result.metadata:
+                for key, value in mitigated_result.metadata['time_milestones'].items():
+                    execution_time_milestones[key] = value - baseline_time
+            for key, value in technique.wait_milestones.items():
+                execution_time_milestones[key] = value - baseline_time
+            execution_time_milestones["end"] = stop_time
+            execution_time_milestones["total"] = stop_time
+
+            # Consolidated execution results:
+            execution_results = consolidate_execution_results(mitigated_result)
+            mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+            with open(f"{run_dir}/pna_baseline_result.json", "w") as f:
+                data = {
+                    "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                    "mitigated_value": float(mitigated_result.mitigated_value),
+                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                    "job_id": execution_results.job_ids,
+                    "quantum_usage_data": execution_results.quantum_usage_data,
+                    "backend_data": execution_results.backend_data,
+                    "metadata": mitigated_result.metadata,
+                    "execution_time_milestones": execution_time_milestones,
+                    "layout": layout_record["layouts"]["default"],
+                    "configuration": {"num_terms_to_measure": args.default_terms, "shots_per_group": args.default_shots},
+                    "finding_11": {
+                        "variant": "baseline",
+                        "wait_seconds": wait_time,
+                        "prepared_calibration_last_update": initial_calibration,
+                        "executed_on_fresh_simulator": dispatch is not None,
+                        "executed_calibration_last_update": calibration_last_update(device_of(technique.backend_info)) if dispatch else None,
+                    },
+                }
+                f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+            ############################################################################################################
+
+
+            ##
+            # F11 LLQM-Basic: optimized PNA (pre), default layout and configuration, wait before submission
+            ##
+
+            logging.warning(f"Running F11 LLQM-Basic PNA mitigation (wait {wait_time:g}s) with profiler...")
+
+            technique_config = TechniqueConfig(
+                technique=QEMTechnique.PNA,
+                provider=QEMProvider.Qiskit.PNA,
+                technique_config=PNAConfig(
+                    max_err_terms=10_000,
+                    max_obs_terms=10_000,
+                    num_terms_to_measure=args.default_terms,
+                    precision_tier_fractions=(0.7, 0.2, 0.07)
+                ),
+                rem_config=REMConfig(
+                    enabled=False,
+                    technique=None
+                )
+            )
+
+            # Default layout, default reference shots per measurement group
+            run_problem = with_shots(pinned_problems["default"], args.default_shots)
+
+            run_dir = os.path.join(wait_dir, "basic")
+            os.makedirs(run_dir, exist_ok=True)
+
+            start_profile_finding_11(run_dir, "basic", wait_time)
+
+            baseline_time = time.perf_counter()
+
+            technique = WaitingPNA_OpenOptimized(backend_info, technique_config, wait_time, dispatch)
+            mitigated_result = technique.run(run_problem)
+
+            stop_time = time.perf_counter() - baseline_time
+
+            stop_profile()
+
+            # Add the start time to the milestones
+
+            execution_time_milestones = {"start": 0.0}
+            if 'time_milestones' in mitigated_result.metadata:
+                for key, value in mitigated_result.metadata['time_milestones'].items():
+                    execution_time_milestones[key] = value - baseline_time
+            for key, value in technique.wait_milestones.items():
+                execution_time_milestones[key] = value - baseline_time
+            execution_time_milestones["end"] = stop_time
+            execution_time_milestones["total"] = stop_time
+
+            # Consolidated execution results:
+            execution_results = consolidate_execution_results(mitigated_result)
+            mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+            with open(f"{run_dir}/pna_basic_result.json", "w") as f:
+                data = {
+                    "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                    "mitigated_value": float(mitigated_result.mitigated_value),
+                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                    "job_id": execution_results.job_ids,
+                    "quantum_usage_data": execution_results.quantum_usage_data,
+                    "backend_data": execution_results.backend_data,
+                    "metadata": mitigated_result.metadata,
+                    "execution_time_milestones": execution_time_milestones,
+                    "layout": layout_record["layouts"]["default"],
+                    "configuration": {"num_terms_to_measure": args.default_terms, "shots_per_group": args.default_shots},
+                    "finding_11": {
+                        "variant": "basic",
+                        "wait_seconds": wait_time,
+                        "prepared_calibration_last_update": initial_calibration,
+                        "executed_on_fresh_simulator": dispatch is not None,
+                        "executed_calibration_last_update": calibration_last_update(device_of(technique.backend_info)) if dispatch else None,
+                    },
+                }
+                f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+            ############################################################################################################
+
+
+            ##
+            # F11 LLQM-Basic + F9: optimized PNA (pre), best layout and default configuration, wait before submission
+            ##
+
+            logging.warning(f"Running F11 LLQM-Basic + F9 PNA mitigation (wait {wait_time:g}s) with profiler...")
+
+            technique_config = TechniqueConfig(
+                technique=QEMTechnique.PNA,
+                provider=QEMProvider.Qiskit.PNA,
+                technique_config=PNAConfig(
+                    max_err_terms=10_000,
+                    max_obs_terms=10_000,
+                    num_terms_to_measure=args.default_terms,
+                    precision_tier_fractions=(0.7, 0.2, 0.07)
+                ),
+                rem_config=REMConfig(
+                    enabled=False,
+                    technique=None
+                )
+            )
+
+            # Best layout (finding 9), default reference shots per measurement group
+            run_problem = with_shots(pinned_problems["best"], args.default_shots)
+
+            run_dir = os.path.join(wait_dir, "basic_9")
+            os.makedirs(run_dir, exist_ok=True)
+
+            start_profile_finding_11(run_dir, "basic_9", wait_time)
+
+            baseline_time = time.perf_counter()
+
+            technique = WaitingPNA_OpenOptimized(backend_info, technique_config, wait_time, dispatch)
+            mitigated_result = technique.run(run_problem)
+
+            stop_time = time.perf_counter() - baseline_time
+
+            stop_profile()
+
+            # Add the start time to the milestones
+
+            execution_time_milestones = {"start": 0.0}
+            if 'time_milestones' in mitigated_result.metadata:
+                for key, value in mitigated_result.metadata['time_milestones'].items():
+                    execution_time_milestones[key] = value - baseline_time
+            for key, value in technique.wait_milestones.items():
+                execution_time_milestones[key] = value - baseline_time
+            execution_time_milestones["end"] = stop_time
+            execution_time_milestones["total"] = stop_time
+
+            # Consolidated execution results:
+            execution_results = consolidate_execution_results(mitigated_result)
+            mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+            with open(f"{run_dir}/pna_basic_9_result.json", "w") as f:
+                data = {
+                    "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                    "mitigated_value": float(mitigated_result.mitigated_value),
+                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                    "job_id": execution_results.job_ids,
+                    "quantum_usage_data": execution_results.quantum_usage_data,
+                    "backend_data": execution_results.backend_data,
+                    "metadata": mitigated_result.metadata,
+                    "execution_time_milestones": execution_time_milestones,
+                    "layout": layout_record["layouts"]["best"],
+                    "configuration": {"num_terms_to_measure": args.default_terms, "shots_per_group": args.default_shots},
+                    "finding_11": {
+                        "variant": "basic_9",
+                        "wait_seconds": wait_time,
+                        "prepared_calibration_last_update": initial_calibration,
+                        "executed_on_fresh_simulator": dispatch is not None,
+                        "executed_calibration_last_update": calibration_last_update(device_of(technique.backend_info)) if dispatch else None,
+                    },
+                }
+                f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+            ############################################################################################################
+
+
+            ##
+            # F11 LLQM-Basic + F9 + F10: optimized PNA (pre), best layout and configuration from the cost-quality model,
+            # wait before submission
+            ##
+
+            logging.warning(f"Running F11 LLQM-Basic + F9 + F10 PNA mitigation (wait {wait_time:g}s) with profiler...")
+
+            technique_config = TechniqueConfig(
+                technique=QEMTechnique.PNA,
+                provider=QEMProvider.Qiskit.PNA,
+                technique_config=PNAConfig(
+                    max_err_terms=10_000,
+                    max_obs_terms=10_000,
+                    num_terms_to_measure=selection["num_terms"],
+                    precision_tier_fractions=(0.7, 0.2, 0.07)
+                ),
+                rem_config=REMConfig(
+                    enabled=False,
+                    technique=None
+                )
+            )
+
+            # Best layout (finding 9), reference shots per measurement group from the model (finding 10)
+            run_problem = with_shots(pinned_problems["best"], selection["reference_shots"])
+
+            run_dir = os.path.join(wait_dir, "basic_9_10")
+            os.makedirs(run_dir, exist_ok=True)
+
+            start_profile_finding_11(run_dir, "basic_9_10", wait_time)
+
+            baseline_time = time.perf_counter()
+
+            technique = WaitingPNA_OpenOptimized(backend_info, technique_config, wait_time, dispatch)
+            mitigated_result = technique.run(run_problem)
+
+            stop_time = time.perf_counter() - baseline_time
+
+            stop_profile()
+
+            # Add the start time to the milestones
+
+            execution_time_milestones = {"start": 0.0}
+            if 'time_milestones' in mitigated_result.metadata:
+                for key, value in mitigated_result.metadata['time_milestones'].items():
+                    execution_time_milestones[key] = value - baseline_time
+            for key, value in technique.wait_milestones.items():
+                execution_time_milestones[key] = value - baseline_time
+            execution_time_milestones["end"] = stop_time
+            execution_time_milestones["total"] = stop_time
+
+            # Consolidated execution results:
+            execution_results = consolidate_execution_results(mitigated_result)
+            mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+            with open(f"{run_dir}/pna_basic_9_10_result.json", "w") as f:
+                data = {
+                    "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                    "mitigated_value": float(mitigated_result.mitigated_value),
+                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                    "job_id": execution_results.job_ids,
+                    "quantum_usage_data": execution_results.quantum_usage_data,
+                    "backend_data": execution_results.backend_data,
+                    "metadata": mitigated_result.metadata,
+                    "execution_time_milestones": execution_time_milestones,
+                    "layout": layout_record["layouts"]["best"],
+                    "configuration": {"num_terms_to_measure": selection["num_terms"], "shots_per_group": selection["reference_shots"]},
+                    "selection": selection,
+                    "finding_11": {
+                        "variant": "basic_9_10",
+                        "wait_seconds": wait_time,
+                        "prepared_calibration_last_update": initial_calibration,
+                        "executed_on_fresh_simulator": dispatch is not None,
+                        "executed_calibration_last_update": calibration_last_update(device_of(technique.backend_info)) if dispatch else None,
+                    },
+                }
+                f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
+
+
+            ############################################################################################################
+
+
+            ##
+            # F11 Full (LLQM-Basic + F9 + F10 + F11): prepares exactly as basic_9_10 does and waits, then discards that
+            # preparation before any job is submitted, fetches fresh calibration, re-selects the layout (level 3, under
+            # the overhead cap) and the configuration (cost-quality model), prepares again from scratch (noise model
+            # and propagation included) and submits at once, without a second wait
+            ##
+
+            logging.warning(f"Running F11 Full PNA mitigation (wait {wait_time:g}s, then refresh) with profiler...")
+
+            technique_config = TechniqueConfig(
+                technique=QEMTechnique.PNA,
+                provider=QEMProvider.Qiskit.PNA,
+                technique_config=PNAConfig(
+                    max_err_terms=10_000,
+                    max_obs_terms=10_000,
+                    num_terms_to_measure=selection["num_terms"],
+                    precision_tier_fractions=(0.7, 0.2, 0.07)
+                ),
+                rem_config=REMConfig(
+                    enabled=False,
+                    technique=None
+                )
+            )
+
+            # Same initial snapshot, best layout, compiled circuit and configuration as basic_9_10
+            run_problem = with_shots(pinned_problems["best"], selection["reference_shots"])
+
+            run_dir = os.path.join(wait_dir, "full")
+            os.makedirs(run_dir, exist_ok=True)
+
+            start_profile_finding_11(run_dir, "full", wait_time)
+
+            baseline_time = time.perf_counter()
+
+            # -- Initial preparation and the wait; discarded at the submission boundary, so no job runs --
+            stale = StalePNA_OpenOptimized(backend_info, technique_config, wait_time)
+            try:
+                stale.run(run_problem)
+                raise RuntimeError("Full's initial preparation reached execution instead of being discarded.")
+            except DiscardPreparation:
+                pass
+            wait_milestones = stale.wait_milestones
+            del stale
+
+            # -- Refresh: calibration, layout and configuration, from the device as it is now --
+            refresh_milestones = {"start_refresh": time.perf_counter()}
+
+            fresh_backend_info = refreshed_backend_info(backend_info, args)
+            fresh_calibration = calibration_last_update(device_of(fresh_backend_info))
+            refresh_milestones["end_calibration_fetch"] = time.perf_counter()
+
+            fresh_layout_record = select_layouts(fresh_backend_info, problem, args)
+            fresh_layout = fresh_layout_record["layouts"]["best"]
+            refresh_milestones["end_layout_selection"] = time.perf_counter()
+
+            fresh_selection = select_configuration(model, fresh_layout, args.fidelity_tolerance, args.cost_metric,
+                                                   require_model_layout=False)
+            fresh_problem = with_shots(
+                place(fresh_backend_info, problem, fresh_layout["qubits"], args.seed_transpiler, best_layout_optimization_level),
+                fresh_selection["reference_shots"],
+            )
+            refresh_milestones["end_refresh_selection"] = time.perf_counter()
+
+            logger.warning(
+                f"F11 Full refresh: calibration {initial_calibration} -> {fresh_calibration}, "
+                f"layout {layout_record['layouts']['best']['qubits']} -> {fresh_layout['qubits']}, "
+                f"terms/shots {selection['num_terms']}/{selection['reference_shots']} -> "
+                f"{fresh_selection['num_terms']}/{fresh_selection['reference_shots']}"
+            )
+
+            technique_config = TechniqueConfig(
+                technique=QEMTechnique.PNA,
+                provider=QEMProvider.Qiskit.PNA,
+                technique_config=PNAConfig(
+                    max_err_terms=10_000,
+                    max_obs_terms=10_000,
+                    num_terms_to_measure=fresh_selection["num_terms"],
+                    precision_tier_fractions=(0.7, 0.2, 0.07)
+                ),
+                rem_config=REMConfig(
+                    enabled=False,
+                    technique=None
+                )
+            )
+
+            # -- Refreshed preparation from scratch (new noise model and propagation), submitted at once --
+            mitigated_result = PNA_OpenOptimized(fresh_backend_info, technique_config).run(fresh_problem)
+            # Reuse the timestamp captured before any execution jobs are launched:
+            # refresh includes noise generation and propagation, but not job execution.
+            refresh_milestones["end_refresh"] = mitigated_result.metadata["time_milestones"]["start_executions"]
+
+            stop_time = time.perf_counter() - baseline_time
+
+            stop_profile()
+
+            # Add the start time to the milestones; the PNA phases are the refreshed preparation's
+
+            execution_time_milestones = {"start": 0.0, "start_initial_preparation": 0.0}
+            for key, value in wait_milestones.items():
+                execution_time_milestones[key] = value - baseline_time
+            execution_time_milestones["end_initial_preparation"] = execution_time_milestones["start_wait"]
+            for key, value in refresh_milestones.items():
+                execution_time_milestones[key] = value - baseline_time
+            if 'time_milestones' in mitigated_result.metadata:
+                for key, value in mitigated_result.metadata['time_milestones'].items():
+                    execution_time_milestones[key] = value - baseline_time
+            execution_time_milestones["end"] = stop_time
+            execution_time_milestones["total"] = stop_time
+
+            # Consolidated execution results:
+            execution_results = consolidate_execution_results(mitigated_result)
+            mitigated_result.metadata["results_metadata"] = execution_results.metadata
+
+            with open(f"{run_dir}/pna_full_result.json", "w") as f:
+                data = {
+                    "raw_value": float(mitigated_result.raw_value) if mitigated_result.raw_value is not None else None,
+                    "mitigated_value": float(mitigated_result.mitigated_value),
+                    "mitigated_fidelity": float(mitigated_result.mitigated_fidelity),
+                    "job_id": execution_results.job_ids,
+                    "quantum_usage_data": execution_results.quantum_usage_data,
+                    "backend_data": execution_results.backend_data,
+                    "metadata": mitigated_result.metadata,
+                    "execution_time_milestones": execution_time_milestones,
+                    "layout": fresh_layout,
+                    "configuration": {"num_terms_to_measure": fresh_selection["num_terms"], "shots_per_group": fresh_selection["reference_shots"]},
+                    "selection": fresh_selection,
+                    "finding_11": {
+                        "variant": "full",
+                        "wait_seconds": wait_time,
+                        "initial": {
+                            "calibration_last_update": initial_calibration,
+                            "layout": layout_record["layouts"]["best"],
+                            "configuration": {"num_terms_to_measure": selection["num_terms"], "shots_per_group": selection["reference_shots"]},
+                        },
+                        "refreshed": {
+                            "calibration_last_update": fresh_calibration,
+                            "calibration_changed": fresh_calibration != initial_calibration,
+                            "layout_changed": fresh_layout["qubits"] != layout_record["layouts"]["best"]["qubits"],
+                            "configuration_changed": (fresh_selection["num_terms"], fresh_selection["reference_shots"])
+                                                     != (selection["num_terms"], selection["reference_shots"]),
+                            "layout_record": fresh_layout_record,
+                        },
+                    },
+                }
+                f.write(jsonpickle.encode(data, unpicklable=False, keys=True, indent=4))  # type: ignore
