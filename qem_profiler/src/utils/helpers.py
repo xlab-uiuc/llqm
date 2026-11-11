@@ -409,3 +409,27 @@ def patch_estimation_in_result_file(
             _json.dump(result, fh, indent=2)
 
     return result
+
+
+def load_api_key(api_file: str, name: str | None = None) -> str:
+    """
+    Fetch an IBM Quantum API key from api_file, which lists the keys under
+    "_all_keys" as {"name": ..., "apikey": ...} entries.  name selects one of
+    them; without a name, the file's top-level "apikey" is used if it has one.
+    """
+    import json as _json
+
+    with open(api_file, "r") as fh:
+        data = _json.load(fh)
+
+    if name is None:
+        if "apikey" not in data:
+            raise ValueError(f"{api_file} has no default \"apikey\"; pass the name of one of its keys")
+        return data["apikey"]
+
+    entries = data.get("_all_keys", [])
+    for entry in entries:
+        if entry.get("name") == name:
+            return entry["apikey"]
+    names = ", ".join(entry.get("name", "?") for entry in entries)
+    raise ValueError(f"No API key named {name!r} in {api_file} (names: {names})")

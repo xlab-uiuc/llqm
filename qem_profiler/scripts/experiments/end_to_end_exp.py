@@ -106,7 +106,7 @@ from qem_profiler.src.profiler.profile import ResourceProfiler, load_defaults
 from qem_profiler.src.techniques.pna.common import rate_mass
 from qem_profiler.src.techniques.pna.open import PNA_Open
 from qem_profiler.src.techniques.pna.optimized_pna import PNA_OpenOptimized
-from qem_profiler.src.utils.helpers import compute_layout_error_metrics, consolidate_execution_results
+from qem_profiler.src.utils.helpers import compute_layout_error_metrics, consolidate_execution_results, load_api_key
 from qem_profiler.src.utils.noise import build_pauli_lindblad_model
 from qem_profiler.src.workloads.base import GeneratedProblem
 from qem_profiler.src.workloads.benchmarks.qasm_bench import QASMBenchmark
@@ -292,7 +292,8 @@ profiler_use_pcm = True
 
 backend_name = "ibm_marrakesh"
 
-apikey_file = HOME + "/Github/xlab/llqm/apikey.json"
+# apikey.json at the root of the llqm repo
+apikey_file = str(pathlib.Path(__file__).resolve().parents[3] / "apikey.json")
 
 output_dir_base = HOME + "/data/end_to_end_experiments"
 
@@ -1265,7 +1266,7 @@ def nonnegative_seconds(value: str) -> float:
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Run the PNA-pre end-to-end experiment (baseline, basic, basic+F9, basic+F9+F10), and the finding 11 experiment.")
-    parser.add_argument("--api-key", type=str, default=None, help="Actual api-key to use")
+    parser.add_argument("--api-key", type=str, default=None, help="Name of the API key to use, as listed under \"_all_keys\" in --api-file")
     parser.add_argument("--api-file", type=str, default=apikey_file, help="File containing the API key for IBM Quantum Cloud.")
     parser.add_argument("--output-dir", type=str, default=output_dir_base, help="Directory to store the results under (a timestamped run directory is created).")
     parser.add_argument("--run-dir", type=str, default=None, help="Existing run directory to continue: its layouts are reused and model configurations with a result already there are skipped.")
@@ -1345,16 +1346,16 @@ if __name__ == "__main__":
 
     # Load the API key (without one, the simulator falls back to the bundled fake device)
     token = ""
-    if args.api_key:
-        token = args.api_key
-    elif os.path.exists(args.api_file):
-        with open(args.api_file, "r") as f:
-            data = json.load(f)
-
-        token = data["apikey"]
-        logger.info("API Key fetched successfully.")
-    elif args.real:
-        sys.exit(f"--real needs an API key: pass --api-key or --api-file ({args.api_file} does not exist).")
+    if os.path.exists(args.api_file):
+        try:
+            token = load_api_key(args.api_file, args.api_key)
+            logger.info(f"API key {args.api_key or 'apikey'} fetched from {args.api_file}.")
+        except ValueError as e:
+            if args.api_key or args.real:
+                sys.exit(str(e))
+            logger.warning(f"{e}; simulating the bundled fake device.")
+    elif args.api_key or args.real:
+        sys.exit(f"--api-key and --real need the API key file, but {args.api_file} does not exist (see --api-file).")
     else:
         logger.warning(f"No API key ({args.api_file} does not exist); simulating the bundled fake device.")
 

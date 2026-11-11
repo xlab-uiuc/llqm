@@ -37,7 +37,7 @@ from qem_profiler.src.techniques.pec.optimized_mitiq import PEC_MitiqOptimized
 from qem_profiler.src.techniques.pna.open import PNA_Open
 from qem_profiler.src.techniques.pna.optimized_pna import PNA_OpenOptimized
 from qem_profiler.src.techniques.pna.open_post import PNA_Open_Post
-from qem_profiler.src.utils.helpers import consolidate_execution_results
+from qem_profiler.src.utils.helpers import consolidate_execution_results, load_api_key
 from qem_profiler.src.workloads.benchmarks.qasm_bench import QASMBenchmark
 
 logger = logging.getLogger(__name__)
@@ -180,7 +180,8 @@ profiler_use_pcm = True
 # Name of the backend to execute on
 backends = ["ibm_kingston", "ibm_fez", "ibm_marrakesh"]
 
-apikey_file = HOME + "/Github/xlab/llqm/apikey.json"
+# apikey.json at the root of the llqm repo
+apikey_file = str(pathlib.Path(__file__).resolve().parents[3] / "apikey.json")
 
 ###
 # Temporary global variables
@@ -424,7 +425,7 @@ def start_profile_sqd():
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Run motivational experiments with resource profiling.")
-    parser.add_argument("--api-key", type=str, default=None, help="Actual api-key to use")
+    parser.add_argument("--api-key", type=str, default=None, help="Name of the API key to use, as listed under \"_all_keys\" in --api-file")
     parser.add_argument("--api-file", type=str, default=apikey_file, help="File containing the API key for IBM Quantum Cloud.")
     parser.add_argument("--output-dir", type=str, default=profiler_output_dir_base, help="Directory to store profiling CSV files.")
     parser.add_argument("--qasm-path", type=str, help="Path to QASM files directory.")
@@ -485,15 +486,11 @@ if __name__ == "__main__":
 
 
     # Load the API key
-    token = ""
-    if args.api_key:
-        token = args.api_key
-    else:
-        with open(args.api_file, "r") as f:
-            data = json.load(f)
-
-        token = data["apikey"]
-        logger.info("API Key fetched successfully.")
+    try:
+        token = load_api_key(args.api_file, args.api_key)
+    except (OSError, ValueError) as e:
+        sys.exit(str(e))
+    logger.info(f"API key {args.api_key or 'apikey'} fetched from {args.api_file}.")
 
     # Iterate over all qasm files recursively in the qasm_path directory
     progs = []
