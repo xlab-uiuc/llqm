@@ -50,8 +50,11 @@ class Continuation:
     Bind technique state or JobContext using a closure, bound method, or
     functools.partial. A handler may compute inline (for example, estimation)
     or invoke the next technique phase, which creates further ready tasks.
-    Handlers return None: new work is registered by the next phase and a
-    terminal handler reports its outcome through JobContext. An output
+    Handlers return None: new work and inline outputs are staged with
+    JobContext.stage_continuation(), using the handler's bound continuation
+    ID. The Post-processor commits that stage by reporting a successful
+    ContinuationRun; failed or superseded invocations cannot release work.
+    A terminal output is assessed for fidelity after publication. An output
     computed inline that is consumed downstream, including the final result,
     is published as an Artifact with ``producer_continuation_id`` set to this
     continuation and its input artifacts as dependencies. ``expected_outputs``
