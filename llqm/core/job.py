@@ -521,6 +521,8 @@ class JobContext:
                 if aid not in available or aid in self._invalid_artifacts:
                     raise ValueError("task input artifact is unavailable")
             self._check_snapshot_ids(task.calibration_snapshot_ids, planning=True)
+            if self._planning_basis(task, available) & self._expired_snapshots:
+                raise ValueError("expired snapshot inherited through a QPU task's inputs")
         for tid, reservation in new_res.items():
             creator = reservation.creator_continuation_id
             if creator not in all_conts or tid not in routes:
@@ -808,21 +810,39 @@ class JobContext:
             self._artifacts.update(records)
             self._published[task_id] = tuple(records)
 
-    def _input_snapshot_ids(self, artifact_id, visited):
+    def _input_snapshot_ids(self, artifact_id, visited, artifacts=None):
         """Collect snapshots from an artifact and its dependencies.
 
         ``visited`` avoids repeating shared dependencies. Following these
         references preserves calibration evidence carried through classical
-        preprocessing.
+        preprocessing. ``artifacts`` can supply a registration batch's
+        available artifacts, including validated inline outputs.
         """
         if artifact_id in visited:
             return set()
         visited.add(artifact_id)
-        artifact = self._artifacts[artifact_id]
+        artifact = (self._artifacts if artifacts is None else artifacts)[artifact_id]
         snapshots = set(artifact.calibration_snapshot_ids)
         for parent in artifact.dependency_ids:
-            snapshots.update(self._input_snapshot_ids(parent, visited))
+            snapshots.update(self._input_snapshot_ids(parent, visited, artifacts))
         return snapshots
+
+    def _planning_basis(self, task, artifacts=None):
+        """Return the snapshots a task's execution assumes are current.
+
+        This is the task's planned snapshots. A QPU task also assumes the
+        calibration its inputs were built on, such as the noise model a PEC
+        sampling circuit uses, so snapshots of its own backend inherited
+        through input artifacts are included. Classical tasks only consume
+        recorded data, so completed results from an expired snapshot can
+        still be post-processed.
+        """
+        basis = set(task.calibration_snapshot_ids)
+        if task.task_type.resource is ResourceType.QPU:
+            for aid in task.input_refs.values():
+                basis.update(sid for sid in self._input_snapshot_ids(aid, set(), artifacts)
+                             if self._snapshots[sid].backend_id == task.backend_id)
+        return basis
 
     def _common_snapshot_ok(self, continuation) -> bool:
         """Check that members executed under one calibration state per backend.
@@ -1111,9 +1131,11 @@ class JobContext:
         ``_invalidate_task`` so are the other members of their common-snapshot
         groups, including completed ones, since a fresh member cannot be
         combined with old ones. New work planned against the snapshot is
-        rejected. Work that already ran, its results, and its artifacts stay
-        valid, so a common-snapshot group that completed on this snapshot can
-        still be combined. A dispatched task is judged by its execution
+        rejected. A QPU task's planning basis also includes snapshots of its
+        backend inherited through its input artifacts (``_planning_basis``).
+        Work that already ran, its results, and its artifacts stay valid, so
+        a common-snapshot group that completed on this snapshot can still be
+        combined, and classical tasks can still post-process its results. A dispatched task is judged by its execution
         snapshot when its result arrives. Use ``invalidate_snapshot`` when the
         evidence itself is wrong.
         """
@@ -1124,7 +1146,7 @@ class JobContext:
             self._expired_snapshots.add(snapshot_id)
             for tid, task in tuple(self._tasks.items()):
                 if (self._task_states[tid] is TaskState.QUEUED
-                        and snapshot_id in task.calibration_snapshot_ids):
+                        and snapshot_id in self._planning_basis(task)):
                     self._invalidate_task(tid, reason)
             self.invalidate_artifacts((), reason=reason)
 
@@ -1207,6 +1229,12 @@ class JobContext:
                         raise ValueError("cannot carry invalid tasks")
                 elif tid not in self._reservations:
                     raise ValueError("carried ID must be a task or a pending reservation")
+                else:
+                    creator = self._reservations[tid].creator_continuation_id
+                    # A predecessor-owned obligation transfers to the replacement.
+                    if creator != old_id and self._continuation_states.get(creator) not in (
+                            ContinuationState.WAITING, ContinuationState.CLAIMED):
+                        raise ValueError(f"carried reservation {tid}: its creator can no longer create it")
             transferred = {tid: replace(r, creator_continuation_id=continuation.continuation_id)
                            for tid, r in self._reservations.items()
                            if r.creator_continuation_id == old_id and tid not in self._tasks}

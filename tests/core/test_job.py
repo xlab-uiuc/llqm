@@ -803,3 +803,54 @@ def test_expiry_leaves_dispatched_work_and_rejects_new_plans_against_the_snapsho
     assert context.continuation_states['c'] is ContinuationState.WAITING
     with pytest.raises(ValueError, match='expired snapshot'):
         register(context, cid='later', tids=('later-t',), qpu=True, snapshots=('s1',))
+
+
+def test_a_reservation_whose_creator_has_finished_cannot_be_carried():
+    # The creator finished without creating q1, so the consumer is blocked;
+    # carrying q1 into a replacement would wait forever with no deadline.
+    context = job()
+    claim = streaming_setup(context, common=False)
+    context.finish_continuation(claim, run(context, claim))
+    assert context.continuation_states['est'] is ContinuationState.BLOCKED
+    context.advance_plan()
+    replacement, _ = group(context, cid='est2', tids=('q1',), predecessor='est')
+    with pytest.raises(ValueError, match='creator'):
+        context.supersede(replacement)
+    assert context.continuation_states['est'] is ContinuationState.BLOCKED
+
+
+def noise_model(context):
+    # A noise model learned against s1 on the 'qpu' backend.
+    context.register_snapshot(CalibrationSnapshot(snapshot_id='s1', backend_id='qpu', data={}))
+    register(context, cid='learn', tids=('nm',), snapshots=('s1',))
+    _, outputs = publish(context, 'nm')
+    return outputs[0].artifact_id
+
+
+def using(context, cid, model, *, qpu):
+    continuation, tasks = group(context, cid=cid, tids=(f'{cid}-t',), qpu=qpu)
+    return continuation, tuple(replace(t, input_refs={'model': model}) for t in tasks)
+
+
+def test_expiry_reaches_quantum_work_through_its_input_artifacts():
+    # A QPU sampling task built on an s1 noise model depends on s1 even
+    # without listing it; expiry invalidates it and rejects new such work.
+    context = job()
+    model = noise_model(context)
+    continuation, tasks = using(context, 'sample', model, qpu=True)
+    context.register(tasks=tasks, continuations=(continuation,))
+    context.expire_snapshot('s1', reason='recalibrated')
+    assert context.ready_tasks() == ()
+    continuation, tasks = using(context, 'sample2', model, qpu=True)
+    with pytest.raises(ValueError, match='expired snapshot'):
+        context.register(tasks=tasks, continuations=(continuation,))
+
+
+def test_classical_post_processing_of_expired_evidence_is_still_allowed():
+    # Completed results from an expired snapshot can still be post-processed.
+    context = job()
+    model = noise_model(context)
+    context.expire_snapshot('s1', reason='recalibrated')
+    continuation, tasks = using(context, 'estimate', model, qpu=False)
+    context.register(tasks=tasks, continuations=(continuation,))
+    assert len(context.ready_tasks()) == 1

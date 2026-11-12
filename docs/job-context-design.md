@@ -76,7 +76,7 @@ The Drift Gate decides that evidence is invalid. JobContext applies that invalid
 
 The Drift Gate reports one of two events, and JobContext treats them differently:
 
-- **Expired** (`expire_snapshot`): the backend has been recalibrated, but the recorded state was correct while it was current. Queued tasks planned against the snapshot are invalidated, together with the rest of their common-snapshot groups, and new work cannot be planned against it. Work that already ran, and its artifacts, stay valid, so a group that completed on one snapshot can still be combined. Dispatched work is judged by its execution snapshot when it reports.
+- **Expired** (`expire_snapshot`): the backend has been recalibrated, but the recorded state was correct while it was current. Queued tasks planned against the snapshot are invalidated, together with the rest of their common-snapshot groups, and new work cannot be planned against it. For QPU tasks, "planned against" includes snapshots of their backend inherited through input artifacts, such as the noise model a PEC sampling circuit was built on; classical tasks can still post-process results recorded under an expired snapshot. Work that already ran, and its artifacts, stay valid, so a group that completed on one snapshot can still be combined. Dispatched work is judged by its execution snapshot when it reports.
 - **Invalidated** (`invalidate_snapshot`): the evidence itself was wrong. Everything that used it, including completed work and derived results, becomes invalid.
 
 For a superseding continuation:
@@ -84,6 +84,7 @@ For a superseding continuation:
 - With `requires_common_snapshot=True`, replace the entire required task set.
 - Otherwise, explicitly retain eligible members from the predecessor, including completed or still-running tasks.
 - Preserve their original task IDs, plan versions, results, and cost records.
+- Carry a pending reservation only while its creator can still create it (waiting or claimed); a reservation whose creator has finished is abandoned and must be replaced by new work.
 - Transfer the predecessor's unfulfilled creation obligations (reserved task IDs it promised to create) to the successor, so their consumers are blocked if the successor finishes without creating them.
 - Route retained tasks’ later results to the active successor.
 - Discard obsolete outputs from downstream use while retaining their execution cost and profiling observations.
