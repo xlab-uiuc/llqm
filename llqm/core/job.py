@@ -160,7 +160,7 @@ class TaskReservation:
     """A future task ID and the continuation whose handler will create it.
 
     Only continuation handlers register new work, so the creator is always
-    a continuation. A continuation can include the reserved ID in its
+    a continuation, and only that creator can register the reserved task. A continuation can include the reserved ID in its
     required set before the task exists. The task enters a queue only after
     registration. Resource reservations at dispatch are accounted for
     separately.
@@ -450,7 +450,7 @@ class JobContext:
                 raise ValueError(f"expired snapshot: {identifier}")
 
     def _prepare_registration(self, tasks, continuations, reservations, artifacts=None, carry=(),
-                              transferred=None):
+                              transferred=None, committer=None):
         """Check a batch of records before changing job state.
 
         Records must use a plan of the current attempt, not necessarily the
@@ -467,7 +467,11 @@ class JobContext:
         batch. ``carry`` names existing tasks that a replacement
         continuation will retain. ``transferred`` maps existing reserved IDs
         to updated reservations whose creator changes during supersession;
-        they are validated, including for creation cycles, with the batch. Return the checked records and task routes
+        they are validated, including for creation cycles, with the batch.
+        ``committer`` is the continuation whose handler produced the batch;
+        a task whose ID is a pending reservation can only be registered by
+        that reservation's current creator, so ``register`` and
+        ``supersede`` (no committer) cannot fulfil reservations. Return the checked records and task routes
         for ``_commit_registration``.
         """
         available = self._artifacts if artifacts is None else artifacts
@@ -483,6 +487,10 @@ class JobContext:
             raise ValueError("reservation ID already used")
         new_res = dict(transferred or {}) | new_res
         all_res = self._reservations | new_res
+        for tid in new_tasks:
+            if tid in all_res and all_res[tid].creator_continuation_id != committer:
+                raise ValueError(f"task {tid} is reserved for creation by "
+                                 f"{all_res[tid].creator_continuation_id}")
         if all_res.keys() & all_conts.keys():
             raise ValueError("reserved task ID conflicts with a continuation ID")
         for record in (*tasks, *continuations):
@@ -681,11 +689,20 @@ class JobContext:
             self._queues[task.task_type].remove(task_id)
             return task
 
-    def _task_usable(self, task_id):
-        """Check current continuation membership and input validity."""
+    def _task_usable(self, task_id, *, awaiting_recovery: bool = False):
+        """Check current continuation membership and input validity.
+
+        With ``awaiting_recovery=True`` a member of a blocked continuation
+        also counts: its successful outputs are still published, so a
+        replacement that carries it can use them. Queued members of a
+        blocked continuation are never dispatched.
+        """
         cid = self._routes.get(task_id)
+        states = (ContinuationState.WAITING, ContinuationState.CLAIMED)
+        if awaiting_recovery:
+            states += (ContinuationState.BLOCKED,)
         return (task_id not in self._invalid_tasks and cid is not None and
-                self._continuation_states.get(cid) in (ContinuationState.WAITING, ContinuationState.CLAIMED)
+                self._continuation_states.get(cid) in states
                 and all(aid not in self._invalid_artifacts for aid in self._tasks[task_id].input_refs.values()))
 
     def accept_result(self, result: TaskResult) -> ReportDisposition:
@@ -741,11 +758,13 @@ class JobContext:
                 self._invalidate_task(result.task_id, result.error or result.status.value)
                 self.invalidate_artifacts((), reason=result.error or result.status.value)
                 return ReportDisposition.DISCARDED
-            if self.status is not JobStatus.ACTIVE or not self._task_usable(result.task_id):
-                return ReportDisposition.DISCARDED
+            # Wrong evidence invalidates the task whatever its continuation's
+            # state, so a later supersession cannot carry it.
             if sid in self._invalid_snapshots:
                 self._invalidate_task(result.task_id, "execution snapshot invalidated")
                 self.invalidate_artifacts((), reason="execution snapshot invalidated")
+                return ReportDisposition.DISCARDED
+            if self.status is not JobStatus.ACTIVE or not self._task_usable(result.task_id, awaiting_recovery=True):
                 return ReportDisposition.DISCARDED
             return ReportDisposition.ACCEPTED
 
@@ -804,7 +823,8 @@ class JobContext:
             self._active()
             task = self._tasks[task_id]
             result = self._results[self._task_results[task_id]]
-            if task_id in self._published or result.status is not TaskResultStatus.SUCCEEDED or not self._task_usable(task_id):
+            if (task_id in self._published or result.status is not TaskResultStatus.SUCCEEDED
+                    or not self._task_usable(task_id, awaiting_recovery=True)):
                 raise ValueError("task outputs cannot be published")
             records = self._validate_artifacts(artifacts, task, self._artifacts, result=result)
             self._artifacts.update(records)
@@ -1019,7 +1039,7 @@ class JobContext:
                 if any(c.supersedes_continuation_id for c in stage.continuations):
                     raise ValueError("supersession must be coordinated outside a handler")
                 prepared = self._prepare_registration(stage.tasks, stage.continuations, stage.reservations,
-                                                       self._artifacts | records)
+                                                       self._artifacts | records, committer=cid)
             except (ValueError, TypeError) as exc:
                 self._diagnostic_artifacts.update({a.artifact_id: a for a in stage.artifacts})
                 self._block(cid, str(exc))
@@ -1220,6 +1240,9 @@ class JobContext:
                     or continuation.plan_version != self.plan_version
                     or continuation.plan_version <= old.plan_version):
                 raise ValueError("supersession must use a newer current plan within this attempt")
+            if any(r.creator_continuation_id == old_id for r in reservations):
+                raise ValueError("a superseded continuation cannot create new work; "
+                                 "name the replacement as the reservation's creator")
             carried = set(old.required_task_ids) & set(continuation.required_task_ids)
             if carried and (old.requires_common_snapshot or continuation.requires_common_snapshot):
                 raise ValueError("common-snapshot groups cannot carry members")

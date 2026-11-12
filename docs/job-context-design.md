@@ -55,6 +55,8 @@ The result path has two distinct steps:
 
 A malformed output set must not erase genuine execution cost. Reports for unknown tasks or another job must not enter this job’s accounting.
 
+A report that ran on invalidated evidence invalidates its task whatever the state of its continuation. A valid success that arrives while its continuation is blocked is still published, so a replacement that carries the task can use it; queued members of a blocked continuation are not dispatched.
+
 Deduplication uses `result_id`, **plus a terminal-report association per task**. Otherwise, a second report with a different result ID could count the same execution twice. Conflicting reports are surfaced rather than silently accepted. Equivalent rules apply to `ContinuationRun`.
 
 Once all required successful outputs are published and usable, JobContext atomically **claims** a continuation. The Post-Processor then:
@@ -84,6 +86,7 @@ For a superseding continuation:
 - With `requires_common_snapshot=True`, replace the entire required task set.
 - Otherwise, explicitly retain eligible members from the predecessor, including completed or still-running tasks.
 - Preserve their original task IDs, plan versions, results, and cost records.
+- Reject new reservations that name the superseded continuation as creator; only its replacement (or another active continuation) can create new work. Only a reservation's creator can register the reserved task.
 - Carry a pending reservation only while its creator can still create it (waiting or claimed); a reservation whose creator has finished is abandoned and must be replaced by new work.
 - Transfer the predecessor's unfulfilled creation obligations (reserved task IDs it promised to create) to the successor, so their consumers are blocked if the successor finishes without creating them.
 - Route retained tasks’ later results to the active successor.
@@ -97,7 +100,7 @@ Supersession and publication must coordinate: if a handler is already running wh
 
 The requested behavior is:
 
-- For a continuation requiring a common snapshot, known execution snapshots must agree with the other members' execution snapshots **and with the planned calibration basis for the same backend** (`Task.calibration_snapshot_ids`, including relevant evidence from input-artifact dependencies): each known execution snapshot must be one of that member's planned or input snapshots for its backend. A backend can carry several kinds of evidence at once, such as provider properties and a measured readout calibration, so planned snapshots are not compared with each other. Snapshots from unrelated backends are not compared as though they described the same device.
+- For a continuation requiring a common snapshot, known execution snapshots must agree with the other members' execution snapshots **and with the planned calibration basis for the same backend** (`Task.calibration_snapshot_ids`, including relevant evidence from input-artifact dependencies): each known execution snapshot must be one of that member's planned or input snapshots for its backend, when the member has any for that backend (with none, there is nothing to contradict). A backend can carry several kinds of evidence at once, such as provider properties and a measured readout calibration, so planned snapshots are not compared with each other. Snapshots from unrelated backends are not compared as though they described the same device.
 - Agreement among execution snapshots alone is insufficient: tasks planned against S1 but all executed on S2 are a known disagreement and require refresh.
 - Unknown member snapshots generate a warning and do not block the group.
 - If every member’s execution snapshot is unknown, allow the group under that policy and record that compatibility was assumed, provided none of the planned/input evidence has been invalidated.

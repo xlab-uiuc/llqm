@@ -854,3 +854,57 @@ def test_classical_post_processing_of_expired_evidence_is_still_allowed():
     continuation, tasks = using(context, 'estimate', model, qpu=False)
     context.register(tasks=tasks, continuations=(continuation,))
     assert len(context.ready_tasks()) == 1
+
+
+def test_a_success_reported_while_blocked_can_be_carried_and_used():
+    # b succeeds after its sibling failed; its outputs stay publishable so the
+    # replacement that carries b can become ready.
+    context = job()
+    register(context, tids=('a', 'b'))
+    context.accept_result(report(context, 'a', status=TaskResultStatus.FAILED, error='boom', outputs={}))
+    assert context.continuation_states['c'] is ContinuationState.BLOCKED
+    publish(context, 'b')
+    assert context.ready_tasks() == ()
+    context.advance_plan()
+    replacement, tasks = group(context, cid='c2', tids=('b', 'a2'), predecessor='c')
+    context.supersede(replacement, tasks=tasks)
+    publish(context, 'a2')
+    assert context.claim_continuation('c2') is not None
+
+
+def test_a_superseded_continuation_cannot_be_named_as_a_creator():
+    context = job()
+    register(context, cid='cons', tids=('build',))
+    context.advance_plan()
+    replacement, _ = group(context, cid='cons2', tids=('build', 'q9'), predecessor='cons')
+    with pytest.raises(ValueError, match='superseded continuation cannot create'):
+        context.supersede(replacement, reservations=(
+            TaskReservation(task_id='q9', creator_continuation_id='cons'),))
+
+
+def test_only_the_creator_can_register_a_reserved_task():
+    # Another caller cannot take a reserved ID; the creator's own finish works.
+    context = job()
+    claim = streaming_setup(context, common=False)
+    q1 = group(context, cid='est', tids=('q1',))[1][0]
+    with pytest.raises(ValueError, match='reserved for creation by cons'):
+        context.register(tasks=(q1,))
+    context.stage_continuation(claim, tasks=(q1,))
+    assert context.finish_continuation(claim, run(context, claim)) is ReportDisposition.ACCEPTED
+    assert context.task_states['q1'] is TaskState.QUEUED
+
+
+def test_a_late_result_on_invalidated_evidence_is_invalidated_even_while_blocked():
+    # a ran on s1, which was invalidated while its continuation was blocked;
+    # it must not be carried into a replacement that could never use it.
+    context = job()
+    context.register_snapshot(CalibrationSnapshot(snapshot_id='s1', backend_id='qpu', data={}))
+    register(context, tids=('a', 'b'), qpu=True)
+    context.accept_result(report(context, 'b', status=TaskResultStatus.FAILED, error='x', outputs={}))
+    context.invalidate_snapshot('s1', reason='readout calibration was wrong')
+    result = report(context, 'a', execution_calibration_snapshot_id='s1')
+    assert context.accept_result(result) is ReportDisposition.DISCARDED
+    context.advance_plan()
+    replacement, tasks = group(context, cid='c2', tids=('a', 'b2'), qpu=True, predecessor='c')
+    with pytest.raises(ValueError, match='cannot carry invalid tasks'):
+        context.supersede(replacement, tasks=tasks)
