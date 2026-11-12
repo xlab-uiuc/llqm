@@ -19,7 +19,7 @@ The Post-Processor executes callbacks, and the Drift Gate assesses freshness. Jo
 
 ## What JobContext stores
 
-- **Identity and submission:** `job_id`, application, creation time, metadata. Constraints come from `application.constraints`, avoiding a second independently editable copy.
+- **Identity and submission:** `job_id`, application, creation time, metadata. Constraints come from `application.constraints`, avoiding a second independently editable copy. JobContext exists before classification, so the Classifier's output is attached once, before any work is registered, by replacing the application with its classified copy (same ID and constraints).
 - **Attempts and plans:** attempt history, current attempt, active plan version, and mappings from tasks/continuations to their originating attempts.
 - **Records:** tasks, continuations, task results, continuation runs, and artifacts indexed by their IDs.
 - **Snapshot references:** access to the backend-scoped snapshot records needed for validation; backend adapters and live backend objects remain elsewhere.
@@ -79,6 +79,7 @@ For a superseding continuation:
 - With `requires_common_snapshot=True`, replace the entire required task set.
 - Otherwise, explicitly retain eligible members from the predecessor, including completed or still-running tasks.
 - Preserve their original task IDs, plan versions, results, and cost records.
+- Transfer the predecessor's unfulfilled creation obligations (reserved task IDs it promised to create) to the successor, so their consumers are blocked if the successor finishes without creating them.
 - Route retained tasks’ later results to the active successor.
 - Discard obsolete outputs from downstream use while retaining their execution cost and profiling observations.
 

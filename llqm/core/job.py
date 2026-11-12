@@ -26,7 +26,7 @@ from llqm.common.measurement import Measurement, MeasurementStatus
 from llqm.common.types import JSONObject, ResourceType
 from llqm.common.validation import validate_json_object, validate_nonempty_string, validate_nonnegative_real
 from llqm.core._job_accounting import BudgetAssessment, BudgetState, UsageEntry, UsageLedger
-from llqm.core.application import Application, Constraints
+from llqm.core.application import Application, Classification, Constraints
 from llqm.core.artifact import Artifact, CalibrationSnapshot
 from llqm.core.continuation import Continuation, ContinuationInputs
 from llqm.core.result import ContinuationRun, ResourceUsage, TaskResult, TaskResultStatus
@@ -312,6 +312,24 @@ class JobContext:
         """Application constraints used across every attempt and plan revision."""
         return self.application.constraints
 
+    def set_classification(self, classification: Classification) -> Application:
+        """Attach the Classifier's output to the job's application (step 2).
+
+        JobContext is created before classification, so this replaces the
+        application with ``application.with_classification``, which keeps its
+        ID, program, hints, and constraints. It is allowed only before any
+        task or continuation is registered, because the Preprocessor's
+        decisions depend on it. Return the classified application.
+        """
+        if not isinstance(classification, Classification):
+            raise TypeError("classification must be a Classification")
+        with self._lock:
+            self._active()
+            if self._tasks or self._continuations:
+                raise ValueError("classification must be attached before work is registered")
+            self._application = self._application.with_classification(classification)
+            return self._application
+
     @property
     def plan_version(self) -> int:
         """Current job-wide plan version required for newly registered work."""
@@ -423,7 +441,8 @@ class JobContext:
             if identifier in self._invalid_snapshots:
                 raise ValueError(f"invalid snapshot: {identifier}")
 
-    def _prepare_registration(self, tasks, continuations, reservations, artifacts=None, carry=()):
+    def _prepare_registration(self, tasks, continuations, reservations, artifacts=None, carry=(),
+                              transferred=None):
         """Check a batch of records before changing job state.
 
         Records must use a plan of the current attempt, not necessarily the
@@ -438,7 +457,9 @@ class JobContext:
 
         ``artifacts`` can include validated inline outputs from the same
         batch. ``carry`` names existing tasks that a replacement
-        continuation will retain. Return the checked records and task routes
+        continuation will retain. ``transferred`` maps existing reserved IDs
+        to updated reservations whose creator changes during supersession;
+        they are validated, including for creation cycles, with the batch. Return the checked records and task routes
         for ``_commit_registration``.
         """
         available = self._artifacts if artifacts is None else artifacts
@@ -452,6 +473,7 @@ class JobContext:
         new_res = self._unique(reservations, TaskReservation, "task_id")
         if new_res.keys() & (self._reservations.keys() | all_tasks.keys()):
             raise ValueError("reservation ID already used")
+        new_res = dict(transferred or {}) | new_res
         all_res = self._reservations | new_res
         if all_res.keys() & all_conts.keys():
             raise ValueError("reserved task ID conflicts with a continuation ID")
@@ -1126,7 +1148,10 @@ class JobContext:
 
         Removed members and the predecessor's inline outputs become invalid.
         Retained tasks report to the successor, while obsolete work can
-        still report its execution cost.
+        still report its execution cost. Tasks the predecessor promised to
+        create, and has not yet created, become the successor's obligation:
+        if the successor finishes without creating them, their consumers are
+        blocked rather than left waiting.
         """
         with self._lock:
             self._active()
@@ -1147,7 +1172,11 @@ class JobContext:
                         raise ValueError("cannot carry invalid tasks")
                 elif tid not in self._reservations:
                     raise ValueError("carried ID must be a task or a pending reservation")
-            prepared = self._prepare_registration(tasks, (continuation,), reservations, carry=carried)
+            transferred = {tid: replace(r, creator_continuation_id=continuation.continuation_id)
+                           for tid, r in self._reservations.items()
+                           if r.creator_continuation_id == old_id and tid not in self._tasks}
+            prepared = self._prepare_registration(tasks, (continuation,), reservations, carry=carried,
+                                                  transferred=transferred)
             self._successors[old_id] = continuation.continuation_id
             self._continuation_states[old_id] = ContinuationState.SUPERSEDED
             self._deadlines.pop(old_id, None)
@@ -1238,7 +1267,7 @@ class JobContext:
             self._ledger.memory_peak = measurement
             if measurement.status is MeasurementStatus.OBSERVED:
                 self._ledger.memory_observed_lower_bound = max(self._ledger.memory_observed_lower_bound, measurement.value)
-            self._ledger.memory_revision = len(self._ledger.entries)
+            self._ledger.memory_revision = self._ledger.memory_entry_count()
 
     def finalize(self, candidate_artifact_id: str, *, fidelity_passed: bool,
                  reason: str, allow_uncertain_budget: bool = False) -> JobOutcome:
