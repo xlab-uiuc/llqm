@@ -74,6 +74,11 @@ Artifacts and new work produced during a handler are **staged until its successf
 
 The Drift Gate decides that evidence is invalid. JobContext applies that invalidation through artifact dependencies and continuation groups. The Preprocessor/technique constructs the replacement work.
 
+The Drift Gate reports one of two events, and JobContext treats them differently:
+
+- **Expired** (`expire_snapshot`): the backend has been recalibrated, but the recorded state was correct while it was current. Queued tasks planned against the snapshot are invalidated, together with the rest of their common-snapshot groups, and new work cannot be planned against it. Work that already ran, and its artifacts, stay valid, so a group that completed on one snapshot can still be combined. Dispatched work is judged by its execution snapshot when it reports.
+- **Invalidated** (`invalidate_snapshot`): the evidence itself was wrong. Everything that used it, including completed work and derived results, becomes invalid.
+
 For a superseding continuation:
 
 - With `requires_common_snapshot=True`, replace the entire required task set.

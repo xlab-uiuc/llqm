@@ -273,6 +273,7 @@ class JobContext:
         self._invalid_tasks: set[str] = set()
         self._invalid_artifacts: set[str] = set()
         self._invalid_snapshots: set[str] = set()
+        self._expired_snapshots: set[str] = set()
         self._invalid_continuations: set[str] = set()
         self._published: dict[str, tuple[str, ...]] = {}
         self._routes: dict[str, str] = {}
@@ -433,13 +434,20 @@ class JobContext:
                 raise ValueError("snapshot ID already registered")
             self._snapshots[snapshot.snapshot_id] = snapshot
 
-    def _check_snapshot_ids(self, identifiers) -> None:
-        """Require referenced snapshots to be registered and not invalidated."""
+    def _check_snapshot_ids(self, identifiers, *, planning: bool = False) -> None:
+        """Require referenced snapshots to be registered and not invalidated.
+
+        With ``planning=True`` (new work planned against these snapshots),
+        expired snapshots are rejected as well. Records of work that already
+        ran may still reference an expired snapshot.
+        """
         for identifier in identifiers:
             if identifier not in self._snapshots:
                 raise ValueError(f"unknown snapshot: {identifier}")
             if identifier in self._invalid_snapshots:
                 raise ValueError(f"invalid snapshot: {identifier}")
+            if planning and identifier in self._expired_snapshots:
+                raise ValueError(f"expired snapshot: {identifier}")
 
     def _prepare_registration(self, tasks, continuations, reservations, artifacts=None, carry=(),
                               transferred=None):
@@ -512,7 +520,7 @@ class JobContext:
             for aid in task.input_refs.values():
                 if aid not in available or aid in self._invalid_artifacts:
                     raise ValueError("task input artifact is unavailable")
-            self._check_snapshot_ids(task.calibration_snapshot_ids)
+            self._check_snapshot_ids(task.calibration_snapshot_ids, planning=True)
         for tid, reservation in new_res.items():
             creator = reservation.creator_continuation_id
             if creator not in all_conts or tid not in routes:
@@ -1094,13 +1102,40 @@ class JobContext:
                         self._invalidate_task(tid, reason)
                 changed = before != (len(self._invalid_artifacts), len(self._invalid_tasks))
 
-    def invalidate_snapshot(self, snapshot_id: str, *, reason: str) -> None:
-        """Invalidate calibration evidence and dependent work.
+    def expire_snapshot(self, snapshot_id: str, *, reason: str) -> None:
+        """Mark calibration evidence as no longer current for new work.
 
-        Check planned and recorded execution snapshots, including results
-        awaiting artifact publication, then follow artifact dependencies.
-        The caller supplies the invalidation reason; freshness is not
-        inferred from timestamps here.
+        Expiry is the routine case: the backend has been recalibrated, but
+        the recorded state was correct while it was current. Queued tasks
+        planned against the snapshot are invalidated, and through
+        ``_invalidate_task`` so are the other members of their common-snapshot
+        groups, including completed ones, since a fresh member cannot be
+        combined with old ones. New work planned against the snapshot is
+        rejected. Work that already ran, its results, and its artifacts stay
+        valid, so a common-snapshot group that completed on this snapshot can
+        still be combined. A dispatched task is judged by its execution
+        snapshot when its result arrives. Use ``invalidate_snapshot`` when the
+        evidence itself is wrong.
+        """
+        with self._lock:
+            validate_nonempty_string(reason, "reason")
+            if snapshot_id not in self._snapshots:
+                raise ValueError("unknown snapshot")
+            self._expired_snapshots.add(snapshot_id)
+            for tid, task in tuple(self._tasks.items()):
+                if (self._task_states[tid] is TaskState.QUEUED
+                        and snapshot_id in task.calibration_snapshot_ids):
+                    self._invalidate_task(tid, reason)
+            self.invalidate_artifacts((), reason=reason)
+
+    def invalidate_snapshot(self, snapshot_id: str, *, reason: str) -> None:
+        """Invalidate calibration evidence that was wrong, and all dependent work.
+
+        Unlike expiry, this applies when the evidence itself cannot be
+        trusted, so work that already ran on it is invalid too. Check planned
+        and recorded execution snapshots, including results awaiting
+        artifact publication, then follow artifact dependencies. The caller
+        supplies the reason; freshness is not inferred from timestamps here.
         """
         with self._lock:
             validate_nonempty_string(reason, "reason")
