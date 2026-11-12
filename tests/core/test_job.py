@@ -8,7 +8,7 @@ import pytest
 from llqm.common.measurement import Measurement, MeasurementStatus
 from llqm.common.types import ResourceType
 from llqm.core import (
-    Application, Artifact, BudgetState, CalibrationSnapshot, Constraints,
+    Application, Artifact, BudgetState, CalibrationSnapshot, Classification, Constraints,
     Continuation, ContinuationRun, ContinuationState, JobContext, JobStatus,
     QPUOperation, ReportDisposition, ResourceUsage, Task, TaskReservation,
     TaskResult, TaskResultStatus, TaskState, TaskType,
@@ -694,3 +694,52 @@ def test_budget_overrun_is_named_in_the_outcome_reason():
     outcome = context.finalize('final', fidelity_passed=True, reason='fidelity met')
     assert outcome.status is JobStatus.FAILED
     assert 'budget exceeded: classical_time_budget_s' in outcome.reason
+
+
+def test_superseding_a_creator_transfers_its_creation_obligation():
+    # The replacement creator inherits the reserved task; if it finishes
+    # without creating it, the waiting consumer is blocked, not left waiting.
+    context = job()
+    streaming_setup(context, common=False)
+    context.advance_plan()
+    replacement, _ = group(context, cid='cons2', tids=('build',), predecessor='cons')
+    context.supersede(replacement)
+    claim = context.claim_continuation('cons2')
+    context.finish_continuation(claim, run(context, claim))
+    assert context.continuation_states['est'] is ContinuationState.BLOCKED
+
+
+def test_pending_memory_reservation_keeps_the_budget_uncertain():
+    # An outstanding allocation below the historical peak adds nothing to the
+    # projected peak, but the evidence is still unsettled.
+    context = job(constraints=Constraints(memory_budget_bytes=1000))
+    register(context, tids=('a', 'b'))
+    context.dispatch('b', reservation=ResourceUsage(peak_memory_bytes=estimated(10)))
+    publish(context, 'a', usage=ResourceUsage(peak_memory_bytes=observed(500)))
+    context.record_memory_peak(observed(500))
+    assert context.budget_assessments()['memory_budget_bytes'].state is BudgetState.UNCERTAIN
+
+
+def test_qpu_reports_do_not_require_memory_evidence():
+    # QPU tasks report no host or device memory, so their reports leave the
+    # memory budget without missing evidence.
+    context = job(constraints=Constraints(memory_budget_bytes=1000))
+    register(context, qpu=True)
+    context.dispatch('t', reservation=ResourceUsage(quantum_time_s=observed(1)))
+    publish(context, usage=ResourceUsage(quantum_time_s=observed(1), shots=observed(10)))
+    assessment = context.budget_assessments()['memory_budget_bytes']
+    assert (assessment.state, assessment.missing) == (BudgetState.WITHIN, 0)
+
+
+def test_classification_is_attached_before_work_without_changing_identity():
+    # JobContext exists before classification (step 2); the classifier's output
+    # replaces the application record while keeping its ID and constraints.
+    context = job(constraints=Constraints(shot_budget=10))
+    original = context.application
+    context.set_classification(Classification(application_type='vqe', confidence=0.9))
+    assert context.application.classification.application_type == 'vqe'
+    assert context.application.application_id == original.application_id
+    assert context.application.constraints is original.constraints
+    register(context)
+    with pytest.raises(ValueError, match='before work'):
+        context.set_classification(Classification(application_type='qaoa'))
