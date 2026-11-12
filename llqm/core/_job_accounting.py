@@ -1,4 +1,10 @@
-"""Internal evidence ledger for JobContext; all calls hold the job lock."""
+"""Resource usage and budget assessments used by JobContext.
+
+Observed usage, estimates, missing evidence, and reservations remain
+separate when checking budgets. JobContext validates and deduplicates
+reports and manages reservations. This module aggregates their usage while
+the caller holds the job lock.
+"""
 
 from dataclasses import dataclass
 from enum import StrEnum
@@ -9,6 +15,14 @@ from llqm.core.result import ResourceUsage
 
 
 class BudgetState(StrEnum):
+    """The available evidence for compliance with one resource budget.
+
+    ``WITHIN`` means the evidence establishes compliance. ``EXCEEDED`` means
+    observed usage alone exceeds the limit. ``UNCERTAIN`` means estimates,
+    missing evidence, or nonzero outstanding reservations prevent a
+    definitive result.
+    """
+
     WITHIN = "within"
     EXCEEDED = "exceeded"
     UNCERTAIN = "uncertain"
@@ -16,6 +30,19 @@ class BudgetState(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class BudgetAssessment:
+    """Usage and supporting evidence for one configured resource limit.
+
+    ``limit``, ``observed``, ``estimated``, and ``reserved`` use the same
+    unit: seconds, shots, or bytes. ``missing`` counts gaps in applicable
+    evidence. ``estimated_count`` records that estimates were used, even if
+    their values were zero.
+
+    Time and shots are summed. For memory, ``observed`` is a lower bound on
+    the peak. ``estimated`` is the amount by which an estimated peak exceeds
+    that bound, and ``reserved`` is any further amount needed for pending
+    allocations.
+    """
+
     limit: int | float
     observed: int | float
     estimated: int | float
@@ -25,6 +52,7 @@ class BudgetAssessment:
 
     @property
     def state(self) -> BudgetState:
+        """Return the budget state, prioritizing observed excess."""
         if self.observed > self.limit:
             return BudgetState.EXCEEDED
         if self.missing or self.estimated_count or self.reserved:
@@ -33,12 +61,23 @@ class BudgetAssessment:
 
     @property
     def projected_exceeded(self) -> bool:
+        """Return whether recorded usage and reservations project an overrun.
+
+        Estimates can prevent admission without establishing observed
+        excess. JobContext checks missing evidence separately.
+        """
         return self.observed + self.estimated + self.reserved > self.limit
 
 
 @dataclass(frozen=True, slots=True)
 class UsageEntry:
-    """An accepted contribution with applicability retained separately from values."""
+    """Reported or reserved resource usage for one attempt.
+
+    ``attempt_id`` identifies the originating attempt. ``quantum`` and
+    ``gpu`` indicate whether missing measurements for those resources count
+    as missing evidence. CPU time and host memory always apply. Explicit
+    numeric values are counted even when the corresponding flag is false.
+    """
 
     attempt_id: int
     usage: ResourceUsage
@@ -47,7 +86,21 @@ class UsageEntry:
 
 
 class UsageLedger:
+    """The job's resource usage and reservations across all attempts.
+
+    ``entries`` stores contributions from terminal reports. ``reservations``
+    stores expected usage for admitted work awaiting a report. JobContext
+    manages both under its lock and does not reset them between attempts.
+
+    ``memory_peak`` holds external telemetry for the job.
+    ``memory_revision`` is the number of report entries that telemetry
+    covers; later reports make coverage incomplete.
+    ``memory_observed_lower_bound`` preserves the largest observed peak even
+    when a later sample is lower.
+    """
+
     def __init__(self) -> None:
+        """Create an empty ledger with no reported usage or memory evidence."""
         self.entries: dict[str, UsageEntry] = {}
         self.reservations: dict[str, UsageEntry] = {}
         self.memory_peak: Measurement = Measurement()
@@ -55,10 +108,31 @@ class UsageLedger:
         self.memory_revision = -1
 
     def record(self, identifier: str, entry: UsageEntry) -> None:
+        """Store a usage entry under its report identifier.
+
+        JobContext checks duplicate and conflicting reports before calling
+        this method. Task result and continuation run keys use separate
+        prefixes.
+        """
         self.entries[identifier] = entry
 
     def assess(self, constraints: Constraints, *, attempt_id: int | None = None,
                additional: UsageEntry | None = None) -> dict[str, BudgetAssessment]:
+        """Return an assessment for each configured resource budget.
+
+        Results are keyed by Constraints field name; unspecified limits are
+        omitted. ``attempt_id=None`` includes all attempts. A supplied ID
+        filters reports and reservations to that attempt. ``additional`` is
+        a proposed reservation included only in this calculation, allowing
+        an admission check before it is stored.
+
+        Time and shots are summed. Individual memory peaks provide lower
+        bounds, while external telemetry describes the job's concurrent
+        peak. Job telemetry cannot establish an individual attempt's peak.
+        Pending memory allocations are summed and compared with the
+        historical peak, since those allocations need not overlap with past
+        execution.
+        """
         entries = [e for e in self.entries.values() if attempt_id is None or e.attempt_id == attempt_id]
         pending = [e for e in self.reservations.values() if attempt_id is None or e.attempt_id == attempt_id]
         if additional is not None:

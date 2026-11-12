@@ -1,10 +1,13 @@
-"""In-memory job state and atomic handoffs between LLQM runtime components.
+"""The execution state and records for a submitted application.
 
-JobContext does not execute callbacks or contact backends. The Post-processor
-claims continuations, invokes their handlers outside the job lock, stages their
-products, and submits ContinuationRun. The runtime drains events/typed queues
-and polls check_recovery_timeouts; this module starts no background threads.
-All stored core records retain their read-only-by-convention payload contract.
+JobContext owns tasks, continuations, artifacts, attempts, and resource
+accounting. The Post-processor collects results and invokes continuation
+handlers; the Drift Gate decides when calibration evidence is invalid.
+JobContext checks their inputs and applies their decisions.
+
+The runtime submits queued tasks, handles notifications, and calls
+``check_recovery_timeouts`` while the job is active. Stored records and SDK
+payloads remain read-only by convention.
 """
 
 from collections import defaultdict, deque
@@ -37,6 +40,13 @@ __all__ = [
 
 
 class JobStatus(StrEnum):
+    """The current state of a job or attempt.
+
+    ``ACTIVE`` means work or recovery can continue. The remaining values
+    describe a terminal outcome: completed, failed, cancelled, or
+    infeasible.
+    """
+
     ACTIVE = "active"
     COMPLETED = "completed"
     FAILED = "failed"
@@ -45,6 +55,14 @@ class JobStatus(StrEnum):
 
 
 class TaskState(StrEnum):
+    """The execution progress of a registered task.
+
+    ``DISPATCHED`` means the Executor can submit the task; it does not
+    establish that the backend has started running it. A successful task
+    keeps its execution outcome and resource usage even if its outputs are
+    later invalidated.
+    """
+
     QUEUED = "queued"
     DISPATCHED = "dispatched"
     SUCCEEDED = "succeeded"
@@ -53,6 +71,14 @@ class TaskState(StrEnum):
 
 
 class ContinuationState(StrEnum):
+    """The readiness and execution state of a continuation.
+
+    ``WAITING`` means the required outputs are not yet claimed. ``CLAIMED``
+    allows one handler invocation. ``BLOCKED`` requires a recovery decision,
+    and ``FAILED`` records an unsuccessful invocation. ``SUPERSEDED`` means
+    a replacement continuation receives the retained tasks' results.
+    """
+
     WAITING = "waiting"
     CLAIMED = "claimed"
     SUCCEEDED = "succeeded"
@@ -62,6 +88,16 @@ class ContinuationState(StrEnum):
 
 
 class ReportDisposition(StrEnum):
+    """The result of processing a task report or continuation run.
+
+    ``ACCEPTED`` allows task outputs to be published or confirms that a
+    handler's staged outputs and work were committed. ``DUPLICATE`` leaves
+    state and accounting unchanged. ``DISCARDED`` retains cost but excludes
+    outputs from failed or obsolete work. ``REJECTED`` retains cost when
+    output validation fails. Reports with incorrect ownership or conflicting
+    terminal results raise an exception.
+    """
+
     ACCEPTED = "accepted"
     DUPLICATE = "duplicate"
     DISCARDED = "discarded"
@@ -70,6 +106,13 @@ class ReportDisposition(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class JobAttempt:
+    """One execution attempt and the plan versions used within it.
+
+    ``attempt_id`` identifies the attempt, and ``plan_versions`` lists its
+    revisions. JobContext replaces this record when the plan or status
+    changes. Resource usage remains part of the job's total across attempts.
+    """
+
     attempt_id: int
     plan_versions: tuple[int, ...]
     status: JobStatus = JobStatus.ACTIVE
@@ -78,6 +121,15 @@ class JobAttempt:
 
 @dataclass(frozen=True, slots=True)
 class JobOutcome:
+    """The final job status and the candidate assessed for fidelity.
+
+    ``candidate_artifact_id`` and ``fidelity_passed`` retain the achieved
+    output and checker verdict when supplied. A failed fidelity check can
+    still retain a candidate, and a passing check can still exceed a
+    resource budget. Late reports update accounting without changing this
+    outcome.
+    """
+
     status: JobStatus
     reason: str
     attempt_id: int
@@ -88,7 +140,14 @@ class JobOutcome:
 
 @dataclass(frozen=True, slots=True)
 class JobEvent:
-    """Runtime notification; subject identifies a retained record or blocked handler."""
+    """A notification for the runtime to collect with ``drain_events``.
+
+    ``kind`` identifies the event, such as a recorded result or a
+    cancellation request. ``subject_id`` names the corresponding report,
+    task, continuation, or job. ``deadline`` is an optional recovery
+    deadline in monotonic seconds. The runtime carries out requested
+    actions; creating an event does not itself cancel backend work.
+    """
 
     kind: str
     subject_id: str
@@ -98,13 +157,20 @@ class JobEvent:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TaskReservation:
-    """A promised task ID and the registered producer responsible for creating it."""
+    """A future task ID and the task or continuation that will create it.
+
+    Exactly one of ``creator_task_id`` and ``creator_continuation_id`` is
+    set. A continuation can include the reserved ID in its required set
+    before the task exists. The task enters a queue only after registration.
+    Resource reservations at dispatch are accounted for separately.
+    """
 
     task_id: str
     creator_task_id: str | None = None
     creator_continuation_id: str | None = None
 
     def __post_init__(self) -> None:
+        """Validate identifiers and require exactly one creator."""
         validate_nonempty_string(self.task_id, "reserved task_id")
         if (self.creator_task_id is None) == (self.creator_continuation_id is None):
             raise ValueError("reservation requires exactly one creator")
@@ -114,6 +180,7 @@ class TaskReservation:
 
     @property
     def creator_id(self) -> str:
+        """Return the responsible task or continuation's ID."""
         creator = self.creator_task_id if self.creator_task_id is not None else self.creator_continuation_id
         assert creator is not None  # Exactly one creator is validated at construction.
         return creator
@@ -121,7 +188,14 @@ class TaskReservation:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ContinuationClaim:
-    """An identity-checked invocation token and stable input mapping."""
+    """Permission to invoke one continuation with its collected inputs.
+
+    ``inputs`` maps required task IDs to their published artifacts.
+    JobContext checks the claim by identity when the Post-processor reports
+    completion. Inputs remain read-only by convention. If they become
+    invalid while the handler runs, its usage is recorded but its outputs
+    are not published.
+    """
 
     continuation: Continuation
     inputs: ContinuationInputs
@@ -130,6 +204,8 @@ class ContinuationClaim:
 
 @dataclass(frozen=True, slots=True)
 class _Stage:
+    """Artifacts and new work held until a continuation completes successfully."""
+
     artifacts: tuple[Artifact, ...] = ()
     tasks: tuple[Task, ...] = ()
     continuations: tuple[Continuation, ...] = ()
@@ -137,28 +213,42 @@ class _Stage:
 
 
 class JobContext:
-    """Authoritative state for one application and its cumulative execution cost.
+    """The records and mutable execution state for one submitted application.
 
-    register() commits ready work into typed queues. ready_tasks() exposes it;
-    dispatch() atomically admits work and reserves its projected usage before
-    the Executor submits it. Estimates are permitted for admission; missing
-    applicable evidence needs an explicit allow_uncertain policy decision.
+    ``register`` checks new tasks and continuations and places ready tasks
+    in typed queues. ``dispatch`` checks budgets and reserves the selected
+    task's expected usage before the Executor submits it.
 
-    accept_result() counts correlated execution cost even when outputs are
-    rejected or stale. publish_task_artifacts() is the separate publication
-    transaction. claim_continuation()/stage_continuation()/finish_continuation()
-    form the equivalent transaction for inline handlers and their new work.
+    The Post-processor records each task result with ``accept_result`` and
+    publishes its artifacts with ``publish_task_artifacts``. For inline
+    work, ``claim_continuation`` provides the inputs, ``stage_continuation``
+    holds the handler's outputs and new work, and ``finish_continuation``
+    accepts or discards them together. Handlers execute outside the job
+    lock.
 
-    The default recovery window is 60 seconds. The owning runtime MUST poll
-    check_recovery_timeouts() while a job is active. Blocked/rejected events
-    let the Preprocessor choose recovery before this finite deadline.
-    State claims prevent duplicate invocation within this process; persistence
-    and restart recovery are outside this in-memory implementation.
+    Constraints come from the application and apply across all attempts.
+    Reports from failed, cancelled, or superseded work still contribute to
+    resource usage. Estimates remain labelled, and missing applicable
+    evidence requires an explicit policy decision.
+
+    The runtime calls ``check_recovery_timeouts`` to enforce the recovery
+    window, which defaults to 60 seconds. JobContext keeps state in memory
+    and does not implement restart recovery. Registry properties return
+    read-only copies of mappings while retaining record and payload
+    references. Private state helpers use the caller's job lock unless they
+    acquire it themselves.
     """
 
     def __init__(self, application: Application, *, job_id: str | None = None,
                  metadata: JSONObject | None = None, recovery_timeout_s: float = 60,
                  clock: Callable[[], float] = monotonic) -> None:
+        """Create attempt zero and plan zero for a submitted application.
+
+        Constraints come from the application. Submission metadata is copied;
+        the application itself remains a reference. ``clock`` supplies
+        monotonic seconds for recovery deadlines, independently of UTC record
+        timestamps. ``recovery_timeout_s`` bounds unresolved recovery waits.
+        """
         if not isinstance(application, Application):
             raise TypeError("application must be an Application")
         self._job_id = str(uuid4()) if job_id is None else job_id
@@ -209,14 +299,17 @@ class JobContext:
 
     @property
     def job_id(self) -> str:
+        """Stable identity shared by all records owned by this job."""
         return self._job_id
 
     @property
     def application(self) -> Application:
+        """Submitted application record, retained by reference."""
         return self._application
 
     @property
     def created_at(self) -> datetime:
+        """UTC timestamp when this context was created."""
         return self._created_at
 
     @property
@@ -226,80 +319,99 @@ class JobContext:
 
     @property
     def constraints(self) -> Constraints:
+        """Application constraints used across every attempt and plan revision."""
         return self.application.constraints
 
     @property
     def plan_version(self) -> int:
+        """Current job-wide plan version required for newly registered work."""
         return self._plan_version
 
     @property
     def attempt_id(self) -> int:
+        """Identifier of the latest attempt, including after it has ended."""
         return self._attempt_id
 
     @property
     def status(self) -> JobStatus:
+        """Overall job state, distinct from the current attempt's state."""
         return self._status
 
     @property
     def outcome(self) -> JobOutcome | None:
+        """Selected final outcome, or None while the job remains active."""
         return self._outcome
 
     def _view(self, name: str) -> Mapping:
+        """Return a read-only copy of a registry while retaining its records."""
         with self._lock:
             return MappingProxyType(dict(getattr(self, name)))
 
     @property
     def tasks(self) -> Mapping[str, Task]:
+        """Registered tasks, including completed, invalidated, and obsolete work."""
         return self._view("_tasks")
 
     @property
     def continuations(self) -> Mapping[str, Continuation]:
+        """Registered continuation declarations, including superseded history."""
         return self._view("_continuations")
 
     @property
     def artifacts(self) -> Mapping[str, Artifact]:
+        """Published artifacts; ``artifact_is_usable`` checks validity."""
         return self._view("_artifacts")
 
     @property
     def diagnostic_artifacts(self) -> Mapping[str, Artifact]:
+        """Unpublished handler artifacts kept for inspection."""
         return self._view("_diagnostic_artifacts")
 
     @property
     def snapshots(self) -> Mapping[str, CalibrationSnapshot]:
+        """Registered calibration evidence, including subsequently invalidated IDs."""
         return self._view("_snapshots")
 
     @property
     def results(self) -> Mapping[str, TaskResult]:
+        """Recorded terminal task reports, including unusable output reports."""
         return self._view("_results")
 
     @property
     def continuation_runs(self) -> Mapping[str, ContinuationRun]:
+        """Recorded handler runs, including failed and superseded work."""
         return self._view("_runs")
 
     @property
     def task_states(self) -> Mapping[str, TaskState]:
+        """Snapshot of task execution progress keyed by task ID."""
         return self._view("_task_states")
 
     @property
     def continuation_states(self) -> Mapping[str, ContinuationState]:
+        """Snapshot of readiness, invocation, and recovery state by continuation ID."""
         return self._view("_continuation_states")
 
     @property
     def attempts(self) -> Mapping[int, JobAttempt]:
+        """Attempt history with originating plan versions and recorded outcomes."""
         return self._view("_attempts")
 
     @property
     def usage_entries(self) -> Mapping[str, UsageEntry]:
+        """Counted execution contributions keyed by report kind and report ID."""
         with self._lock:
             return MappingProxyType(dict(self._ledger.entries))
 
     def drain_events(self) -> tuple[JobEvent, ...]:
+        """Atomically return queued notifications in order and clear the queue."""
         with self._lock:
             events = tuple(self._events)
             self._events.clear()
             return events
 
     def _active(self) -> None:
+        """Reject new work unless both the job and latest attempt are active."""
         if self._status is not JobStatus.ACTIVE or self._attempts[self.attempt_id].status is not JobStatus.ACTIVE:
             raise ValueError("job has no active attempt")
 
@@ -314,6 +426,7 @@ class JobContext:
             self._snapshots[snapshot.snapshot_id] = snapshot
 
     def _check_snapshot_ids(self, identifiers) -> None:
+        """Require referenced snapshots to be registered and not invalidated."""
         for identifier in identifiers:
             if identifier not in self._snapshots:
                 raise ValueError(f"unknown snapshot: {identifier}")
@@ -321,6 +434,17 @@ class JobContext:
                 raise ValueError(f"invalid snapshot: {identifier}")
 
     def _prepare_registration(self, tasks, continuations, reservations, artifacts=None, carry=()):
+        """Check a batch of records before changing job state.
+
+        Tasks must belong to this application and plan, have usable inputs,
+        and match their continuation's required set. Reserved task IDs must
+        have a creator, and creation dependencies must not form a cycle.
+
+        ``artifacts`` can include validated inline outputs from the same
+        batch. ``carry`` names existing tasks that a replacement
+        continuation will retain. Return the checked records and task routes
+        for ``_commit_registration``.
+        """
         available = self._artifacts if artifacts is None else artifacts
         new_tasks = self._unique(tasks, Task, "task_id")
         new_conts = self._unique(continuations, Continuation, "continuation_id")
@@ -382,6 +506,7 @@ class JobContext:
         graph.update({tid: (r.creator_id,) for tid, r in all_res.items() if tid not in all_tasks})
         visiting, done = set(), set()
         def visit(node):
+            """Detect a cycle by tracking the current creation-dependency path."""
             if node in visiting:
                 raise ValueError("cyclic task creation obligations")
             if node in done:
@@ -397,6 +522,7 @@ class JobContext:
 
     @staticmethod
     def _unique(records, record_type, field_name):
+        """Index records by ID, rejecting wrong types and duplicate identifiers."""
         result = {}
         for record in records:
             if not isinstance(record, record_type):
@@ -408,6 +534,11 @@ class JobContext:
         return result
 
     def _commit_registration(self, prepared) -> None:
+        """Store a validated batch and queue its tasks.
+
+        Registering a task fulfills any reservation for its ID. IDs whose
+        tasks have not been created remain reserved and are not queued.
+        """
         tasks, conts, reservations, routes = prepared
         self._tasks.update(tasks)
         self._continuations.update(conts)
@@ -422,7 +553,13 @@ class JobContext:
 
     def register(self, *, tasks: Sequence[Task] = (), continuations: Sequence[Continuation] = (),
                  reservations: Sequence[TaskReservation] = ()) -> None:
-        """Atomically register complete associations and enqueue ready tasks."""
+        """Register tasks and continuations together, then queue ready tasks.
+
+        Each required task ID must have a registered task, a task in this
+        batch, or a creation reservation. Task inputs must already be
+        usable. Use ``supersede`` for replacement continuations and
+        ``stage_continuation`` for work created inside a handler.
+        """
         with self._lock:
             self._active()
             if any(c.supersedes_continuation_id is not None for c in continuations):
@@ -430,6 +567,11 @@ class JobContext:
             self._commit_registration(self._prepare_registration(tasks, continuations, reservations))
 
     def ready_tasks(self, task_type: TaskType | None = None) -> tuple[Task, ...]:
+        """Return usable queued tasks, optionally filtered by ``task_type``.
+
+        The tasks remain queued until ``dispatch`` checks their current
+        state and budget. Reading this list does not reserve resources.
+        """
         with self._lock:
             if self.status is not JobStatus.ACTIVE:
                 return ()
@@ -438,6 +580,12 @@ class JobContext:
                          if self._task_states[tid] is TaskState.QUEUED and self._task_usable(tid))
 
     def _entry(self, owner, usage):
+        """Associate usage with its original attempt and applicable resources.
+
+        QPU tasks have quantum usage. GPU usage applies to GPU tasks, tasks
+        requesting GPUs, and inline handlers, whose resource type is not
+        declared. CPU usage is always applicable in the ledger.
+        """
         if not isinstance(usage, ResourceUsage):
             raise TypeError("usage must be ResourceUsage")
         task = isinstance(owner, Task)
@@ -446,12 +594,25 @@ class JobContext:
         return UsageEntry(self._plan_attempt[owner.plan_version], usage, quantum, gpu)
 
     def budget_assessments(self, *, attempt_id: int | None = None) -> Mapping[str, BudgetAssessment]:
+        """Return resource usage and evidence for each configured budget.
+
+        ``attempt_id=None`` includes all attempts and outstanding
+        reservations, including obsolete work. A supplied attempt ID filters
+        the returned assessments; admission checks still use the total job
+        budget.
+        """
         with self._lock:
             if attempt_id is not None and attempt_id not in self._attempts:
                 raise ValueError("unknown attempt")
             return MappingProxyType(self._ledger.assess(self.constraints, attempt_id=attempt_id))
 
     def _admit(self, owner, reservation, allow_uncertain):
+        """Check whether the job budget allows a proposed usage reservation.
+
+        A projected overrun prevents admission. Estimates are allowed, but
+        missing applicable evidence requires ``allow_uncertain=True``.
+        Return the usage entry without adding it to the ledger.
+        """
         entry = self._entry(owner, reservation)
         for assessment in self._ledger.assess(self.constraints, additional=entry).values():
             if assessment.projected_exceeded or (assessment.missing and not allow_uncertain):
@@ -460,7 +621,12 @@ class JobContext:
 
     def dispatch(self, task_id: str, *, reservation: ResourceUsage = ResourceUsage(),
                  allow_uncertain: bool = False) -> Task:
-        """Reserve cost and mark dispatched before an Executor performs submission."""
+        """Reserve usage and mark a task as dispatched before submission.
+
+        Return the task and remove it from its ready queue after the checks
+        pass. The Executor reports a terminal outcome even if submission
+        fails, so the reservation can be replaced with reported usage.
+        """
         with self._lock:
             self._active()
             task = self._tasks[task_id]
@@ -473,16 +639,25 @@ class JobContext:
             return task
 
     def _task_usable(self, task_id):
+        """Check current continuation membership and input validity."""
         cid = self._routes.get(task_id)
         return (task_id not in self._invalid_tasks and cid is not None and
                 self._continuation_states.get(cid) in (ContinuationState.WAITING, ContinuationState.CLAIMED)
                 and all(aid not in self._invalid_artifacts for aid in self._tasks[task_id].input_refs.values()))
 
     def accept_result(self, result: TaskResult) -> ReportDisposition:
-        """Record cost once; return whether successful outputs may be published.
+        """Record task usage and check whether its outputs can be used.
 
-        Duplicate IDs retain the first payload. Comparable report fields must
-        agree; opaque SDK payloads are never compared or traversed.
+        ``task_id``, ``job_id``, and ``plan_version`` identify the original
+        execution. Current continuation membership and validity determine
+        whether its outputs are still usable. Usage replaces the task's
+        reservation before output validation, including for late reports
+        after the job ends.
+
+        Repeated result IDs retain the first payload. Comparable report
+        fields must agree; SDK payloads are neither compared nor inspected.
+        ``ACCEPTED`` allows the Post-processor to construct artifacts and
+        call ``publish_task_artifacts``.
         """
         if not isinstance(result, TaskResult):
             raise TypeError("result must be a TaskResult")
@@ -535,6 +710,14 @@ class JobContext:
             return ReportDisposition.ACCEPTED
 
     def _validate_artifacts(self, artifacts, owner, available, *, result=None, inputs=()):
+        """Check a producer's declared outputs and return them indexed by ID.
+
+        Task artifacts preserve the raw result payloads and task provenance.
+        Inline artifacts name their continuation producer and include all
+        claimed input artifacts as dependencies. Both require the declared
+        output names and kinds, correct ownership, usable dependencies, and
+        valid snapshot references. No artifacts are published here.
+        """
         records = self._unique(artifacts, Artifact, "artifact_id")
         staged_ids = {a.artifact_id for stage in self._stages.values() for a in stage.artifacts}
         if records.keys() & (self._artifacts.keys() | self._diagnostic_artifacts.keys() | staged_ids):
@@ -570,7 +753,13 @@ class JobContext:
         return records
 
     def publish_task_artifacts(self, task_id: str, artifacts: Sequence[Artifact]) -> None:
-        """Publish a complete output set, constructed by the Post-processor."""
+        """Publish all declared artifacts from a successful task result.
+
+        The result must already be recorded. Validity is checked again
+        because inputs may have been invalidated since result acceptance.
+        All declared outputs are published together; partial sets and
+        repeated publication are rejected.
+        """
         with self._lock:
             self._active()
             task = self._tasks[task_id]
@@ -582,6 +771,12 @@ class JobContext:
             self._published[task_id] = tuple(records)
 
     def _input_snapshot_ids(self, artifact_id, visited):
+        """Collect snapshots from an artifact and its dependencies.
+
+        ``visited`` avoids repeating shared dependencies. Following these
+        references preserves calibration evidence carried through classical
+        preprocessing.
+        """
         if artifact_id in visited:
             return set()
         visited.add(artifact_id)
@@ -592,6 +787,14 @@ class JobContext:
         return snapshots
 
     def _common_snapshot_ok(self, continuation) -> bool:
+        """Check that known calibration evidence agrees for each backend.
+
+        Planned snapshots, input artifact dependencies, and execution
+        snapshots must agree. An unknown execution snapshot produces a
+        warning and event once for that member and continuation, without
+        assigning an ID. Known disagreement or invalidated evidence still
+        fails the check. The Drift Gate decides freshness.
+        """
         by_backend = defaultdict(set)
         for tid in continuation.required_task_ids:
             task = self._tasks[tid]
@@ -617,7 +820,14 @@ class JobContext:
 
     def claim_continuation(self, continuation_id: str, *, reservation: ResourceUsage = ResourceUsage(),
                            allow_uncertain: bool = False) -> ContinuationClaim | None:
-        """Claim once when inputs are published; the caller executes the handler."""
+        """Claim a ready continuation once and return its collected inputs.
+
+        Return None if it is no longer waiting, lacks published inputs, or
+        is blocked by invalid or incompatible evidence. Budget checks can
+        raise when the proposed usage cannot be admitted. A successful claim
+        reserves usage; the Post-processor invokes the handler outside the
+        job lock.
+        """
         with self._lock:
             self._active()
             continuation = self._continuations[continuation_id]
@@ -647,17 +857,24 @@ class JobContext:
             return claim
 
     def _check_claim(self, claim):
+        """Require the claim instance issued by this JobContext.
+
+        Current invocation state is checked separately. A superseded
+        invocation still reports usage through ``finish_continuation``.
+        """
         if not isinstance(claim, ContinuationClaim) or self._claims.get(claim.continuation.continuation_id) is not claim:
             raise ValueError("unknown continuation claim")
 
     def stage_continuation(self, claim: ContinuationClaim | str, *, artifacts: Sequence[Artifact] = (),
                            tasks: Sequence[Task] = (), continuations: Sequence[Continuation] = (),
                            reservations: Sequence[TaskReservation] = ()) -> None:
-        """Accumulate handler products without exposing artifacts or queue entries.
+        """Hold a handler's outputs and new work until completion is accepted.
 
-        A handler bound to this job can pass its continuation ID, preserving
-        the handler(inputs) interface. The Post-processor uses the claim token
-        when reporting completion. Each continuation can be claimed only once.
+        ``claim`` accepts the issued claim or the handler's continuation ID,
+        so handlers can keep the ``handler(inputs)`` signature. Calls append
+        to the pending stage. Record types, artifact IDs, and producer
+        ownership are checked here; complete output sets and task
+        associations are checked at completion.
         """
         with self._lock:
             self._active()
@@ -684,7 +901,15 @@ class JobContext:
                                                 old.continuations + tuple(continuations), old.reservations + tuple(reservations))
 
     def finish_continuation(self, claim: ContinuationClaim, run: ContinuationRun) -> ReportDisposition:
-        """Count inline cost, then atomically commit or discard the handler's stage."""
+        """Record a handler's usage and publish or discard its staged work.
+
+        The Post-processor reports a run even if the handler raises or the
+        job ends during invocation. Repeated reports do not add usage again.
+        A successful active invocation publishes its artifacts and registers
+        new work only after the entire batch passes validation. Otherwise,
+        artifacts remain available for diagnostics and usage remains
+        counted.
+        """
         if not isinstance(run, ContinuationRun):
             raise TypeError("run must be a ContinuationRun")
         with self._lock:
@@ -738,6 +963,13 @@ class JobContext:
             return ReportDisposition.ACCEPTED
 
     def _block(self, cid, reason):
+        """Block a continuation and set a recovery deadline.
+
+        Published inline outputs become invalid, and consumers of
+        unfulfilled task reservations are blocked. Repeated blocking does
+        not extend the deadline. Failed and superseded continuations retain
+        their existing state.
+        """
         if self._continuation_states[cid] in (ContinuationState.BLOCKED, ContinuationState.FAILED, ContinuationState.SUPERSEDED):
             return
         self._continuation_states[cid] = ContinuationState.BLOCKED
@@ -749,12 +981,25 @@ class JobContext:
         self._creation_finished(cid)
 
     def _creation_finished(self, creator_id):
+        """Block continuations waiting on tasks their creator did not create.
+
+        This applies when the creator finishes or becomes unusable.
+        Reservations already fulfilled by task registration have been
+        removed.
+        """
         for tid, reservation in tuple(self._reservations.items()):
             if reservation.creator_id == creator_id and tid not in self._tasks:
                 cid = self._routes[tid]
                 self._block(cid, f"reserved task {tid} was not created by {creator_id}")
 
     def _invalidate_task(self, tid, reason):
+        """Invalidate a task while retaining its history and usage.
+
+        If its continuation requires a common snapshot, invalidate the other
+        members as well. Dispatched tasks produce cancellation requests, and
+        the continuation becomes blocked. ``invalidate_artifacts`` follows
+        affected outputs to their downstream consumers.
+        """
         if tid in self._invalid_tasks:
             return
         cid = self._routes.get(tid)
@@ -777,7 +1022,13 @@ class JobContext:
             self._creation_finished(member)
 
     def invalidate_artifacts(self, artifact_ids: Sequence[str], *, reason: str) -> None:
-        """Apply a Drift Gate decision through consumers and derived outputs."""
+        """Invalidate artifacts and the work that depends on them.
+
+        Continue until no further tasks or artifacts become invalid. An
+        empty ID sequence propagates invalidity established by another
+        operation. Records and execution outcomes remain available for
+        inspection.
+        """
         with self._lock:
             validate_nonempty_string(reason, "reason")
             if any(aid not in self._artifacts for aid in artifact_ids):
@@ -799,6 +1050,13 @@ class JobContext:
                 changed = before != (len(self._invalid_artifacts), len(self._invalid_tasks))
 
     def invalidate_snapshot(self, snapshot_id: str, *, reason: str) -> None:
+        """Invalidate calibration evidence and dependent work.
+
+        Check planned and recorded execution snapshots, including results
+        awaiting artifact publication, then follow artifact dependencies.
+        The caller supplies the invalidation reason; freshness is not
+        inferred from timestamps here.
+        """
         with self._lock:
             validate_nonempty_string(reason, "reason")
             if snapshot_id not in self._snapshots:
@@ -813,10 +1071,17 @@ class JobContext:
                                        if snapshot_id in a.calibration_snapshot_ids], reason=reason)
 
     def artifact_is_usable(self, artifact_id: str) -> bool:
+        """Return whether an artifact is published and has not been invalidated."""
         with self._lock:
             return artifact_id in self._artifacts and artifact_id not in self._invalid_artifacts
 
     def advance_plan(self) -> int:
+        """Return a new plan version within the current attempt.
+
+        Existing records keep their original versions. Advancing the plan
+        does not invalidate work; supersession and invalidation determine
+        which tasks can still contribute.
+        """
         with self._lock:
             self._active()
             self._plan_version += 1
@@ -827,7 +1092,17 @@ class JobContext:
 
     def supersede(self, continuation: Continuation, *, tasks: Sequence[Task] = (),
                   reservations: Sequence[TaskReservation] = ()) -> None:
-        """Replace one active leaf and explicitly carry only its still-valid members."""
+        """Replace a continuation and retain its eligible tasks.
+
+        The replacement uses a newer active plan in the same attempt. Shared
+        required task IDs identify retained members, whose records and
+        results keep their original provenance. If either continuation
+        requires a common snapshot, every replacement task ID must be new.
+
+        Removed members and the predecessor's inline outputs become invalid.
+        Retained tasks report to the successor, while obsolete work can
+        still report its execution cost.
+        """
         with self._lock:
             self._active()
             old_id = continuation.supersedes_continuation_id
@@ -854,6 +1129,12 @@ class JobContext:
             self.invalidate_artifacts((), reason="superseded dependencies")
 
     def active_continuation(self, continuation_id: str) -> str:
+        """Return the latest continuation ID in a supersession chain.
+
+        The returned continuation can be blocked or terminal. Following the
+        chain identifies its current destination, not whether its handler is
+        ready.
+        """
         with self._lock:
             if continuation_id not in self._continuations:
                 raise ValueError("unknown continuation")
@@ -862,7 +1143,11 @@ class JobContext:
             return continuation_id
 
     def check_recovery_timeouts(self) -> bool:
-        """Called periodically by the runtime; unresolved blocked work fails the job."""
+        """Fail the job if a recovery deadline has expired.
+
+        The runtime calls this periodically. Return True if this call ends
+        the job, otherwise False.
+        """
         with self._lock:
             if self.status is JobStatus.ACTIVE:
                 expired = [cid for cid, deadline in self._deadlines.items() if self._clock() >= deadline]
@@ -873,7 +1158,12 @@ class JobContext:
             return False
 
     def end_attempt(self, *, reason: str) -> None:
-        """Explicit recovery boundary; the caller must start another attempt or terminate."""
+        """End the attempt as failed and allow time for a retry.
+
+        Existing work becomes invalid. The caller must start another attempt
+        or terminate the job before the recovery deadline. Recorded usage
+        and outstanding execution reservations remain in the job ledger.
+        """
         with self._lock:
             self._active()
             validate_nonempty_string(reason, "reason")
@@ -887,6 +1177,12 @@ class JobContext:
             self._attempt_deadline = self._clock() + self._recovery_timeout
 
     def start_attempt(self) -> JobAttempt:
+        """Start a new attempt after the previous attempt has ended.
+
+        Advance the attempt ID and plan version and clear the recovery
+        deadline. Earlier records, invalidation decisions, and resource
+        costs are retained. A terminal job cannot be restarted.
+        """
         with self._lock:
             if self.status is not JobStatus.ACTIVE or self._attempts[self.attempt_id].status is JobStatus.ACTIVE:
                 raise ValueError("previous attempt must be ended before retry")
@@ -899,10 +1195,13 @@ class JobContext:
             return attempt
 
     def record_memory_peak(self, measurement: Measurement) -> None:
-        """Record externally collected whole-job host+device concurrent peak bytes.
+        """Record the job's concurrent host and device memory peak in bytes.
 
-        This must cover all usage accepted so far; later reports make coverage
-        incomplete again. Individual task peaks are never treated as this value.
+        ``measurement`` comes from external telemetry covering all usage
+        accepted so far. Later reports make that coverage incomplete.
+        Individual task peaks cannot establish this value, and a lower later
+        sample cannot erase an observed peak. Evidence labels remain
+        unchanged.
         """
         ResourceUsage(peak_memory_bytes=measurement)
         with self._lock:
@@ -913,7 +1212,15 @@ class JobContext:
 
     def finalize(self, candidate_artifact_id: str, *, fidelity_passed: bool,
                  reason: str, allow_uncertain_budget: bool = False) -> JobOutcome:
-        """Accept a checker verdict; failed fidelity terminates without automatic reruns."""
+        """Record the Fidelity Checker's verdict and select the job outcome.
+
+        The candidate must be a usable artifact from the current attempt. A
+        failed fidelity verdict ends the job as failed and retains the
+        candidate. Passing fidelity also requires no pending work or
+        recovery and compliance with resource budgets. Observed excess
+        produces failure; uncertain evidence requires
+        ``allow_uncertain_budget=True``. Return the final outcome.
+        """
         with self._lock:
             self._active()
             if not isinstance(fidelity_passed, bool):
@@ -937,13 +1244,26 @@ class JobContext:
             return self._terminate(status, reason, candidate_artifact_id, fidelity_passed)
 
     def terminate(self, status: JobStatus, *, reason: str) -> JobOutcome:
-        """Record explicit failure, cancellation, or planning infeasibility."""
+        """Record explicit failure, cancellation, or planning infeasibility.
+
+        Completion requires ``finalize`` with a candidate and fidelity
+        verdict. This operation requests cancellation of outstanding
+        execution but does not wait for backends; later reports can still
+        update accounting.
+        """
         with self._lock:
             if not isinstance(status, JobStatus) or status not in (JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.INFEASIBLE):
                 raise ValueError("use finalize() for completion")
             return self._terminate(status, reason)
 
     def _terminate(self, status, reason, candidate=None, verdict=None):
+        """Set the final outcome once, close the attempt, and stop pending work.
+
+        Preserve successful artifacts and history. Queued tasks become
+        cancelled; dispatched tasks become unusable and emit cancellation
+        requests. Remote execution and its eventual cost reporting remain
+        external to this state transition.
+        """
         validate_nonempty_string(reason, "reason")
         if self.status is not JobStatus.ACTIVE:
             raise ValueError("job is already terminal")
