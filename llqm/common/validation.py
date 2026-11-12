@@ -12,6 +12,8 @@ from math import isfinite
 from numbers import Integral, Real
 from typing import Any
 
+MAX_JSON_DEPTH = 100
+
 __all__ = [
     "validate_nonempty_string",
     "validate_sequence",
@@ -68,9 +70,15 @@ def validate_identifier_mapping(value: Any, name: str) -> None:
 
 
 def validate_finite_real(value: Any, name: str) -> None:
-    """Require a finite real number, excluding booleans."""
+    """Require a finite real number, excluding booleans.
+
+    Integers are always finite, however large; only floating-point values
+    are checked for NaN and infinity.
+    """
     if isinstance(value, bool) or not isinstance(value, Real):
         raise TypeError(f"{name} must be a real number")
+    if isinstance(value, Integral):
+        return
     try:
         finite = isfinite(value)
     except OverflowError:
@@ -109,35 +117,52 @@ def validate_probability(value: Any, name: str) -> None:
 
 
 def validate_json_object(value: Any, name: str) -> None:
-    """Reject lossy JSON coercions, non-finite numbers, and circular data."""
-    if not isinstance(value, dict):
-        raise TypeError(f"{name} must be a JSON object (dictionary)")
+    """Reject lossy JSON coercions, non-finite numbers, and circular data.
 
+    Containers must be plain ``dict`` or ``list`` at every level. This keeps
+    metadata as JSON data without retaining subclass behavior when records
+    copy it. Convert containers such as ``OrderedDict`` or ``defaultdict``
+    explicitly before passing them in, including any nested containers.
+    Validation does not convert or freeze values; stored metadata remains
+    read-only by convention.
+
+    Nesting deeper than ``MAX_JSON_DEPTH`` is rejected with ValueError, since
+    records deep-copy their JSON after validating it.
+    """
+    if type(value) is not dict:
+        raise TypeError(f"{name} must be a JSON object (plain dict; subclasses are not supported)")
+
+    # Iterative depth-first walk; ``active`` holds containers on the current
+    # path, so shared (non-circular) values are allowed.
     active: set[int] = set()
-
-    def visit(item: Any, path: str) -> None:
+    stack: list[tuple[Any, str, int, bool]] = [(value, name, 0, False)]
+    while stack:
+        item, path, depth, leaving = stack.pop()
+        if leaving:
+            active.discard(id(item))
+            continue
         if item is None or type(item) in (str, bool, int):
-            return
+            continue
         if type(item) is float:
             if not isfinite(item):
                 raise ValueError(f"{path} must be finite")
-            return
-        if not isinstance(item, (dict, list)):
+            continue
+        if type(item) not in (dict, list):
+            if isinstance(item, (dict, list)):
+                raise TypeError(f"{path} must use a plain dict or list; subclasses are not supported")
             raise TypeError(f"{path} must contain only JSON values")
-        identity = id(item)
-        if identity in active:
+        if depth > MAX_JSON_DEPTH:
+            raise ValueError(f"{name} nests deeper than {MAX_JSON_DEPTH} levels")
+        if id(item) in active:
             raise ValueError(f"{path} contains circular JSON data")
-        active.add(identity)
-        try:
-            if isinstance(item, dict):
-                for key, child in item.items():
-                    if not isinstance(key, str):
-                        raise TypeError(f"{path} keys must be strings")
-                    visit(child, f"{path}.{key}")
-            else:
-                for index, child in enumerate(item):
-                    visit(child, f"{path}[{index}]")
-        finally:
-            active.remove(identity)
-
-    visit(value, name)
+        active.add(id(item))
+        stack.append((item, path, depth, True))
+        if type(item) is dict:
+            children = []
+            for key, child in item.items():
+                if not isinstance(key, str):
+                    raise TypeError(f"{path} keys must be strings")
+                children.append((child, f"{path}.{key}", depth + 1, False))
+        else:
+            children = [(child, f"{path}[{index}]", depth + 1, False) for index, child in enumerate(item)]
+        stack.extend(reversed(children))

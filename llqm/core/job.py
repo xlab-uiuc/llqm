@@ -275,6 +275,7 @@ class JobContext:
         self._invalid_snapshots: set[str] = set()
         self._expired_snapshots: set[str] = set()
         self._invalid_continuations: set[str] = set()
+        self._dropped_reservations: set[str] = set()
         self._published: dict[str, tuple[str, ...]] = {}
         self._routes: dict[str, str] = {}
         self._successors: dict[str, str] = {}
@@ -523,7 +524,13 @@ class JobContext:
                 raise ValueError("task must be a declared continuation member")
             if task.plan_version != all_conts[task.continuation_id].plan_version:
                 raise ValueError("new task and continuation must share their originating plan")
-            if self._continuation_states.get(target, ContinuationState.WAITING) is not ContinuationState.WAITING:
+            # A creator fulfilling a reservation may register into a consumer
+            # that is blocked awaiting recovery: the task is queued but not
+            # dispatched, so a replacement can carry it. Other new work needs
+            # a waiting destination.
+            allowed = (ContinuationState.WAITING, ContinuationState.BLOCKED) if tid in all_res else (
+                ContinuationState.WAITING,)
+            if self._continuation_states.get(target, ContinuationState.WAITING) not in allowed:
                 raise ValueError("new task requires a waiting continuation")
             for aid in task.input_refs.values():
                 if aid not in available or aid in self._invalid_artifacts:
@@ -1038,7 +1045,10 @@ class JobContext:
                 records = self._validate_artifacts(stage.artifacts, cont, self._artifacts, inputs=inputs)
                 if any(c.supersedes_continuation_id for c in stage.continuations):
                     raise ValueError("supersession must be coordinated outside a handler")
-                prepared = self._prepare_registration(stage.tasks, stage.continuations, stage.reservations,
+                # A reservation dropped by a supersession no longer has a
+                # consumer; its task is discarded instead of failing the batch.
+                staged_tasks = tuple(t for t in stage.tasks if t.task_id not in self._dropped_reservations)
+                prepared = self._prepare_registration(staged_tasks, stage.continuations, stage.reservations,
                                                        self._artifacts | records, committer=cid)
             except (ValueError, TypeError) as exc:
                 self._diagnostic_artifacts.update({a.artifact_id: a for a in stage.artifacts})
@@ -1269,6 +1279,10 @@ class JobContext:
             for tid in set(old.required_task_ids) - carried:
                 if tid in self._tasks:
                     self._invalidate_task(tid, "superseded work")
+                elif tid in self._reservations:
+                    # Not carried and not yet created: nobody consumes it now.
+                    del self._reservations[tid]
+                    self._dropped_reservations.add(tid)
             self._invalid_artifacts.update(self._published.get(old_id, ()))
             self._commit_registration(prepared)
             self.invalidate_artifacts((), reason="superseded dependencies")
@@ -1422,10 +1436,15 @@ class JobContext:
         self._status = status
         self._outcome = JobOutcome(status, reason, self.attempt_id, candidate, verdict)
         self._attempts[self.attempt_id] = replace(self._attempts[self.attempt_id], status=status, reason=reason)
+        # Stop only the pending tasks themselves. Group invalidation would
+        # also invalidate completed common-snapshot peers, contradicting the
+        # rule that successful artifacts and history are preserved.
         for tid, state in tuple(self._task_states.items()):
             if state in (TaskState.QUEUED, TaskState.DISPATCHED):
-                self._invalidate_task(tid, reason)
-                if state is TaskState.QUEUED:
+                self._invalid_tasks.add(tid)
+                if state is TaskState.DISPATCHED:
+                    self._events.append(JobEvent("cancel_task", tid, reason))
+                else:
                     self._task_states[tid] = TaskState.CANCELLED
         self._deadlines.clear()
         self._events.append(JobEvent("job_finished", self.job_id, reason))

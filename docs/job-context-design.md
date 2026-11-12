@@ -19,12 +19,12 @@ The Post-Processor executes callbacks, and the Drift Gate assesses freshness. Jo
 
 ## What JobContext stores
 
-- **Identity and submission:** `job_id`, application, creation time, metadata. Constraints come from `application.constraints`, avoiding a second independently editable copy. JobContext exists before classification, so the Classifier's output is attached once, before any work is registered, by replacing the application with its classified copy (same ID and constraints).
+- **Identity and submission:** `job_id`, application, creation time, metadata. Constraints come from `application.constraints`, avoiding a second independently editable copy. JobContext exists before classification, so the Classifier's output is attached before any work is registered (it may be replaced until then), by replacing the application with its classified copy (same ID and constraints).
 - **Attempts and plans:** attempt history, current attempt, active plan version, and mappings from tasks/continuations to their originating attempts.
 - **Records:** tasks, continuations, task results, continuation runs, and artifacts indexed by their IDs.
 - **Snapshot references:** access to the backend-scoped snapshot records needed for validation; backend adapters and live backend objects remain elsewhere.
 - **Execution state:** task progress, artifact validity/publication state, continuation progress, and supersession links.
-- **Indexes:** artifacts by producer/output name, consumers of each artifact, the active continuation receiving each task’s result, and the task/continuation responsible for creating each reserved task ID.
+- **Indexes:** artifacts by producer/output name, consumers of each artifact, the active continuation receiving each task’s result, and the continuation responsible for creating each reserved task ID.
 - **Accounting:** accepted usage contributions, outstanding reservations, budget assessments, and which reports have already been counted.
 - **Outcome:** candidate final artifact, fidelity verdict, terminal status, reason, and relevant timestamps.
 
@@ -40,7 +40,7 @@ JobContext validates:
 - Output declarations and producer associations when artifacts are published.
 - Valid supersession links without cycles or ambiguous successors.
 
-A continuation may name **preallocated task IDs whose tasks have not been created yet**. This supports the streaming PEC example: the estimation continuation declares the full set while individual QPU tasks are created as their circuit artifacts arrive. Each reservation identifies the task/continuation responsible for creating it, so an abandoned creation obligation can be detected. Those reserved IDs do not represent queued or runnable tasks.
+A continuation may name **preallocated task IDs whose tasks have not been created yet**. This supports the streaming PEC example: the estimation continuation declares the full set while individual QPU tasks are created as their circuit artifacts arrive. Each reservation identifies the continuation responsible for creating it (only continuation handlers create work, and only the creator can register the reserved task), so an abandoned creation obligation can be detected. A creator may still register a reserved task while its consumer is blocked awaiting recovery; the task is queued but not dispatched, so a replacement can carry it. If a supersession drops a reservation without carrying it, the task the creator later stages for it is discarded without failing the creator. Those reserved IDs do not represent queued or runnable tasks.
 
 Registration exposes only fully validated work. A batch operation can register mutually associated ready tasks and continuations atomically.
 
@@ -134,7 +134,7 @@ A terminal handler submits a candidate result; that alone does not complete the 
 - `cancelled`: cancellation was requested and applied.
 - `infeasible`: admission or planning determines that no plan can meet the requested constraints within the allowed work/budget; a failed fidelity verdict alone does not establish this.
 
-While step 10 (additional runs) is deferred, an unsuccessful fidelity verdict ends the attempt and job as `failed`, retaining both the verdict and candidate result so the user can inspect what was achieved. The attempt model supports future retry policy in the Preprocessor/technique without requiring it now. Late reports may still update accounting after termination, but must never restart callbacks or change the selected final output.
+While step 10 (additional runs) is deferred, an unsuccessful fidelity verdict ends the attempt and job as `failed`, retaining both the verdict and candidate result so the user can inspect what was achieved. The attempt model supports future retry policy in the Preprocessor/technique without requiring it now. Late reports may still update accounting after termination, but must never restart callbacks or change the selected final output. Termination stops only pending tasks (queued ones are cancelled, dispatched ones get cancellation requests); completed work and its artifacts, including the retained candidate, stay usable.
 
 ## Proposed implementation increments
 

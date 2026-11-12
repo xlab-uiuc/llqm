@@ -11,6 +11,7 @@ class ResourceType(StrEnum):
     QPU = "qpu"
 
 
+# JSON validators require plain built-in containers, including nested values.
 type JSONValue = None | bool | int | float | str | list[JSONValue] | dict[str, JSONValue]
 type JSONObject = dict[str, JSONValue]
 

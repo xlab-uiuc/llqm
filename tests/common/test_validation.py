@@ -1,6 +1,7 @@
 """Shared validators tested independently of LLQM application objects."""
 
 import json
+from collections import OrderedDict, defaultdict
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 
@@ -190,3 +191,57 @@ def test_json_object_accepts_shared_nested_values_without_modifying_them():
     assert metadata == original
     assert metadata["a"] is metadata["b"] is shared
     assert json.loads(json.dumps(metadata, allow_nan=False)) == metadata
+
+
+class CustomDict(dict):
+    pass
+
+
+class CustomList(list):
+    pass
+
+
+@pytest.mark.parametrize("container", [OrderedDict, lambda: defaultdict(int), CustomDict, CustomList])
+@pytest.mark.parametrize("location", ["root", "nested", "inside_list"])
+def test_json_object_rejects_container_subclasses(container, location):
+    # The plain-container contract applies at every level, even to subclasses
+    # whose current contents would serialize successfully as JSON.
+    value = container()
+    if location == "nested":
+        value = {"a": value}
+    elif location == "inside_list":
+        value = {"a": [value]}
+    with pytest.raises(TypeError, match="plain .*subclasses are not supported") as error:
+        validate_json_object(value, "metadata")
+    path = {"root": "metadata", "nested": "metadata.a", "inside_list": "metadata.a[0]"}[location]
+    assert str(error.value).startswith(path + " ")
+
+
+def test_json_object_accepts_explicitly_converted_containers():
+    # Callers can preserve their data and insertion order by explicitly
+    # converting each container to its plain built-in representation.
+    original = OrderedDict([("counts", defaultdict(int, {"00": 3})), ("labels", CustomList(["sample"]))])
+    metadata = dict(original)
+    metadata["counts"] = dict(original["counts"])
+    metadata["labels"] = list(original["labels"])
+
+    validate_json_object(metadata, "metadata")
+
+    assert list(metadata) == ["counts", "labels"]
+    assert json.loads(json.dumps(metadata)) == {"counts": {"00": 3}, "labels": ["sample"]}
+    assert isinstance(original["counts"], defaultdict)
+
+
+def test_json_object_limits_nesting_depth_with_a_value_error():
+    # Records deep-copy their JSON, so very deep nesting must fail cleanly.
+    from llqm.common.validation import MAX_JSON_DEPTH
+    nested = current = {}
+    for _ in range(MAX_JSON_DEPTH + 5):
+        current["x"] = {}
+        current = current["x"]
+    with pytest.raises(ValueError, match="nests deeper"):
+        validate_json_object(nested, "metadata")
+
+
+def test_large_integers_are_finite():
+    validate_finite_real(10**400, "field")

@@ -223,3 +223,9 @@ def test_core_import_does_not_require_a_quantum_sdk_or_site_packages():
          "for name in sys.modules)", str(root)],
         check=True, capture_output=True, text=True,
     )
+
+
+def test_with_classification_requires_a_classification():
+    # Passing None must not silently remove an existing classification.
+    with pytest.raises(TypeError, match="Classification"):
+        make_application().with_classification(None)

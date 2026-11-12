@@ -908,3 +908,52 @@ def test_a_late_result_on_invalidated_evidence_is_invalidated_even_while_blocked
     replacement, tasks = group(context, cid='c2', tids=('a', 'b2'), qpu=True, predecessor='c')
     with pytest.raises(ValueError, match='cannot carry invalid tasks'):
         context.supersede(replacement, tasks=tasks)
+
+
+def test_a_creator_can_fulfil_a_reservation_for_a_blocked_consumer():
+    # est is blocked by a failed sibling; the creator's task for est is queued
+    # but not dispatched, and its other consumer is unaffected.
+    context = job()
+    est, est_tasks = group(context, cid='est', tids=('q1', 'x'))
+    other, _ = group(context, cid='other', tids=('q2',))
+    cons, build = group(context, cid='cons', tids=('build',))
+    context.register(tasks=build + tuple(t for t in est_tasks if t.task_id == 'x'),
+                     continuations=(cons, est, other),
+                     reservations=(TaskReservation(task_id='q1', creator_continuation_id='cons'),
+                                   TaskReservation(task_id='q2', creator_continuation_id='cons')))
+    publish(context, 'build')
+    claim = context.claim_continuation('cons')
+    context.accept_result(report(context, 'x', status=TaskResultStatus.FAILED, error='boom', outputs={}))
+    q1 = group(context, cid='est', tids=('q1',))[1][0]
+    q2 = group(context, cid='other', tids=('q2',))[1][0]
+    context.stage_continuation(claim, tasks=(q1, q2))
+    assert context.finish_continuation(claim, run(context, claim)) is ReportDisposition.ACCEPTED
+    assert context.continuation_states['other'] is ContinuationState.WAITING
+    assert {t.task_id for t in context.ready_tasks()} == {'q2'}
+
+
+def test_a_reservation_dropped_by_supersession_does_not_fail_its_creator():
+    context = job()
+    claim = streaming_setup(context, common=False)
+    context.advance_plan()
+    replacement, tasks = group(context, cid='est2', tids=('q1-new',), predecessor='est')
+    context.supersede(replacement, tasks=tasks)
+    q1 = replace(group(context, cid='est', tids=('q1',))[1][0], plan_version=0)
+    context.stage_continuation(claim, tasks=(q1,))
+    assert context.finish_continuation(claim, run(context, claim)) is ReportDisposition.ACCEPTED
+    assert 'q1' not in context.tasks
+
+
+def test_termination_keeps_completed_common_snapshot_peers_usable():
+    # Cancelling the job stops b, but a's completed artifact and the result
+    # derived from it stay usable and consistent.
+    context = job()
+    register(context, cid='zne', tids=('a', 'b'), common=True)
+    _, (a_out,) = publish(context, 'a')
+    continuation, tasks = group(context, cid='post', tids=('u',))
+    context.register(tasks=(replace(tasks[0], input_refs={'a': a_out.artifact_id}),),
+                     continuations=(continuation,))
+    _, (u_out,) = publish(context, 'u')
+    context.terminate(JobStatus.CANCELLED, reason='user cancelled')
+    assert context.artifact_is_usable(a_out.artifact_id) and context.artifact_is_usable(u_out.artifact_id)
+    assert context.task_states['b'] is TaskState.CANCELLED
