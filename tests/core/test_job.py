@@ -743,3 +743,63 @@ def test_classification_is_attached_before_work_without_changing_identity():
     register(context)
     with pytest.raises(ValueError, match='before work'):
         context.set_classification(Classification(application_type='qaoa'))
+
+
+def completed_zne(context):
+    # Three scaled circuits ran on s1 and the extrapolated result is published.
+    context.register_snapshot(CalibrationSnapshot(snapshot_id='s1', backend_id='qpu', data={}))
+    register(context, cid='zne', tids=('a', 'b', 'c'), common=True, qpu=True, snapshots=('s1',),
+             expected={'final': 'estimate'})
+    for tid in ('a', 'b', 'c'):
+        publish(context, tid, execution_calibration_snapshot_id='s1')
+    claim = context.claim_continuation('zne')
+    final = Artifact(output_name='final', kind='estimate', data=1.0, job_id=context.job_id, plan_version=0,
+                     producer_continuation_id='zne', artifact_id='final',
+                     dependency_ids=tuple(a.artifact_id for g in claim.inputs.values() for a in g))
+    context.stage_continuation(claim, artifacts=(final,))
+    context.finish_continuation(claim, run(context, claim, published_artifact_ids=('final',)))
+
+
+def test_expiry_keeps_work_that_ran_while_the_snapshot_was_current():
+    # Routine recalibration after a consistent group finished does not
+    # invalidate its result; only wrong evidence would.
+    context = job()
+    completed_zne(context)
+    context.expire_snapshot('s1', reason='calibration expired')
+    assert context.artifact_is_usable('final')
+    assert context.finalize('final', fidelity_passed=True, reason='ok').status is JobStatus.COMPLETED
+
+
+def test_wrong_evidence_still_invalidates_completed_work():
+    context = job()
+    completed_zne(context)
+    context.invalidate_snapshot('s1', reason='readout calibration was wrong')
+    assert not context.artifact_is_usable('final')
+
+
+def test_expiry_of_a_queued_member_recomputes_its_common_snapshot_group():
+    # ZNE case: a and b ran on s1, c is still queued when s1 expires. c must
+    # be refreshed, so a and b are redone too and the group is blocked.
+    context = job()
+    context.register_snapshot(CalibrationSnapshot(snapshot_id='s1', backend_id='qpu', data={}))
+    register(context, cid='zne', tids=('a', 'b', 'c'), common=True, qpu=True, snapshots=('s1',))
+    for tid in ('a', 'b'):
+        publish(context, tid, execution_calibration_snapshot_id='s1')
+    context.expire_snapshot('s1', reason='calibration expired')
+    assert context.continuation_states['zne'] is ContinuationState.BLOCKED
+    assert context.ready_tasks() == ()
+    assert not any(context.artifact_is_usable(a) for a in context.artifacts)
+
+
+def test_expiry_leaves_dispatched_work_and_rejects_new_plans_against_the_snapshot():
+    # Dispatched work is judged by its execution snapshot when it reports;
+    # new work can no longer be planned against the expired snapshot.
+    context = job()
+    context.register_snapshot(CalibrationSnapshot(snapshot_id='s1', backend_id='qpu', data={}))
+    register(context, qpu=True, snapshots=('s1',))
+    context.dispatch('t', allow_uncertain=True)
+    context.expire_snapshot('s1', reason='calibration expired')
+    assert context.task_states['t'] is TaskState.DISPATCHED
+    assert context.continuation_states['c'] is ContinuationState.WAITING
+    with pytest.raises(ValueError, match='expired snapshot'):
+        register(context, cid='later', tids=('later-t',), qpu=True, snapshots=('s1',))
