@@ -24,7 +24,7 @@ The Post-Processor executes callbacks, and the Drift Gate assesses freshness. Jo
 - **Records:** tasks, continuations, task results, continuation runs, and artifacts indexed by their IDs.
 - **Snapshot references:** access to the backend-scoped snapshot records needed for validation; backend adapters and live backend objects remain elsewhere.
 - **Execution state:** task progress, artifact validity/publication state, continuation progress, and supersession links.
-- **Indexes:** artifacts by producer/output name, consumers of each artifact, and the active continuation receiving each task’s result.
+- **Indexes:** artifacts by producer/output name, consumers of each artifact, the active continuation receiving each task’s result, and the task/continuation responsible for creating each reserved task ID.
 - **Accounting:** accepted usage contributions, outstanding reservations, budget assessments, and which reports have already been counted.
 - **Outcome:** candidate final artifact, fidelity verdict, terminal status, reason, and relevant timestamps.
 
@@ -40,9 +40,11 @@ JobContext validates:
 - Output declarations and producer associations when artifacts are published.
 - Valid supersession links without cycles or ambiguous successors.
 
-A continuation may name **preallocated task IDs whose tasks have not been created yet**. This supports the streaming PEC example: the estimation continuation declares the full set while individual QPU tasks are created as their circuit artifacts arrive. Those reserved IDs do not represent queued or runnable tasks.
+A continuation may name **preallocated task IDs whose tasks have not been created yet**. This supports the streaming PEC example: the estimation continuation declares the full set while individual QPU tasks are created as their circuit artifacts arrive. Each reservation identifies the task/continuation responsible for creating it, so an abandoned creation obligation can be detected. Those reserved IDs do not represent queued or runnable tasks.
 
 Registration exposes only fully validated work. A batch operation can register mutually associated ready tasks and continuations atomically.
+
+The shared submission operation associated with JobContext places committed, ready tasks into the typed CPU/GPU/QPU queues using their resource/interface requirements. Work staged during a handler is enqueued only after that handler's successful completion is accepted.
 
 ## Result processing and continuation invocation
 
@@ -63,6 +65,8 @@ Once all required successful outputs are published and usable, JobContext atomic
 - Reports the observation to the Profiler.
 
 The claim prevents concurrent consumers from invoking the same continuation twice. A failed invocation is recorded; retrying requires an explicit replacement continuation.
+
+If a required member fails or is cancelled, JobContext marks the dependent continuation **blocked** and reports it to the Preprocessor/technique. The same applies when a reservation's responsible task/continuation fails, is cancelled, or completes its creation obligation without registering the promised task. They must explicitly supersede the blocked continuation with replacement work or end the attempt; recovery decisions must be bounded, with failure of the attempt/job as the fallback when no recovery is selected. An explicit job cancellation retains the `cancelled` outcome. Blocking propagates through creation obligations so downstream continuations cannot wait forever on work that will never exist.
 
 Artifacts and new work produced during a handler are **staged until its successful completion is accepted**. Otherwise, a handler could publish an artifact, raise an exception, and leave downstream work consuming an output from a failed run.
 
@@ -86,9 +90,10 @@ Supersession and publication must coordinate: if a handler is already running wh
 
 The requested behavior is:
 
-- Known execution snapshots must agree for a continuation requiring a common snapshot.
+- For a continuation requiring a common snapshot, known execution snapshots must agree with the other members' execution snapshots **and with the planned calibration basis for the same backend** (`Task.calibration_snapshot_ids`, including relevant evidence from input-artifact dependencies). Snapshots from unrelated backends are not compared as though they described the same device.
+- Agreement among execution snapshots alone is insufficient: tasks planned against S1 but all executed on S2 are a known disagreement and require refresh.
 - Unknown member snapshots generate a warning and do not block the group.
-- If every member’s snapshot is unknown, allow the group under that policy and record that compatibility was assumed.
+- If every member’s execution snapshot is unknown, allow the group under that policy and record that compatibility was assumed, provided the known planned/input evidence does not itself disagree.
 - Keep unknown IDs as `None`; never copy a known member’s ID into another member’s result.
 - Known disagreement still blocks invocation and requests refresh.
 
@@ -115,11 +120,11 @@ An **attempt** is distinct from a **plan revision**: an attempt pursues an appli
 A terminal handler submits a candidate result; that alone does not complete the job. JobContext records the Fidelity Checker’s verdict for that candidate and applies the configured budget/completion rules.
 
 - `completed`: accepted final output and required checks satisfied.
-- `failed`: execution or orchestration failed without an approved recovery.
+- `failed`: execution or orchestration failed without an approved recovery, or the candidate fails the fidelity requirement while automatic additional runs are deferred.
 - `cancelled`: cancellation was requested and applied.
-- `infeasible`: the requested constraints cannot be met within the allowed work/budget.
+- `infeasible`: admission or planning determines that no plan can meet the requested constraints within the allowed work/budget; a failed fidelity verdict alone does not establish this.
 
-An unsuccessful fidelity verdict can end an attempt without immediately ending the job. Retry policy belongs to the Preprocessor/technique. Late reports may still update accounting after termination, but must never restart callbacks or change the selected final output.
+While step 10 (additional runs) is deferred, an unsuccessful fidelity verdict ends the attempt and job as `failed`, retaining both the verdict and candidate result so the user can inspect what was achieved. The attempt model supports future retry policy in the Preprocessor/technique without requiring it now. Late reports may still update accounting after termination, but must never restart callbacks or change the selected final output.
 
 ## Proposed implementation increments
 

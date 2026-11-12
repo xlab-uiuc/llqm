@@ -283,18 +283,18 @@ Built by the LLQM class before creating and starting interfaces. Includes:
 **Backend completion callback:** after execution completes, returns execution information to the Executor, which publishes to the Results Queue.
 **Algorithmic continuation callback:** invoked by the Post-Processor once it creates the artifact from the results to send to the next pipeline phase; may combine using extrapolation/estimation to produce the final application result. It will never create more tasks, will just invoke next pipeline phase if more tasks are needed.
 
-- A single task's completion is not necessarily a fan-in point. For example, three execution tasks may feed one extrapolation callback. The Post-Processor must know that the callback requires all three results, and must avoid invoking it three times or after only the first result. If the callback requires all three results to come from one calibration snapshot, invalidating one of them invalidates all three (see the **Drift Gate**).
+- A single task's completion is not necessarily a fan-in point. For example, three execution tasks may feed one extrapolation callback. JobContext tracks that the callback requires all three results and claims it once ready; the Post-Processor invokes the claimed callback. If the callback requires all three results to come from one calibration snapshot, invalidating one of them invalidates all three (see the **Drift Gate**).
 
 A concrete ownership arrangement using the existing objects would be:
 
 | Responsibility                                                                                                                                                                                                       | Owner                                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Construct tasks, dependencies, and continuation input requirements; check readiness from available artifacts to proceed further (can transfer it to post-processor for final tasks like extrapolation or estimation) | Technique's internal phase/handler; Preprocessor for its decision tasks |
-| Retain registered tasks, pending continuation inputs, results, and completion state                                                                                                                                  | JobContext                                                              |
-| Match arriving results, check readiness (if required), and invoke each ready continuation once per attempt                                                                                                           | Post-Processor                                                          |
+| Construct tasks, dependencies, and continuation input requirements from available artifacts | Technique's internal phase/handler; Preprocessor for its decision tasks |
+| Retain registered tasks, pending continuation inputs, results, and completion state; validate readiness and atomically claim ready continuations | JobContext |
+| Match arriving results and invoke continuations that JobContext has claimed as ready | Post-Processor |
 | Register new work and place only ready tasks into queues                                                                                                                                                             | A shared submission operation associated with JobContext                |
 
-This leaves graph construction entirely inside the algorithm. The Post-Processor only interprets task identities, dependency information, and callback readiness (if required, usually for final tasks); it does not interpret phases. Readiness is usually maintained inside technique-owned handlers using the available artifacts supplied by the post-processor.
+This leaves graph construction entirely inside the algorithm. Technique-owned handlers declare continuation requirements and construct new tasks from available artifacts. JobContext validates readiness and claims continuations; the Post-Processor matches results and invokes those claimed continuations without interpreting technique phases.
 
 #### Execution Path
 
