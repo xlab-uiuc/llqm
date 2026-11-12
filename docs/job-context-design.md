@@ -90,10 +90,10 @@ Supersession and publication must coordinate: if a handler is already running wh
 
 The requested behavior is:
 
-- For a continuation requiring a common snapshot, known execution snapshots must agree with the other members' execution snapshots **and with the planned calibration basis for the same backend** (`Task.calibration_snapshot_ids`, including relevant evidence from input-artifact dependencies). Snapshots from unrelated backends are not compared as though they described the same device.
+- For a continuation requiring a common snapshot, known execution snapshots must agree with the other members' execution snapshots **and with the planned calibration basis for the same backend** (`Task.calibration_snapshot_ids`, including relevant evidence from input-artifact dependencies): each known execution snapshot must be one of that member's planned or input snapshots for its backend. A backend can carry several kinds of evidence at once, such as provider properties and a measured readout calibration, so planned snapshots are not compared with each other. Snapshots from unrelated backends are not compared as though they described the same device.
 - Agreement among execution snapshots alone is insufficient: tasks planned against S1 but all executed on S2 are a known disagreement and require refresh.
 - Unknown member snapshots generate a warning and do not block the group.
-- If every member’s execution snapshot is unknown, allow the group under that policy and record that compatibility was assumed, provided the known planned/input evidence does not itself disagree.
+- If every member’s execution snapshot is unknown, allow the group under that policy and record that compatibility was assumed, provided none of the planned/input evidence has been invalidated.
 - Keep unknown IDs as `None`; never copy a known member’s ID into another member’s result.
 - Known disagreement still blocks invocation and requests refresh.
 

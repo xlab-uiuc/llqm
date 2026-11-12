@@ -157,33 +157,22 @@ class JobEvent:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TaskReservation:
-    """A future task ID and the task or continuation that will create it.
+    """A future task ID and the continuation whose handler will create it.
 
-    Exactly one of ``creator_task_id`` and ``creator_continuation_id`` is
-    set. A continuation can include the reserved ID in its required set
-    before the task exists. The task enters a queue only after registration.
-    Resource reservations at dispatch are accounted for separately.
+    Only continuation handlers register new work, so the creator is always
+    a continuation. A continuation can include the reserved ID in its
+    required set before the task exists. The task enters a queue only after
+    registration. Resource reservations at dispatch are accounted for
+    separately.
     """
 
     task_id: str
-    creator_task_id: str | None = None
-    creator_continuation_id: str | None = None
+    creator_continuation_id: str
 
     def __post_init__(self) -> None:
-        """Validate identifiers and require exactly one creator."""
+        """Validate the reserved and creator identifiers."""
         validate_nonempty_string(self.task_id, "reserved task_id")
-        if (self.creator_task_id is None) == (self.creator_continuation_id is None):
-            raise ValueError("reservation requires exactly one creator")
-        validate_nonempty_string(self.creator_id, "reservation creator")
-        if self.creator_task_id == self.task_id:
-            raise ValueError("task cannot reserve its own creation")
-
-    @property
-    def creator_id(self) -> str:
-        """Return the responsible task or continuation's ID."""
-        creator = self.creator_task_id if self.creator_task_id is not None else self.creator_continuation_id
-        assert creator is not None  # Exactly one creator is validated at construction.
-        return creator
+        validate_nonempty_string(self.creator_continuation_id, "reservation creator")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -284,6 +273,7 @@ class JobContext:
         self._invalid_tasks: set[str] = set()
         self._invalid_artifacts: set[str] = set()
         self._invalid_snapshots: set[str] = set()
+        self._invalid_continuations: set[str] = set()
         self._published: dict[str, tuple[str, ...]] = {}
         self._routes: dict[str, str] = {}
         self._successors: dict[str, str] = {}
@@ -436,9 +426,15 @@ class JobContext:
     def _prepare_registration(self, tasks, continuations, reservations, artifacts=None, carry=()):
         """Check a batch of records before changing job state.
 
-        Tasks must belong to this application and plan, have usable inputs,
-        and match their continuation's required set. Reserved task IDs must
-        have a creator, and creation dependencies must not form a cycle.
+        Records must use a plan of the current attempt, not necessarily the
+        newest one: plan versions are job-wide, so a refresh in one branch
+        must not reject work another branch is still creating. Tasks must
+        belong to this application, have usable inputs, and share their
+        named continuation's plan. A task may name a continuation that has
+        since been superseded when the supersession chain leads to its
+        current route (a reservation carried into a replacement); that
+        destination must still be waiting. Reserved task IDs must have a
+        creator, and creation dependencies must not form a cycle.
 
         ``artifacts`` can include validated inline outputs from the same
         batch. ``carry`` names existing tasks that a replacement
@@ -460,8 +456,10 @@ class JobContext:
         if all_res.keys() & all_conts.keys():
             raise ValueError("reserved task ID conflicts with a continuation ID")
         for record in (*tasks, *continuations):
-            if record.job_id != self.job_id or record.plan_version != self.plan_version:
-                raise ValueError("new work must belong to this job and active plan")
+            if record.job_id != self.job_id:
+                raise ValueError("new work must belong to this job")
+            if self._plan_attempt.get(record.plan_version) != self.attempt_id:
+                raise ValueError("new work must use a plan of the current attempt")
         for cid, cont in new_conts.items():
             for tid in cont.required_task_ids:
                 if tid in carry:
@@ -481,29 +479,29 @@ class JobContext:
         for tid, task in new_tasks.items():
             if task.application_id != self.application.application_id:
                 raise ValueError("task belongs to another application")
-            if routes.get(tid) != task.continuation_id or task.continuation_id not in all_conts:
+            target = routes.get(tid)
+            if (target is None or task.continuation_id not in all_conts
+                    or not self._leads_to(task.continuation_id, target)):
                 raise ValueError("task must be a declared continuation member")
             if task.plan_version != all_conts[task.continuation_id].plan_version:
                 raise ValueError("new task and continuation must share their originating plan")
-            if self._continuation_states.get(task.continuation_id, ContinuationState.WAITING) is not ContinuationState.WAITING:
+            if self._continuation_states.get(target, ContinuationState.WAITING) is not ContinuationState.WAITING:
                 raise ValueError("new task requires a waiting continuation")
             for aid in task.input_refs.values():
                 if aid not in available or aid in self._invalid_artifacts:
                     raise ValueError("task input artifact is unavailable")
             self._check_snapshot_ids(task.calibration_snapshot_ids)
         for tid, reservation in new_res.items():
-            owners = all_tasks if reservation.creator_task_id is not None else all_conts
-            if reservation.creator_id not in owners or tid not in routes:
+            creator = reservation.creator_continuation_id
+            if creator not in all_conts or tid not in routes:
                 raise ValueError("reservation needs a registered creator and a continuation")
-            state = (self._task_states.get(reservation.creator_id) if reservation.creator_task_id
-                     else self._continuation_states.get(reservation.creator_id))
-            if state not in (None, TaskState.QUEUED, TaskState.DISPATCHED,
-                             ContinuationState.WAITING, ContinuationState.CLAIMED) or reservation.creator_id in self._invalid_tasks:
+            if self._continuation_states.get(creator) not in (
+                    None, ContinuationState.WAITING, ContinuationState.CLAIMED):
                 raise ValueError("reservation creator cannot produce new work")
         # Detect cycles in creation obligations, including a continuation waiting
         # on a task that only that same continuation could create.
         graph = {cid: tuple(c.required_task_ids) for cid, c in all_conts.items()}
-        graph.update({tid: (r.creator_id,) for tid, r in all_res.items() if tid not in all_tasks})
+        graph.update({tid: (r.creator_continuation_id,) for tid, r in all_res.items() if tid not in all_tasks})
         visiting, done = set(), set()
         def visit(node):
             """Detect a cycle by tracking the current creation-dependency path."""
@@ -519,6 +517,12 @@ class JobContext:
         for node in graph:
             visit(node)
         return new_tasks, new_conts, new_res, routes
+
+    def _leads_to(self, continuation_id, target):
+        """Return whether the supersession chain from a continuation reaches ``target``."""
+        while continuation_id != target and continuation_id in self._successors:
+            continuation_id = self._successors[continuation_id]
+        return continuation_id == target
 
     @staticmethod
     def _unique(records, record_type, field_name):
@@ -582,16 +586,23 @@ class JobContext:
     def _entry(self, owner, usage):
         """Associate usage with its original attempt and applicable resources.
 
-        QPU tasks have quantum usage. GPU usage applies to GPU tasks, tasks
-        requesting GPUs, and inline handlers, whose resource type is not
-        declared. CPU usage is always applicable in the ledger.
+        Applicability decides which missing measurements count as missing
+        evidence. QPU tasks report quantum time and shots, not local CPU or
+        GPU time. CPU tasks report CPU time and host memory, plus GPU usage
+        when they request GPUs. GPU tasks report CPU and GPU usage. Inline
+        handlers report CPU time and host memory; they declare no GPU use.
+        Explicitly reported values are always counted.
         """
         if not isinstance(usage, ResourceUsage):
             raise TypeError("usage must be ResourceUsage")
-        task = isinstance(owner, Task)
-        quantum = task and owner.task_type.resource is ResourceType.QPU
-        gpu = not task or owner.task_type.resource is ResourceType.GPU or bool(owner.resources.gpu_count)
-        return UsageEntry(self._plan_attempt[owner.plan_version], usage, quantum, gpu)
+        if isinstance(owner, Task):
+            resource = owner.task_type.resource
+            quantum = resource is ResourceType.QPU
+            cpu = not quantum
+            gpu = resource is ResourceType.GPU or (cpu and bool(owner.resources.gpu_count))
+        else:
+            quantum, gpu, cpu = False, False, True
+        return UsageEntry(self._plan_attempt[owner.plan_version], usage, quantum, gpu, cpu)
 
     def budget_assessments(self, *, attempt_id: int | None = None) -> Mapping[str, BudgetAssessment]:
         """Return resource usage and evidence for each configured budget.
@@ -692,15 +703,12 @@ class JobContext:
             if reason:
                 self._invalidate_task(result.task_id, reason)
                 self.invalidate_artifacts((), reason=reason)
-                self._creation_finished(result.task_id)
                 self._events.append(JobEvent("result_rejected", result.result_id, reason))
                 return ReportDisposition.REJECTED
             if result.status is not TaskResultStatus.SUCCEEDED:
                 self._invalidate_task(result.task_id, result.error or result.status.value)
                 self.invalidate_artifacts((), reason=result.error or result.status.value)
-                self._creation_finished(result.task_id)
                 return ReportDisposition.DISCARDED
-            self._creation_finished(result.task_id)
             if self.status is not JobStatus.ACTIVE or not self._task_usable(result.task_id):
                 return ReportDisposition.DISCARDED
             if sid in self._invalid_snapshots:
@@ -787,36 +795,48 @@ class JobContext:
         return snapshots
 
     def _common_snapshot_ok(self, continuation) -> bool:
-        """Check that known calibration evidence agrees for each backend.
+        """Check that members executed under one calibration state per backend.
 
-        Planned snapshots, input artifact dependencies, and execution
-        snapshots must agree. An unknown execution snapshot produces a
-        warning and event once for that member and continuation, without
-        assigning an ID. Known disagreement or invalidated evidence still
-        fails the check. The Drift Gate decides freshness.
+        A backend can legitimately carry several kinds of evidence at once
+        (provider properties and a measured readout calibration), so planned
+        and input snapshots are not compared with each other. Instead, known
+        execution snapshots must be equal across members for each backend,
+        and each must appear among that member's planned and input
+        snapshots for the backend when it has any. Planned against S1 but
+        executed on S2 is therefore a known disagreement.
+
+        An unknown execution snapshot produces a warning and event once for
+        that member and continuation and is assumed compatible, without
+        assigning an ID. Invalidated evidence fails the check. The Drift
+        Gate decides freshness.
         """
-        by_backend = defaultdict(set)
+        executed = defaultdict(set)
         for tid in continuation.required_task_ids:
             task = self._tasks[tid]
             result = self._results[self._task_results[tid]]
-            snapshots = set(task.calibration_snapshot_ids)
+            basis = set(task.calibration_snapshot_ids)
             for aid in task.input_refs.values():
-                snapshots.update(self._input_snapshot_ids(aid, set()))
+                basis.update(self._input_snapshot_ids(aid, set()))
+            if basis & self._invalid_snapshots:
+                return False
             sid = result.execution_calibration_snapshot_id
-            if sid is not None:
-                snapshots.add(sid)
-            elif (continuation.continuation_id, tid) not in self._warnings:
-                self._warnings.add((continuation.continuation_id, tid))
-                logging.getLogger(__name__).warning(
-                    "Unknown execution snapshot for task %s in continuation %s; assuming compatibility",
-                    tid, continuation.continuation_id,
-                )
-                self._events.append(JobEvent("snapshot_assumed", tid, continuation.continuation_id))
-            for sid in snapshots:
-                if sid in self._invalid_snapshots:
-                    return False
-                by_backend[self._snapshots[sid].backend_id].add(sid)
-        return all(len(identifiers) <= 1 for identifiers in by_backend.values())
+            if sid is None:
+                if (continuation.continuation_id, tid) not in self._warnings:
+                    self._warnings.add((continuation.continuation_id, tid))
+                    logging.getLogger(__name__).warning(
+                        "Unknown execution snapshot for task %s in continuation %s; assuming compatibility",
+                        tid, continuation.continuation_id,
+                    )
+                    self._events.append(JobEvent("snapshot_assumed", tid, continuation.continuation_id))
+                continue
+            if sid in self._invalid_snapshots:
+                return False
+            backend = self._snapshots[sid].backend_id
+            planned = {b for b in basis if self._snapshots[b].backend_id == backend}
+            if planned and sid not in planned:
+                return False
+            executed[backend].add(sid)
+        return all(len(identifiers) == 1 for identifiers in executed.values())
 
     def claim_continuation(self, continuation_id: str, *, reservation: ResourceUsage = ResourceUsage(),
                            allow_uncertain: bool = False) -> ContinuationClaim | None:
@@ -968,11 +988,18 @@ class JobContext:
         Published inline outputs become invalid, and consumers of
         unfulfilled task reservations are blocked. Repeated blocking does
         not extend the deadline. Failed and superseded continuations retain
-        their existing state.
+        their existing state. A succeeded continuation also keeps its state,
+        since execution progress and validity are separate; it is recorded
+        as invalid and still needs a recovery decision.
         """
-        if self._continuation_states[cid] in (ContinuationState.BLOCKED, ContinuationState.FAILED, ContinuationState.SUPERSEDED):
+        state = self._continuation_states[cid]
+        if (state in (ContinuationState.BLOCKED, ContinuationState.FAILED, ContinuationState.SUPERSEDED)
+                or cid in self._invalid_continuations):
             return
-        self._continuation_states[cid] = ContinuationState.BLOCKED
+        if state is ContinuationState.SUCCEEDED:
+            self._invalid_continuations.add(cid)
+        else:
+            self._continuation_states[cid] = ContinuationState.BLOCKED
         self._invalid_artifacts.update(self._published.get(cid, ()))
         if self.status is JobStatus.ACTIVE:
             deadline = self._clock() + self._recovery_timeout
@@ -988,7 +1015,7 @@ class JobContext:
         removed.
         """
         for tid, reservation in tuple(self._reservations.items()):
-            if reservation.creator_id == creator_id and tid not in self._tasks:
+            if reservation.creator_continuation_id == creator_id and tid not in self._tasks:
                 cid = self._routes[tid]
                 self._block(cid, f"reserved task {tid} was not created by {creator_id}")
 
@@ -1008,18 +1035,14 @@ class JobContext:
             members = self._continuations[cid].required_task_ids
         # Fan-in groups can contain thousands of independent executions;
         # invalidate peers iteratively rather than recursively visiting each.
-        invalidated = []
         for member in members:
             if member in self._tasks and member not in self._invalid_tasks:
                 self._invalid_tasks.add(member)
                 self._invalid_artifacts.update(self._published.get(member, ()))
                 if self._task_states[member] is TaskState.DISPATCHED:
                     self._events.append(JobEvent("cancel_task", member, reason))
-                invalidated.append(member)
         if cid:
             self._block(cid, reason)
-        for member in invalidated:
-            self._creation_finished(member)
 
     def invalidate_artifacts(self, artifact_ids: Sequence[str], *, reason: str) -> None:
         """Invalidate artifacts and the work that depends on them.
@@ -1094,10 +1117,12 @@ class JobContext:
                   reservations: Sequence[TaskReservation] = ()) -> None:
         """Replace a continuation and retain its eligible tasks.
 
-        The replacement uses a newer active plan in the same attempt. Shared
-        required task IDs identify retained members, whose records and
-        results keep their original provenance. If either continuation
-        requires a common snapshot, every replacement task ID must be new.
+        The replacement uses the current plan, which must be newer than the
+        predecessor's, in the same attempt. Shared required task IDs identify
+        retained members: registered tasks keep their records, results, and
+        provenance, and pending reservations keep their creator, whose task
+        is then routed to the replacement. If either continuation requires a
+        common snapshot, every replacement task ID must be new.
 
         Removed members and the predecessor's inline outputs become invalid.
         Retained tasks report to the successor, while obsolete work can
@@ -1109,14 +1134,19 @@ class JobContext:
             if old_id not in self._continuations or old_id in self._successors:
                 raise ValueError("supersession needs an unreplaced predecessor")
             old = self._continuations[old_id]
-            if self._plan_attempt[old.plan_version] != self.attempt_id or continuation.plan_version <= old.plan_version:
-                raise ValueError("supersession must advance the plan within this attempt")
+            if (self._plan_attempt[old.plan_version] != self.attempt_id
+                    or continuation.plan_version != self.plan_version
+                    or continuation.plan_version <= old.plan_version):
+                raise ValueError("supersession must use a newer current plan within this attempt")
             carried = set(old.required_task_ids) & set(continuation.required_task_ids)
             if carried and (old.requires_common_snapshot or continuation.requires_common_snapshot):
                 raise ValueError("common-snapshot groups cannot carry members")
             for tid in carried:
-                if tid not in self._tasks or tid in self._invalid_tasks:
-                    raise ValueError("cannot carry invalid or uncreated tasks")
+                if tid in self._tasks:
+                    if tid in self._invalid_tasks:
+                        raise ValueError("cannot carry invalid tasks")
+                elif tid not in self._reservations:
+                    raise ValueError("carried ID must be a task or a pending reservation")
             prepared = self._prepare_registration(tasks, (continuation,), reservations, carry=carried)
             self._successors[old_id] = continuation.continuation_id
             self._continuation_states[old_id] = ContinuationState.SUPERSEDED
@@ -1216,10 +1246,13 @@ class JobContext:
 
         The candidate must be a usable artifact from the current attempt. A
         failed fidelity verdict ends the job as failed and retains the
-        candidate. Passing fidelity also requires no pending work or
-        recovery and compliance with resource budgets. Observed excess
-        produces failure; uncertain evidence requires
-        ``allow_uncertain_budget=True``. Return the final outcome.
+        candidate. Passing fidelity also requires no pending usable work or
+        recovery and compliance with resource budgets. Reservations of
+        invalidated or cancelled work do not hold completion back, because
+        their reports may never arrive; they stay reserved in the budget
+        until a late report settles them. Observed excess produces failure
+        with the exceeded budgets named in the reason; uncertain evidence
+        requires ``allow_uncertain_budget=True``. Return the final outcome.
         """
         with self._lock:
             self._active()
@@ -1232,13 +1265,17 @@ class JobContext:
                 raise ValueError("candidate belongs to another attempt")
             status = JobStatus.COMPLETED if fidelity_passed else JobStatus.FAILED
             if fidelity_passed:
-                if self._ledger.reservations or self.ready_tasks() or self._deadlines:
+                outstanding = [key for key in self._ledger.reservations
+                               if key in self._tasks and self._task_usable(key)]
+                if outstanding or self.ready_tasks() or self._deadlines:
                     raise ValueError("job still has outstanding work or recovery")
                 if any(s in (ContinuationState.WAITING, ContinuationState.CLAIMED) for s in self._continuation_states.values()):
                     raise ValueError("job still has pending continuations")
                 checks = self._ledger.assess(self.constraints)
-                if any(c.state is BudgetState.EXCEEDED for c in checks.values()):
+                exceeded = sorted(name for name, c in checks.items() if c.state is BudgetState.EXCEEDED)
+                if exceeded:
                     status = JobStatus.FAILED
+                    reason = f"{reason}; budget exceeded: {', '.join(exceeded)}"
                 elif not allow_uncertain_budget and any(c.state is BudgetState.UNCERTAIN for c in checks.values()):
                     raise ValueError("budget compliance is uncertain")
             return self._terminate(status, reason, candidate_artifact_id, fidelity_passed)

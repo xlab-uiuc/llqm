@@ -73,16 +73,18 @@ class BudgetAssessment:
 class UsageEntry:
     """Reported or reserved resource usage for one attempt.
 
-    ``attempt_id`` identifies the originating attempt. ``quantum`` and
-    ``gpu`` indicate whether missing measurements for those resources count
-    as missing evidence. CPU time and host memory always apply. Explicit
-    numeric values are counted even when the corresponding flag is false.
+    ``attempt_id`` identifies the originating attempt. ``quantum``, ``gpu``,
+    and ``cpu`` indicate whether missing measurements for those resources
+    count as missing evidence; ``cpu`` covers CPU time and host memory.
+    Explicit numeric values are counted even when the corresponding flag is
+    false.
     """
 
     attempt_id: int
     usage: ResourceUsage
     quantum: bool
     gpu: bool
+    cpu: bool
 
 
 class UsageLedger:
@@ -155,7 +157,7 @@ class UsageLedger:
                     for field in fields:
                         metric = getattr(entry.usage, field)
                         applicable = (entry.quantum if field in ("shots", "quantum_time_s")
-                                      else entry.gpu if field == "gpu_time_s" else True)
+                                      else entry.gpu if field == "gpu_time_s" else entry.cpu)
                         if metric.value is None:
                             missing += int(applicable)
                         elif is_pending:
@@ -181,7 +183,7 @@ class UsageLedger:
             estimated_count = int(measured.status is MeasurementStatus.ESTIMATED)
             allocation = 0
             for entry in pending:
-                for field, applicable in (("peak_memory_bytes", True), ("peak_gpu_memory_bytes", entry.gpu)):
+                for field, applicable in (("peak_memory_bytes", entry.cpu), ("peak_gpu_memory_bytes", entry.gpu)):
                     metric = getattr(entry.usage, field)
                     if metric.value is None:
                         missing += int(applicable)
