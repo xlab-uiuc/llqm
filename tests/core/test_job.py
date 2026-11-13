@@ -8,7 +8,7 @@ import pytest
 from llqm.common.measurement import Measurement, MeasurementStatus
 from llqm.common.types import ResourceType
 from llqm.core import (
-    Application, Artifact, BudgetState, CalibrationSnapshot, Classification, Constraints,
+    Application, Artifact, BudgetAdmissionError, BudgetState, CalibrationSnapshot, Classification, Constraints,
     Continuation, ContinuationRun, ContinuationState, JobContext, JobStatus,
     QPUOperation, ReportDisposition, ResourceUsage, Task, TaskReservation,
     TaskResult, TaskResultStatus, TaskState, TaskType,
@@ -957,3 +957,85 @@ def test_termination_keeps_completed_common_snapshot_peers_usable():
     context.terminate(JobStatus.CANCELLED, reason='user cancelled')
     assert context.artifact_is_usable(a_out.artifact_id) and context.artifact_is_usable(u_out.artifact_id)
     assert context.task_states['b'] is TaskState.CANCELLED
+
+
+def staged_final(context, *, candidate=True, **kwargs):
+    # Stage an inline final artifact for 'c', optionally submitting it as the candidate.
+    publish(context)
+    claim = context.claim_continuation('c')
+    final = Artifact(output_name='final', kind='estimate', data=1, job_id=context.job_id, plan_version=0,
+                     producer_continuation_id='c', artifact_id='final',
+                     dependency_ids=(claim.inputs['t'][0].artifact_id,))
+    context.stage_continuation(claim, artifacts=(final,),
+                               candidate_artifact_id='final' if candidate else None, **kwargs)
+    return claim
+
+
+def test_candidate_is_announced_only_when_its_run_is_accepted():
+    # Submitting a candidate does not complete the job; the runtime learns of it
+    # through an event once the stage commits, and a failed run never announces it.
+    for status, error in ((TaskResultStatus.SUCCEEDED, None), (TaskResultStatus.FAILED, 'handler raised')):
+        context = job()
+        register(context, expected={'final': 'estimate'})
+        claim = staged_final(context)
+        assert context.staged_artifact_ids(claim) == ('final',)
+        context.drain_events()
+        context.finish_continuation(claim, run(context, claim, status=status, error=error,
+                                               published_artifact_ids=('final',)))
+        announced = [e for e in context.drain_events() if e.kind == 'candidate_submitted']
+        assert [(e.subject_id, e.reason) for e in announced] == ([('final', 'c')] if error is None else [])
+        assert context.status is JobStatus.ACTIVE
+        with pytest.raises(ValueError, match='already finished'):
+            context.staged_artifact_ids(claim)
+
+
+def test_candidate_must_be_one_staged_artifact():
+    # A candidate names this handler's own output, and a stage holds at most one.
+    context = job()
+    register(context, expected={'final': 'estimate'})
+    publish(context)
+    claim = context.claim_continuation('c')
+    with pytest.raises(ValueError, match='staged by this continuation'):
+        context.stage_continuation(claim, candidate_artifact_id='elsewhere')
+    final = Artifact(output_name='final', kind='estimate', data=1, job_id=context.job_id, plan_version=0,
+                     producer_continuation_id='c', artifact_id='final',
+                     dependency_ids=(claim.inputs['t'][0].artifact_id,))
+    context.stage_continuation(claim, artifacts=(final,), candidate_artifact_id='final')
+    with pytest.raises(ValueError, match='at most one candidate'):
+        context.stage_continuation(claim, candidate_artifact_id='final')
+
+
+def test_finalize_without_verdict_means_no_threshold_was_requested():
+    # None completes a job only when no fidelity target exists, and the outcome
+    # keeps None rather than claiming that fidelity was measured.
+    context = job()
+    register(context, expected={'final': 'estimate'})
+    claim = staged_final(context)
+    context.finish_continuation(claim, run(context, claim, published_artifact_ids=('final',)))
+    outcome = context.finalize('final', fidelity_passed=None, reason='no fidelity threshold requested')
+    assert (outcome.status, outcome.fidelity_passed, outcome.candidate_artifact_id) == (
+        JobStatus.COMPLETED, None, 'final')
+
+    targeted = job(constraints=Constraints(fidelity_target=0.9))
+    register(targeted, expected={'final': 'estimate'})
+    claim = staged_final(targeted)
+    targeted.finish_continuation(claim, run(targeted, claim, published_artifact_ids=('final',)))
+    with pytest.raises(ValueError, match='requires a fidelity verdict'):
+        targeted.finalize('final', fidelity_passed=None, reason='unchecked')
+    with pytest.raises(TypeError, match='bool or None'):
+        targeted.finalize('final', fidelity_passed=1, reason='not a verdict')
+    assert targeted.status is JobStatus.ACTIVE
+
+
+def test_budget_refusals_are_distinguishable_from_undispatchable_tasks():
+    # The Planner must tell a budget refusal (job infeasible) apart from a task
+    # that simply stopped being dispatchable; both remain ValueErrors.
+    context = job(constraints=Constraints(shot_budget=5))
+    register(context, qpu=True)
+    with pytest.raises(BudgetAdmissionError, match='shot_budget'):
+        context.dispatch('t', reservation=ResourceUsage(shots=estimated(10)))
+    assert context.task_states['t'] is TaskState.QUEUED
+    context.terminate(JobStatus.CANCELLED, reason='stop')
+    with pytest.raises(ValueError) as error:
+        context.dispatch('t')
+    assert not isinstance(error.value, BudgetAdmissionError)

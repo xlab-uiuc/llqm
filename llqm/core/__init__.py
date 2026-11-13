@@ -8,7 +8,7 @@ from llqm.core.result import (
 )
 from llqm.core.task import QPUOperation, ResourceRequirements, Task, TaskType
 from llqm.core.job import (
-    BudgetAssessment, BudgetState, ContinuationClaim, ContinuationState,
+    BudgetAdmissionError, BudgetAssessment, BudgetState, ContinuationClaim, ContinuationState,
     JobAttempt, JobContext, JobEvent, JobOutcome, JobStatus, ReportDisposition,
     TaskReservation, TaskState,
 )
@@ -21,5 +21,5 @@ __all__ = [
     "TaskResult", "TaskResultStatus", "TaskTiming", "ResourceUsage", "ContinuationRun",
     "JobContext", "JobStatus", "TaskState", "ContinuationState", "ReportDisposition",
     "JobAttempt", "JobOutcome", "JobEvent", "TaskReservation", "ContinuationClaim",
-    "BudgetAssessment", "BudgetState",
+    "BudgetAssessment", "BudgetState", "BudgetAdmissionError",
 ]

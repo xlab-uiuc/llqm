@@ -35,7 +35,7 @@ from llqm.core.task import Task, TaskType
 __all__ = [
     "JobContext", "JobStatus", "TaskState", "ContinuationState", "ReportDisposition",
     "JobAttempt", "JobOutcome", "JobEvent", "TaskReservation", "ContinuationClaim",
-    "BudgetAssessment", "BudgetState",
+    "BudgetAssessment", "BudgetState", "BudgetAdmissionError",
 ]
 
 
@@ -117,6 +117,17 @@ class ReportDisposition(StrEnum):
     REJECTED = "rejected"
 
 
+class BudgetAdmissionError(ValueError):
+    """A proposed reservation that the job's budgets do not admit.
+
+    Raised by ``dispatch`` and ``claim_continuation`` when recorded usage
+    plus the reservation projects an overrun, or when applicable evidence is
+    missing and uncertainty was not allowed. It is a ValueError, so callers
+    can still treat it as a rejected request, while the Planner can tell a
+    budget refusal apart from a task that is no longer dispatchable.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class JobAttempt:
     """One execution attempt and the plan versions used within it.
@@ -139,8 +150,10 @@ class JobOutcome:
     ``candidate_artifact_id`` and ``fidelity_passed`` retain the achieved
     output and checker verdict when supplied. A failed fidelity check can
     still retain a candidate, and a passing check can still exceed a
-    resource budget. Late reports update accounting without changing this
-    outcome.
+    resource budget. ``fidelity_passed`` is None when no candidate was
+    assessed, including a completion for which no fidelity threshold was
+    requested: None never means that fidelity was measured. Late reports
+    update accounting without changing this outcome.
     """
 
     status: JobStatus
@@ -234,12 +247,17 @@ class ContinuationClaim:
 
 @dataclass(frozen=True, slots=True)
 class _Stage:
-    """Artifacts and new work held until a continuation completes successfully."""
+    """Artifacts and new work held until a continuation completes successfully.
+
+    ``candidate`` names a staged artifact the handler submits as the job's
+    candidate final result.
+    """
 
     artifacts: tuple[Artifact, ...] = ()
     tasks: tuple[Task, ...] = ()
     continuations: tuple[Continuation, ...] = ()
     reservations: tuple[TaskReservation, ...] = ()
+    candidate: str | None = None
 
 
 class JobContext:
@@ -742,12 +760,17 @@ class JobContext:
 
         A projected overrun prevents admission. Estimates are allowed, but
         missing applicable evidence requires ``allow_uncertain=True``.
+        Either refusal raises BudgetAdmissionError naming the budget.
         Return the usage entry without adding it to the ledger.
         """
         entry = self._entry(owner, reservation)
-        for assessment in self._ledger.assess(self.constraints, additional=entry).values():
-            if assessment.projected_exceeded or (assessment.missing and not allow_uncertain):
-                raise ValueError("budget does not admit this reservation")
+        for name, assessment in self._ledger.assess(self.constraints, additional=entry).items():
+            if assessment.projected_exceeded:
+                raise BudgetAdmissionError(f"budget does not admit this reservation: projected {name} "
+                                           f"usage exceeds its limit of {assessment.limit}")
+            if assessment.missing and not allow_uncertain:
+                raise BudgetAdmissionError(f"budget does not admit this reservation: {name} lacks "
+                                           "applicable usage evidence")
         return entry
 
     def dispatch(self, task_id: str, *, reservation: ResourceUsage = ResourceUsage(),
@@ -1037,7 +1060,8 @@ class JobContext:
 
     def stage_continuation(self, claim: ContinuationClaim | str, *, artifacts: Sequence[Artifact] = (),
                            tasks: Sequence[Task] = (), continuations: Sequence[Continuation] = (),
-                           reservations: Sequence[TaskReservation] = ()) -> None:
+                           reservations: Sequence[TaskReservation] = (),
+                           candidate_artifact_id: str | None = None) -> None:
         """Hold a handler's outputs and new work until completion is accepted.
 
         ``claim`` accepts the issued claim or the handler's continuation ID,
@@ -1045,6 +1069,13 @@ class JobContext:
         to the pending stage. Record types, artifact IDs, and producer
         ownership are checked here; complete output sets and task
         associations are checked at completion.
+
+        A terminal handler names one of its staged artifacts as
+        ``candidate_artifact_id``. Submitting a candidate does not complete
+        the job: when the run is accepted, a ``candidate_submitted`` event
+        names the published artifact so the runtime can obtain the Fidelity
+        Checker's verdict and call ``finalize``. A stage holds at most one
+        candidate, and a discarded run's candidate is never announced.
         """
         with self._lock:
             self._active()
@@ -1067,8 +1098,30 @@ class JobContext:
                          if key != claim.claim_id for a in stage.artifacts}
             if combined.keys() & (self._artifacts.keys() | self._diagnostic_artifacts.keys() | other_ids):
                 raise ValueError("artifact ID already registered or staged")
+            candidate = old.candidate
+            if candidate_artifact_id is not None:
+                if candidate is not None:
+                    raise ValueError("a continuation submits at most one candidate")
+                if candidate_artifact_id not in combined:
+                    raise ValueError("candidate must be an artifact staged by this continuation")
+                candidate = candidate_artifact_id
             self._stages[claim.claim_id] = _Stage(old.artifacts + tuple(artifacts), old.tasks + tuple(tasks),
-                                                old.continuations + tuple(continuations), old.reservations + tuple(reservations))
+                                                old.continuations + tuple(continuations),
+                                                old.reservations + tuple(reservations), candidate)
+
+    def staged_artifact_ids(self, claim: ContinuationClaim) -> tuple[str, ...]:
+        """Return the artifact IDs a claimed handler has staged so far.
+
+        The Post-processor lists them in the ContinuationRun it reports,
+        whether or not the handler succeeded. The stage is available until
+        ``finish_continuation`` consumes it.
+        """
+        with self._lock:
+            self._check_claim(claim)
+            stage = self._stages.get(claim.claim_id)
+            if stage is None:
+                raise ValueError("claim has already finished")
+            return tuple(a.artifact_id for a in stage.artifacts)
 
     def finish_continuation(self, claim: ContinuationClaim, run: ContinuationRun) -> ReportDisposition:
         """Record a handler's usage and publish or discard its staged work.
@@ -1133,6 +1186,8 @@ class JobContext:
             self._commit_registration(prepared)
             self._continuation_states[cid] = ContinuationState.SUCCEEDED
             self._creation_finished(cid)
+            if stage.candidate is not None:
+                self._events.append(JobEvent("candidate_submitted", stage.candidate, cid))
             return ReportDisposition.ACCEPTED
 
     def _block(self, cid, reason):
@@ -1442,13 +1497,16 @@ class JobContext:
                 self._ledger.memory_observed_lower_bound = max(self._ledger.memory_observed_lower_bound, measurement.value)
             self._ledger.memory_revision = self._ledger.memory_entry_count()
 
-    def finalize(self, candidate_artifact_id: str, *, fidelity_passed: bool,
+    def finalize(self, candidate_artifact_id: str, *, fidelity_passed: bool | None,
                  reason: str, allow_uncertain_budget: bool = False) -> JobOutcome:
         """Record the Fidelity Checker's verdict and select the job outcome.
 
         The candidate must be a usable artifact from the current attempt. A
         failed fidelity verdict ends the job as failed and retains the
-        candidate. Passing fidelity also requires no pending usable work or
+        candidate. ``fidelity_passed=None`` records that no fidelity
+        threshold was requested, so nothing was assessed; it is accepted
+        only when the application has no ``fidelity_target`` and otherwise
+        follows the passing path. Passing fidelity also requires no pending usable work or
         recovery and compliance with resource budgets. Reservations of
         invalidated or cancelled work do not hold completion back, because
         their reports may never arrive; they stay reserved in the budget
@@ -1458,15 +1516,18 @@ class JobContext:
         """
         with self._lock:
             self._active()
-            if not isinstance(fidelity_passed, bool):
-                raise TypeError("fidelity_passed must be a bool")
+            if fidelity_passed is None:
+                if self.constraints.fidelity_target is not None:
+                    raise ValueError("a fidelity target requires a fidelity verdict")
+            elif not isinstance(fidelity_passed, bool):
+                raise TypeError("fidelity_passed must be a bool or None")
             if not self.artifact_is_usable(candidate_artifact_id):
                 raise ValueError("candidate artifact is unavailable")
             artifact = self._artifacts[candidate_artifact_id]
             if self._plan_attempt[artifact.plan_version] != self.attempt_id:
                 raise ValueError("candidate belongs to another attempt")
-            status = JobStatus.COMPLETED if fidelity_passed else JobStatus.FAILED
-            if fidelity_passed:
+            status = JobStatus.FAILED if fidelity_passed is False else JobStatus.COMPLETED
+            if status is JobStatus.COMPLETED:
                 outstanding = [key for key in self._ledger.reservations
                                if key in self._tasks and self._task_usable(key)]
                 if outstanding or self.ready_tasks() or self._deadlines:
