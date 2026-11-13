@@ -24,5 +24,9 @@ where = ["."]
 include = ["llqm", "llqm.*"]
 namespaces = false
 
+[project.scripts]
+llqm = "llqm.interface:main"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["aer: end-to-end runs on a local Qiskit Aer simulator (no credentials or network)"]
