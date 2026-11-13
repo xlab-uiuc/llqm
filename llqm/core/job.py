@@ -318,6 +318,8 @@ class JobContext:
         self._invalid_continuations: set[str] = set()
         self._dropped_reservations: set[str] = set()
         self._published: dict[str, tuple[str, ...]] = {}
+
+        # Maps each task ID to the continuation that currently receives that task's result
         self._routes: dict[str, str] = {}
         self._successors: dict[str, str] = {}
         self._reservations: dict[str, TaskReservation] = {}
@@ -530,26 +532,35 @@ class JobContext:
         ``committer`` is the continuation whose handler produced the batch;
         a task whose ID is a pending reservation can only be registered by
         that reservation's current creator, so ``register`` and
-        ``supersede`` (no committer) cannot fulfil reservations. Return the checked records and task routes
-        for ``_commit_registration``.
+        ``supersede`` (no committer) cannot fulfil reservations. Return
+        the checked records and task routes for ``_commit_registration``.
         """
         available = self._artifacts if artifacts is None else artifacts
         new_tasks = self._unique(tasks, Task, "task_id")
         new_conts = self._unique(continuations, Continuation, "continuation_id")
+
+        # Tasks and continuations share one ID namespace: no new ID may repeat within the batch or the job.
         if (set(new_tasks) & set(new_conts) or
                 (set(new_tasks) | set(new_conts)) & (self._tasks.keys() | self._continuations.keys())):
             raise ValueError("task/continuation ID already registered")
+        
         all_tasks = self._tasks | new_tasks
         all_conts = self._continuations | new_conts
         new_res = self._unique(reservations, TaskReservation, "task_id")
+        
+        # Checking the exisitence of reservation task id
         if new_res.keys() & (self._reservations.keys() | all_tasks.keys()):
             raise ValueError("reservation ID already used")
+        
         new_res = dict(transferred or {}) | new_res
         all_res = self._reservations | new_res
         for tid in new_tasks:
+            # The newly requested task cannot be in the pre-existing reservations with different creators
             if tid in all_res and all_res[tid].creator_continuation_id != committer:
                 raise ValueError(f"task {tid} is reserved for creation by "
                                  f"{all_res[tid].creator_continuation_id}")
+
+        # Reservation task id can't conflict with continuation IDs
         if all_res.keys() & all_conts.keys():
             raise ValueError("reserved task ID conflicts with a continuation ID")
         for record in (*tasks, *continuations):
@@ -557,22 +568,24 @@ class JobContext:
                 raise ValueError("new work must belong to this job")
             if self._plan_attempt.get(record.plan_version) != self.attempt_id:
                 raise ValueError("new work must use a plan of the current attempt")
+            
+        # Build the new routes on a copy, committed only if the whole batch is valid.
+        # The copy grows as we go, so two new continuations requiring the same
+        # task are caught as well as a clash with an existing route.
+        routes = dict(self._routes)
         for cid, cont in new_conts.items():
             for tid in cont.required_task_ids:
                 if tid in carry:
+                    routes[tid] = cid  # Carried members now report to the replacement.
                     continue
-                if tid in self._routes:
+                if tid in routes:
                     raise ValueError("task already associated with another continuation")
                 if tid not in all_tasks and tid not in all_res:
                     raise ValueError("required task needs a record or a creation reservation")
                 if tid in all_tasks and all_tasks[tid].continuation_id != cid:
                     raise ValueError("task/continuation association mismatch")
-        routes = dict(self._routes)
-        for cid, cont in new_conts.items():
-            for tid in cont.required_task_ids:
-                if tid in routes and tid not in carry:
-                    raise ValueError("ambiguous continuation membership")
                 routes[tid] = cid
+
         for tid, task in new_tasks.items():
             if task.application_id != self.application.application_id:
                 raise ValueError("task belongs to another application")
@@ -582,6 +595,7 @@ class JobContext:
                 raise ValueError("task must be a declared continuation member")
             if task.plan_version != all_conts[task.continuation_id].plan_version:
                 raise ValueError("new task and continuation must share their originating plan")
+
             # A creator fulfilling a reservation may register into a consumer
             # that is blocked awaiting recovery: the task is queued but not
             # dispatched, so a replacement can carry it. Other new work needs
@@ -603,6 +617,7 @@ class JobContext:
             if self._continuation_states.get(creator) not in (
                     None, ContinuationState.WAITING, ContinuationState.CLAIMED):
                 raise ValueError("reservation creator cannot produce new work")
+
         # Detect cycles in creation obligations, including a continuation waiting
         # on a task that only that same continuation could create.
         graph = {cid: tuple(c.required_task_ids) for cid, c in all_conts.items()}
@@ -670,7 +685,7 @@ class JobContext:
         ``stage_continuation`` for work created inside a handler.
         """
         with self._lock:
-            self._active()
+            self._active()    # Job must have an active attempt
             if any(c.supersedes_continuation_id is not None for c in continuations):
                 raise ValueError("use supersede() for replacement continuations")
             self._commit_registration(self._prepare_registration(tasks, continuations, reservations))
