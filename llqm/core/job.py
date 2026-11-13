@@ -74,9 +74,21 @@ class ContinuationState(StrEnum):
     """The readiness and execution state of a continuation.
 
     ``WAITING`` means the required outputs are not yet claimed. ``CLAIMED``
-    allows one handler invocation. ``BLOCKED`` requires a recovery decision,
-    and ``FAILED`` records an unsuccessful invocation. ``SUPERSEDED`` means
-    a replacement continuation receives the retained tasks' results.
+    allows one handler invocation. ``SUCCEEDED`` records an accepted
+    invocation whose staged outputs and work were committed; it is kept even
+    if those outputs are later invalidated, since progress and validity are
+    separate. ``BLOCKED`` requires a recovery decision, and ``FAILED``
+    records an unsuccessful invocation. ``SUPERSEDED`` means a replacement
+    continuation receives the retained tasks' results.
+
+    Typical transitions::
+
+    register ──> WAITING ──claim──> CLAIMED ──finish ok──> SUCCEEDED
+                    │                  │
+                    │                  └──finish failed──> FAILED ─┐
+                    │                                              │
+                    └──member failed / invalidated──> BLOCKED ─────┴──supersede──> SUPERSEDED
+                                                                (the replacement starts as WAITING)
     """
 
     WAITING = "waiting"
