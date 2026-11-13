@@ -104,10 +104,11 @@ class ReportDisposition(StrEnum):
 
     ``ACCEPTED`` allows task outputs to be published or confirms that a
     handler's staged outputs and work were committed. ``DUPLICATE`` leaves
-    state and accounting unchanged. ``DISCARDED`` retains cost but excludes
-    outputs from failed or obsolete work. ``REJECTED`` retains cost when
-    output validation fails. Reports with incorrect ownership or conflicting
-    terminal results raise an exception.
+    state and accounting unchanged. ``DISCARDED`` means the report is sound but its
+    outputs are not wanted; retains cost but excludes outputs from failed or
+    obsolete work. ``REJECTED`` means the report itself broke the contract;
+    retains cost when output validation fails. Reports with incorrect
+    ownership or conflicting terminal results raise an exception.
     """
 
     ACCEPTED = "accepted"
@@ -171,11 +172,39 @@ class JobEvent:
 class TaskReservation:
     """A future task ID and the continuation whose handler will create it.
 
+    A fan-in continuation must declare its complete ``required_task_ids``
+    when it is registered, so it fires once, after all members. In
+    streaming pipelines the members do not exist yet. For PEC, the
+    sampling phase registers construction tasks ``build-i`` with
+    continuations ``cons-i``, and estimation ``est`` needs QPU tasks
+    ``q-i`` that each ``cons-i`` creates when its construction finishes.
+    Reserving ``q-i`` with creator ``cons-i`` lets ``est`` declare its full
+    set up front while each ``q-i`` is created as soon as it can run::
+
+        register(tasks=(build_1, ...), continuations=(cons_1, ..., est),
+                 reservations=(TaskReservation(task_id="q-1",
+                                               creator_continuation_id="cons-1"), ...))
+
     Only continuation handlers register new work, so the creator is always
-    a continuation, and only that creator can register the reserved task. A continuation can include the reserved ID in its
-    required set before the task exists. The task enters a queue only after
-    registration. Resource reservations at dispatch are accounted for
-    separately.
+    a continuation, and only that creator can register the reserved task.
+    Naming it makes every promise accountable:
+
+    - Fulfilled: the creator stages the task and finishes successfully; the
+      task is queued and the reservation removed.
+    - Abandoned: the creator finishes, fails, or is blocked without creating
+      it; the consumer is blocked with a recovery deadline instead of
+      waiting forever.
+    - Transferred: when the creator is superseded, its replacement inherits
+      the obligation.
+    - Carried: when the consumer is superseded, the replacement can keep the
+      reserved ID while its creator can still create it.
+    - Dropped: when the consumer is superseded without keeping it; a task
+      later staged for it is discarded without failing the creator.
+
+    Creation cycles (a continuation waiting on a task only it could create)
+    are rejected at registration. If a phase decides to create all members at once,
+    it needs no reservations. The reserved task enters a queue only after
+    registration.
     """
 
     task_id: str
@@ -346,7 +375,24 @@ class JobContext:
 
     @property
     def plan_version(self) -> int:
-        """Current job-wide plan version required for newly registered work."""
+        """Return the newest plan version of the job.
+
+        A plan version is a job-wide counter that stamps each task,
+        continuation, artifact, and report with the plan revision it was
+        created under. It starts at 0, increases with ``advance_plan`` (a
+        refresh within the attempt) and ``start_attempt`` (a retry), and is
+        never reused, so each version maps to exactly one attempt. A
+        record's version never changes; a result keeps its task's version
+        even after that plan is superseded.
+
+        Versions decide which attempt work and cost belong to, and order
+        revisions: new work must use a plan of the current attempt (not
+        necessarily this newest one, so a refresh in one branch does not
+        reject another branch's work), a task shares its continuation's
+        version, and ``supersede`` requires this newest version. A version
+        never decides on its own whether a result is stale: a carried task
+        keeps its older version, so current membership and validity decide.
+        """
         return self._plan_version
 
     @property

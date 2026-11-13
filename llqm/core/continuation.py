@@ -23,6 +23,8 @@ from llqm.common.validation import (
 from llqm.core.artifact import Artifact
 
 # These aliases belong here because their meaning depends on core artifacts.
+
+# ContinuationInputs maps each required task ID to that task's published artifacts.
 type ContinuationInputs = Mapping[str, tuple[Artifact, ...]]
 type ContinuationHandler = Callable[[ContinuationInputs], None]
 
