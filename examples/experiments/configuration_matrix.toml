@@ -1,0 +1,31 @@
+# The configuration_exp.py workflow: good and bad layouts x term budgets x shots per group (PNA pre).
+name = "configuration_matrix"
+repetitions = 1
+seed = 3
+
+[runtime]
+backends = [
+  { id = "local", kind = "local", max_concurrency = 8 },
+  { id = "dev", kind = "aer", device = "fake_marrakesh" },
+]
+
+[[workloads]]
+qasm = "qem_profiler/experiments/ising_n10.qasm"
+mirror = true
+fidelity_target = 0.0
+
+[[runs]]
+label = "good_layout"
+technique = "pna"
+backend = "dev"
+layout = "esp_best"
+layout_options = { optimization_level = 0, max_log10_gamma = 4.0, seed_transpiler = 0 }
+grid = { num_terms_to_measure = [100, 500, 2000], shots = [512, 2048, 8192] }
+
+[[runs]]
+label = "bad_layout"
+technique = "pna"
+backend = "dev"
+layout = "esp_worst"
+layout_options = { optimization_level = 0, max_log10_gamma = 4.0, seed_transpiler = 0 }
+grid = { num_terms_to_measure = [100, 500, 2000], shots = [512, 2048, 8192] }

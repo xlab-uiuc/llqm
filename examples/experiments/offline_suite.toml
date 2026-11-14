@@ -1,0 +1,57 @@
+# Representative offline experiment suite (the motivational_exp.py workflow, run through LLQM).
+# Run with:  python -m llqm experiment examples/experiments/offline_suite.toml --output-dir out/suite
+name = "offline_suite"
+repetitions = 1
+seed = 1234
+
+[runtime]
+backends = [
+  { id = "local", kind = "local", max_concurrency = 8 },
+  { id = "dev", kind = "aer", device = "fake_manila" },
+]
+
+[telemetry]
+enabled = true
+interval_s = 1.0
+
+[[workloads]]
+qasm = "qem_profiler/experiments/vqe_n4.qasm"
+mirror = true
+fidelity_target = 0.0   # 0 asks for the mirror score to be assessed without constraining it.
+
+[[runs]]
+label = "unmitigated"
+technique = "unmitigated"
+backend = "dev"
+options = { shots = 4096 }
+
+[[runs]]
+label = "zne_mitiq"
+technique = "zne"
+backend = "dev"
+options = { shots = 4096, scale_factors = [1, 3, 5, 7], folding_methods = ["global", "random"], extrapolators = ["linear", "polynomial", "exponential", "richardson"] }
+grid = { mode = ["pipelined", "barrier"] }
+
+[[runs]]
+label = "pec_mitiq"
+technique = "pec"
+backend = "dev"
+options = { shots = 4096, max_num_samples = 100, noise_model = "local_depolarizing", samples_per_task = 10 }
+
+[[runs]]
+label = "pna_pre"
+technique = "pna"
+backend = "dev"
+options = { shots = 4096, num_terms_to_measure = 500 }
+
+[[runs]]
+label = "pna_pre_optimized"
+technique = "pna"
+backend = "dev"
+options = { shots = 4096, num_terms_to_measure = 500, precision_tier_fractions = [0.7, 0.2, 0.07], num_processes = 4, batch_size = 4 }
+
+[[runs]]
+label = "pna_post"
+technique = "pna"
+backend = "dev"
+options = { shots = 4096, variant = "post" }

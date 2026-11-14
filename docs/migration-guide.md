@@ -1,0 +1,82 @@
+# Migrating qem_profiler workflows to LLQM
+
+This guide maps each legacy experiment workflow to an LLQM command or experiment specification. LLQM runs every execution as a task of a job, so results, usage, and provenance come from the job records and profiler observations rather than from per-script JSON files. Runtime code under `llqm` does not import `qem_profiler`.
+
+## Concepts
+
+| Legacy | LLQM |
+| --- | --- |
+| `ProblemConfig`, `QASMBenchmark`, `TrotterGenerator` | `applications/workloads.py`: `qasm_benchmark`, `trotter_application`, `mirror_application` (mirroring is explicit) |
+| `BackendConfig(REAL_IBM / FAKE_IBM / AER_FROM_NOISE / IDEAL)` | runtime configuration backends: `ibm`, `aer` with `device=`, `aer` with `noise_model=`, `aer` |
+| `TechniqueConfig(...)` + technique class `.run(problem)` | `Hints(techniques=(name,), backends=(id,))` + `technique_options` |
+| `MitigatedResult.mitigated_value` / `raw_value` / `std_error` | final artifact `values`, `raw_values`, `std_errors` |
+| `mitigated_fidelity` | `job.outcome.fidelity_assessment["score"]` (requires a reference and a `fidelity_target`; use `0.0` to assess without constraining) |
+| `execution_time_milestones` | task and continuation timings by `stage` (observations, or `summary.csv` `stage_times`) |
+| `quantum_usage_data` | `TaskResult.usage` per QPU task, with evidence labels |
+| `ResourceProfiler` CSV | `RunTelemetry` (`telemetry.enabled` in a specification) |
+| result JSON per technique | `runs/<workload>/<run>/*.json` and `summary.csv` |
+| `--api-key`/`--api-file` | `token_env`, or `token_file` with `token_name`, in an `ibm` backend |
+
+## Technique and option mapping
+
+| Legacy class | LLQM technique and options |
+| --- | --- |
+| `NoMitigation` | `unmitigated` |
+| `NoMitigation` + `REMConfig(QISKIT)` (TREX) | `ibm_estimator` with `mitigation = "trex"` (IBM hardware) |
+| `ZNE_IBM` | `ibm_estimator` with `mitigation = "zne"`, `zne = {noise_factors, extrapolator}` |
+| `PEC_IBM` | `ibm_estimator` with `mitigation = "pec"`, `pec = {max_overhead}` |
+| `ZNE_Mitiq` | `zne` with `folding_methods = ["global", "random"]`, `extrapolators = [...]`, `mode = "barrier"` |
+| `ZNE_MitiqOptimized` | `zne` with `folding_methods = ["global"]`, `mode = "pipelined"` (or `"barrier"` for profiled runs) |
+| `PEC_Mitiq` | `pec` with `noise_model`, `max_num_samples`, `precision`, `mode = "barrier"` |
+| `PEC_MitiqOptimized` | `pec` with `mode = "pipelined"`, `process_isolation = true`, `samples_per_task` |
+| `PNA_Open` | `pna` with `variant = "pre"`, `num_terms_to_measure` |
+| `PNA_OpenOptimized` | `pna` with `precision_tier_fractions = [0.7, 0.2, 0.07]`, `num_processes`, `batch_size` (batch above 1 is recorded as approximate) |
+| `PNA_Open_Post` | `pna` with `variant = "post"`, `measured_qubits`, `measurement_plan`, `num_random_bases` |
+| `SQD_IBM` | `sqd` with the Hamiltonian as the single observable |
+| `Twirling_Samplomatic` | `twirling = {num_twirls, strategy, seed}` on `unmitigated` and `pna` |
+
+## Workflows
+
+### `motivational_exp.py`
+
+Each `--*-runs` flag becomes a `[[runs]]` entry. `examples/experiments/offline_suite.toml` reproduces the simulation branches on a fake device:
+
+```sh
+llqm experiment examples/experiments/offline_suite.toml --output-dir out/suite
+```
+
+- `--real --backend-name ibm_fez` becomes an `ibm` backend in `[runtime]`; the IBM-only branches (`--ibm-runs`, `--measurement-mitigated`) use `ibm_estimator` and are rejected, not skipped, on a simulator.
+- `--optimization` becomes `optimization_level = 3` in a run's options (ZNE requires 0).
+- `--profiler-runs` becomes `[telemetry] enabled = true` (and `perf = true`); legacy profiled runs used barrier modes, which are `mode = "barrier"`.
+- `--qasm-path`/`--path-file` become one `[[workloads]]` entry per file.
+
+### `configuration_exp.py`
+
+The good/bad layout by term budget by shots matrix is `examples/experiments/configuration_matrix.toml`: `layout = "esp_best"` and `"esp_worst"` with `max_log10_gamma`, and a `grid` over `num_terms_to_measure` and `shots`. Per-group shots replace total-budget allocation (`shots` is the per-basis count; tiers set per-tier counts). Calibration replay (`--calibration-from`) corresponds to an `aer` backend whose device is the replayed calibration; replay of arbitrary stored properties is not ported.
+
+### `end_to_end_exp.py`
+
+`examples/experiments/end_to_end.toml` covers baseline, basic (optimized PNA), basic plus layout, basic plus layout plus configuration (a `model` run: the grid is measured with the experiment's repetitions, a configuration model is built with its basis, and the selected configuration is run), and the freshness run (`drift = {after_s, error_scale}` recalibrates the simulated device while the job runs; the Drift Gate refreshes the attempt and counts the discarded preparation).
+
+Differences: the model's basis must match the job (the legacy stale-model reuse after a layout change is refused), and a stale run cannot complete on stale evidence; it refreshes, or fails when `max_refreshes = 0`.
+
+### Profiling utilities
+
+| Legacy | LLQM |
+| --- | --- |
+| `plot_profiles.py` statistics | `llqm telemetry-stats telemetry.csv` (missing counters stay null) |
+| `join_pyspy.py` | not ported (py-spy is not installed; the join relies on a start-time heuristic) |
+| `collect_ibm_qpu_stats.py` | `llqm ibm-stats ibm_fez ibm_marrakesh --token-env IBM_APIKEY --output stats.csv` |
+| `generate_plots.py` | not ported; `ibm-stats` CSV columns follow the legacy names |
+| `check_quantum_usage.py` | `llqm ibm-usage --token-file apikey.json --token-name NAME` |
+
+## Behavior changes
+
+The [implementation plan](implementation-plan.md#review-findings-and-corrections) lists every legacy behavior LLQM deliberately does not reproduce. The ones that change numbers when comparing with legacy results:
+
+- ZNE reports the primary extrapolation, not the one closest to the ideal value.
+- Unmitigated baseline executions are counted in shots and time.
+- PEC draws `ceil((gamma/precision)^2)` samples capped at `max_num_samples` (scripts passed a fixed 100 regardless of gamma).
+- Twirling splits a fixed shot total across randomizations.
+- SQD reports the lowest eigenvalue (`eigsh` with `which="SA"`).
+- Mirror scores are assessed only against recorded references; a missing reference is never scored as 0.
