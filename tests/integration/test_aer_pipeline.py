@@ -302,7 +302,8 @@ def test_dispatch_refuses_a_qpu_task_the_shot_budget_cannot_cover():
 
 
 @pytest.mark.parametrize("constraints, message", [
-    ({"fidelity_target": 0.9}, "fidelity_target=0.9 is not supported"),
+    ({"fidelity_target": 0.9}, "fidelity_target=0.9 cannot be assessed: the sampling application has no "
+                               "ideal bitstring reference"),
     ({"quantum_time_budget_s": 1.0}, "is a classical simulator and reports no physical QPU time"),
     ({"classical_time_budget_s": 1.0}, "classical_time_budget_s cannot be enforced"),
     ({"memory_budget_bytes": 10**9}, "memory_budget_bytes cannot be enforced"),
@@ -318,8 +319,8 @@ def test_programs_with_measurements_and_unknown_selections_are_rejected():
         'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[1];\ncreg c[1];\nh q[0];\nmeasure q[0] -> c[0];\n',
         hints=Hints(techniques=("unmitigated",), backends=("aer",)))
     assert "must be unitary without classical bits" in run(measured).outcome.reason
-    unknown = OpenQASMFrontend().convert(VQE_N4, hints=Hints(techniques=("zne",), backends=("aer",)))
-    assert run(unknown).outcome.reason == "invalid request: unknown technique: zne"
+    unknown = OpenQASMFrontend().convert(VQE_N4, hints=Hints(techniques=("nonexistent",), backends=("aer",)))
+    assert run(unknown).outcome.reason == "invalid request: unknown technique: nonexistent"
     implicit = OpenQASMFrontend().convert(VQE_N4)
     assert "select a technique explicitly" in run(implicit).outcome.reason
 
