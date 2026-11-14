@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from functools import partial
 
 import pytest
 
@@ -25,8 +26,10 @@ from llqm.core import (
 from llqm.frontends.openqasm import OpenQASMFrontend
 from llqm.interface import describe_job, main
 from llqm.master import LLQMMaster
+from llqm.techniques.registry import TechniqueRegistry
+from llqm.orchestration.postprocessor import PostProcessor
 from llqm.techniques.base import TechniqueContext
-from llqm.techniques.unmitigated import UnmitigatedSampling
+from llqm.techniques.unmitigated import UnmitigatedSampling, measurement_register_name
 
 pytestmark = pytest.mark.aer
 
@@ -170,6 +173,99 @@ def test_handler_failure_ends_the_job(monkeypatch):
     assert "collect_counts handler failed: ValueError: counts check broke" in job.outcome.reason
     (failed,) = (r for r in job.continuation_runs.values() if r.status is TaskResultStatus.FAILED)
     assert job.continuation_states[failed.continuation_id] is ContinuationState.FAILED
+
+
+def test_a_technique_that_never_submits_a_candidate_fails_instead_of_hanging(monkeypatch):
+    stage = JobContext.stage_continuation
+
+    def without_candidate(self, claim, *, candidate_artifact_id=None, **kwargs):
+        return stage(self, claim, **kwargs)
+
+    monkeypatch.setattr(JobContext, "stage_continuation", without_candidate)
+    job = run()
+    assert job.status is JobStatus.FAILED
+    assert job.outcome.reason == "technique finished all its work without submitting a candidate result"
+    assert set(job.continuation_states.values()) == {ContinuationState.SUCCEEDED}
+
+
+def test_a_failure_while_routing_an_event_ends_the_job(monkeypatch):
+    def crash(self, job, artifact_id):
+        raise RuntimeError("checker crashed")
+
+    monkeypatch.setattr(PostProcessor, "complete", crash)
+    job = run()
+    (final,) = (a for a in job.artifacts.values() if a.kind == "sampling_counts")
+    assert job.status is JobStatus.FAILED
+    assert job.outcome.reason == (f"handling the candidate_submitted event for {final.artifact_id} "
+                                  f"failed: RuntimeError: checker crashed")
+
+
+def test_wait_returns_once_the_job_ends_even_if_its_finish_event_is_lost(monkeypatch):
+    def lost(self, job):
+        raise RuntimeError("finish notification lost")
+
+    monkeypatch.setattr(LLQMMaster, "_job_finished", lost)
+    assert run().status is JobStatus.COMPLETED
+
+
+def test_programs_using_the_measurement_register_name_are_sampled_under_a_free_one():
+    app = OpenQASMFrontend().convert(
+        'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg meas[2];\nqreg q[1];\nh meas[0];\ncx meas[0], q[0];\n',
+        hints=Hints(techniques=("unmitigated",), backends=("aer",)))
+    job = run(app, shots=400)
+    assert job.status is JobStatus.COMPLETED
+    assert by_stage(job, "sample").layout["measurement_register"] == "meas_1"
+    counts = job.artifacts[job.outcome.candidate_artifact_id].data
+    # Logical qubits are meas[0], meas[1], q[0]; q[0] copies meas[0].
+    assert set(counts) == {"000", "101"} and sum(counts.values()) == 400
+    assert [r.name for r in app.program.qregs] == ["meas", "q"] and not app.program.cregs
+
+
+def test_measurement_register_name_skips_every_taken_name():
+    from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister
+
+    circuit = QuantumCircuit(QuantumRegister(1, "meas"), ClassicalRegister(1, "meas_1"))
+    assert measurement_register_name(circuit) == "meas_2"
+    assert measurement_register_name(QuantumCircuit(2)) == "meas"
+
+
+class RetriesCountsOnce(UnmitigatedSampling):
+    """Fails its first counts handler, then recovers by re-handling the same counts."""
+
+    def __init__(self, options=None):
+        super().__init__(options)
+        self.failures = 1
+
+    def _on_sampled(self, job, cid, *args):
+        if self.failures:
+            self.failures -= 1
+            raise RuntimeError("transient handler failure")
+        super()._on_sampled(job, cid, *args)
+
+    def recover(self, job, continuation_id, reason):
+        old = job.continuations[continuation_id]
+        plan, cid = job.advance_plan(), f"{continuation_id}-retry"
+        _, _, _, *rest = old.handler.args  # job, cid, plan, then task ID, register, bits.
+        job.supersede(self._continuation(
+            job, continuation_id=cid, plan_version=plan, stage=old.stage,
+            handler=partial(self._on_sampled, job, cid, plan, *rest),
+            required_task_ids=old.required_task_ids, expected_outputs=dict(old.expected_outputs),
+            supersedes_continuation_id=continuation_id))
+        return True
+
+
+def test_a_recovery_replacement_with_published_inputs_is_invoked():
+    # The replacement carries the already-sampled counts, so no new result
+    # arrives to trigger it; the runtime must invoke it after recovery.
+    with LLQMMaster(techniques=TechniqueRegistry({"unmitigated": RetriesCountsOnce})) as master:
+        job = master.run(application(), technique_options={"shots": 100, "seed": 3}, timeout=TIMEOUT)
+    assert job.status is JobStatus.COMPLETED
+    sample = by_stage(job, "sample")
+    assert [r.task_id for r in job.results.values()].count(sample.task_id) == 1
+    (failed,) = (cid for cid, s in job.continuation_states.items() if s is ContinuationState.SUPERSEDED)
+    final = job.artifacts[job.outcome.candidate_artifact_id]
+    assert final.producer_continuation_id == f"{failed}-retry"
+    assert job.continuation_states[final.producer_continuation_id] is ContinuationState.SUCCEEDED
 
 
 def test_shot_budget_admits_exact_usage_and_rejects_overruns():

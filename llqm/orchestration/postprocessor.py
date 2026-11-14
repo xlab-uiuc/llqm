@@ -5,8 +5,10 @@ wraps each declared output of an accepted success in an Artifact, publishes
 them, and then claims and invokes the continuation they feed. Handlers run
 outside the job lock; their outputs and new work stay staged until the
 ContinuationRun reported here is accepted. A submitted candidate is passed
-to the Fidelity Checker and finalized. The Post-processor never interprets
-technique phases or output payloads.
+to the Fidelity Checker and finalized. An advance request, queued after
+recovery registers a replacement whose inputs are already published, claims
+and invokes that replacement without waiting for a new result. The
+Post-processor never interprets technique phases or output payloads.
 """
 
 from collections.abc import Callable
@@ -17,7 +19,7 @@ from time import monotonic, perf_counter, thread_time
 from llqm.common.measurement import Measurement, MeasurementStatus
 from llqm.core.artifact import Artifact
 from llqm.core.job import (
-    BudgetAdmissionError, ContinuationClaim, JobContext, JobStatus, ReportDisposition,
+    BudgetAdmissionError, ContinuationClaim, ContinuationState, JobContext, JobStatus, ReportDisposition,
 )
 from llqm.core.result import ContinuationRun, ResourceUsage, TaskResult, TaskResultStatus, TaskTiming
 from llqm.core.task import Task
@@ -76,8 +78,30 @@ class PostProcessor:
         entry = self._results.get(timeout)
         if entry is None:
             return False
-        self.process(entry.job, entry.result)
+        if entry.result is None:
+            self.advance(entry.job, entry.ready_at)
+        else:
+            self.process(entry.job, entry.result)
         return True
+
+    def request_advance(self, job: JobContext) -> None:
+        """Queue an attempt to invoke ``job``'s ready continuations on this thread."""
+        self._results.request_advance(job, self._clock())
+
+    def advance(self, job: JobContext, ready_at: float) -> None:
+        """Claim and invoke each waiting continuation whose inputs are ready.
+
+        Continuations still waiting on results are left alone; the results
+        will advance them. Orchestration errors fail the job.
+        """
+        try:
+            for cid, state in job.continuation_states.items():
+                if state is ContinuationState.WAITING and job.status is JobStatus.ACTIVE:
+                    self._advance(job, cid, ready_at)
+        except Exception as exc:
+            logger.exception("Advancing job %s failed", job.job_id)
+            self._end(job, f"advancing waiting continuations failed: {type(exc).__name__}: {exc}")
+        self._on_job_changed(job)
 
     def process(self, job: JobContext, result: TaskResult) -> None:
         """Record a result and advance its job; orchestration errors fail the job."""

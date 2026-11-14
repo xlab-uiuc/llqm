@@ -11,9 +11,10 @@ mitigation, mirroring, or replacement of its computation. Its phases are:
    candidate final artifact.
 
 The prepared copy is compiled for the backend's target and measures every
-qubit into a new ``meas`` register: logical qubit i lands in bit i, the
-(i+1)-th character from the right of each count key. The submitted
-Application program is never modified.
+qubit into a new classical register, named ``meas`` unless the program
+already uses that name: logical qubit i lands in bit i, the (i+1)-th
+character from the right of each count key. The submitted Application
+program is never modified.
 """
 
 from collections.abc import Mapping
@@ -30,12 +31,23 @@ from llqm.core.job import JobContext
 from llqm.core.task import QPUOperation
 from llqm.techniques.base import Technique, TechniqueContext, new_id
 
-__all__ = ["UnmitigatedSampling", "prepare_sampling_circuit", "MEASUREMENT_REGISTER"]
+__all__ = ["UnmitigatedSampling", "prepare_sampling_circuit", "measurement_register_name",
+           "MEASUREMENT_REGISTER"]
 
 MEASUREMENT_REGISTER = "meas"
 STAGE_PREPARE = "prepare_sampling_circuit"
 STAGE_SAMPLE = "sample"
 STAGE_COLLECT = "collect_counts"
+
+
+def measurement_register_name(circuit: Any) -> str:
+    """Return ``meas``, or ``meas_<n>`` with the smallest free n if the circuit uses it."""
+    taken = {register.name for register in (*circuit.qregs, *circuit.cregs)}
+    name, n = MEASUREMENT_REGISTER, 0
+    while name in taken:
+        n += 1
+        name = f"{MEASUREMENT_REGISTER}_{n}"
+    return name
 
 
 def prepare_sampling_circuit(program: Any, *, parameters: Mapping[str, Any], target: Any,
@@ -45,7 +57,8 @@ def prepare_sampling_circuit(program: Any, *, parameters: Mapping[str, Any], tar
     Parameters are bound by name. When ``target`` is None the copy is not
     compiled. Each logical qubit is measured from the physical qubit that
     holds it at the end of the compiled circuit, into the same bit index of
-    the ``meas`` register. ``program`` is left unchanged.
+    a new last classical register (see ``measurement_register_name``).
+    ``program`` is left unchanged.
     """
     from qiskit import ClassicalRegister, transpile
 
@@ -57,7 +70,7 @@ def prepare_sampling_circuit(program: Any, *, parameters: Mapping[str, Any], tar
                             seed_transpiler=seed_transpiler)
     layout = (circuit.layout.final_index_layout() if circuit.layout is not None
               else list(range(program.num_qubits)))
-    register = ClassicalRegister(program.num_qubits, MEASUREMENT_REGISTER)
+    register = ClassicalRegister(program.num_qubits, measurement_register_name(circuit))
     circuit.add_register(register)
     circuit.measure(layout, register)
     return {"sampling_circuit": circuit}
@@ -155,6 +168,8 @@ class UnmitigatedSampling(Technique):
         """Stage the QPU sampling task and the terminal continuation."""
         (artifact,), = inputs.values()
         circuit = artifact.data
+        # The preparation added the measurement register last.
+        register = circuit.cregs[-1].name
         program = job.application.program
         layout = (circuit.layout.final_index_layout() if circuit.layout is not None
                   else list(range(program.num_qubits)))
@@ -166,19 +181,20 @@ class UnmitigatedSampling(Technique):
             stage=STAGE_SAMPLE, continuation_id=sample_cid, backend_id=backend_id,
             expected_outputs={register.name: "counts" for register in circuit.cregs},
             input_refs={"circuit": artifact.artifact_id},
-            layout={"final_index_layout": layout, "measurement_register": MEASUREMENT_REGISTER},
+            layout={"final_index_layout": layout, "measurement_register": register},
         )
         terminal = self._continuation(
             job, continuation_id=sample_cid, plan_version=plan, stage=STAGE_COLLECT,
-            handler=partial(self._on_sampled, job, sample_cid, plan, task.task_id, program.num_qubits),
+            handler=partial(self._on_sampled, job, sample_cid, plan, task.task_id, register,
+                            program.num_qubits),
             required_task_ids=(task.task_id,), expected_outputs={"counts": "sampling_counts"},
         )
         job.stage_continuation(cid, tasks=(task,), continuations=(terminal,))
 
-    def _on_sampled(self, job: JobContext, cid: str, plan: int, task_id: str, num_bits: int,
-                    inputs: ContinuationInputs) -> None:
+    def _on_sampled(self, job: JobContext, cid: str, plan: int, task_id: str, register: str,
+                    num_bits: int, inputs: ContinuationInputs) -> None:
         """Check the sampled counts and submit them as the candidate result."""
-        source = next(a for a in inputs[task_id] if a.output_name == MEASUREMENT_REGISTER)
+        source = next(a for a in inputs[task_id] if a.output_name == register)
         counts = source.data
         total = sum(counts.values())
         if total != self.shots:

@@ -32,7 +32,10 @@ def run_openqasm(source: str | Path, *, shots: int = 1024, seed: int | None = No
 
     The technique and backend are selected explicitly. The default
     runtime provides the local CPU backend and a noiseless Aer simulator.
-    A job still running after ``timeout`` seconds is cancelled.
+    A job still running after ``timeout`` seconds is ended as CANCELLED
+    and its queued work is cancelled. A submission already running on a
+    backend cannot be interrupted, so this returns only after it finishes;
+    ``timeout`` bounds the job's outcome, not the wall time of the call.
     """
     application = OpenQASMFrontend().convert(
         source, hints=Hints(techniques=(technique,), backends=(backend,)), constraints=constraints,
@@ -155,7 +158,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--quantum-time-budget", type=float, default=None, help="QPU seconds (not enforceable on Aer)")
     run.add_argument("--classical-time-budget", type=float, default=None, help="CPU/GPU seconds (not enforceable yet)")
     run.add_argument("--memory-budget", type=int, default=None, help="peak bytes (not enforceable yet)")
-    run.add_argument("--timeout", type=float, default=None, help="seconds to wait for the job")
+    run.add_argument("--timeout", type=float, default=None,
+                     help="cancel the job if it has not ended after this many seconds "
+                          "(a running simulation still finishes before the command returns)")
     run.add_argument("--output", type=Path, default=None, help="also write the JSON summary to this file")
     run.add_argument("--log-level", default="WARNING", help="Python logging level (default WARNING)")
     return parser

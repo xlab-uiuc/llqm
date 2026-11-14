@@ -12,6 +12,7 @@ to the Executor.
 from collections.abc import Iterable, Mapping
 import logging
 from threading import Event, Lock, Thread
+from time import monotonic
 from typing import Self
 
 from llqm.backends.adapter import BackendAdapter
@@ -19,7 +20,7 @@ from llqm.backends.registry import BackendRegistry
 from llqm.common.types import JSONObject, JSONValue
 from llqm.common.validation import validate_nonnegative_real
 from llqm.core.application import Application
-from llqm.core.job import JobContext, JobOutcome, JobStatus
+from llqm.core.job import JobContext, JobEvent, JobOutcome, JobStatus
 from llqm.fidelity.checker import FidelityChecker
 from llqm.orchestration.executor import Executor
 from llqm.orchestration.planner import Planner
@@ -124,9 +125,24 @@ class LLQMMaster:
         return job
 
     def wait(self, job: JobContext, timeout: float | None = None) -> JobOutcome:
-        """Block until ``job`` ends and return its outcome."""
-        if not self._finished[job.job_id].wait(timeout):
-            raise TimeoutError(f"job {job.job_id} did not finish within {timeout} s")
+        """Block until ``job`` ends and return its outcome.
+
+        The job's own status is checked at each poll interval as well, so a
+        waiter returns even if the finish notification was never routed.
+        """
+        with self._lock:
+            finished = self._finished.get(job.job_id)
+        if finished is None:
+            raise ValueError(f"job {job.job_id} was not submitted to this runtime")
+        deadline = None if timeout is None else monotonic() + timeout
+        while job.outcome is None:
+            step = self._poll or None
+            if deadline is not None:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"job {job.job_id} did not finish within {timeout} s")
+                step = remaining if step is None else min(step, remaining)
+            finished.wait(step)
         return job.outcome
 
     def run(self, application: Application, *, technique_options: Mapping[str, JSONValue] | None = None,
@@ -137,30 +153,64 @@ class LLQMMaster:
         return job
 
     def job_changed(self, job: JobContext) -> None:
-        """Drain and route a job's events until none remain."""
-        while events := job.drain_events():
+        """Drain and route a job's events until none remain.
+
+        A failure while routing one event is logged and fails the job, and
+        the remaining events are still routed. A job left with nothing to
+        run and no submitted candidate is ended as FAILED, since nothing
+        else would end it.
+        """
+        while True:
+            events = job.drain_events()
+            if not events:
+                if not job.is_stalled():
+                    return
+                self._end(job, "technique finished all its work without submitting a candidate result")
+                continue
             for event in events:
-                match event.kind:
-                    case "candidate_submitted":
-                        self.postprocessor.complete(job, event.subject_id)
-                    case "continuation_blocked":
-                        self.preprocessor.recover(job, event)
-                    case "cancel_task":
-                        self.executor.cancel(job.job_id, event.subject_id)
-                    case "job_finished":
-                        self._job_finished(job)
-                    case "result_rejected" | "snapshot_assumed":
-                        logger.warning("Job %s %s %s: %s", job.job_id, event.kind, event.subject_id,
-                                       event.reason)
+                try:
+                    self._route(job, event)
+                except Exception as exc:
+                    logger.exception("Routing %s for job %s failed", event.kind, job.job_id)
+                    self._end(job, f"handling the {event.kind} event for {event.subject_id} failed: "
+                                   f"{type(exc).__name__}: {exc}")
+
+    def _route(self, job: JobContext, event: JobEvent) -> None:
+        """Send one job event to the service that handles it."""
+        match event.kind:
+            case "candidate_submitted":
+                self.postprocessor.complete(job, event.subject_id)
+            case "continuation_blocked":
+                # A replacement may carry inputs that are already published,
+                # so no new result would ever trigger its invocation.
+                if self.preprocessor.recover(job, event):
+                    self.postprocessor.request_advance(job)
+            case "cancel_task":
+                self.executor.cancel(job.job_id, event.subject_id)
+            case "job_finished":
+                self._job_finished(job)
+            case "result_rejected" | "snapshot_assumed":
+                logger.warning("Job %s %s %s: %s", job.job_id, event.kind, event.subject_id, event.reason)
+
+    @staticmethod
+    def _end(job: JobContext, reason: str) -> None:
+        """Fail a job unless it has already ended."""
+        if job.status is JobStatus.ACTIVE:
+            try:
+                job.terminate(JobStatus.FAILED, reason=reason)
+            except ValueError:
+                pass  # Ended concurrently.
 
     def _job_finished(self, job: JobContext) -> None:
         """Stop serving a finished job and wake its waiters."""
-        self.task_queues.remove_job(job.job_id)
-        self.preprocessor.forget(job.job_id)
-        logger.info("Job %s %s: %s", job.job_id, job.outcome.status, job.outcome.reason)
-        with self._lock:
-            finished = self._finished.setdefault(job.job_id, Event())
-        finished.set()
+        try:
+            self.task_queues.remove_job(job.job_id)
+            self.preprocessor.forget(job.job_id)
+            logger.info("Job %s %s: %s", job.job_id, job.outcome.status, job.outcome.reason)
+        finally:
+            with self._lock:
+                finished = self._finished.setdefault(job.job_id, Event())
+            finished.set()
 
     def _plan_loop(self) -> None:
         """Dispatch ready work whenever the queues signal or the poll interval passes."""

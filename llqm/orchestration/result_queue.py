@@ -1,7 +1,9 @@
 """The shared queue of task execution outcomes.
 
 The Executor puts one entry per terminal execution, including failures and
-cancellations; the Post-processor takes them in arrival order.
+cancellations; the Post-processor takes them in arrival order. The runtime
+can also queue a request to advance a job without a new result, so that
+continuation handlers always run on the Post-processor's thread.
 """
 
 from dataclasses import dataclass
@@ -16,10 +18,15 @@ __all__ = ["ResultEntry", "ResultQueue"]
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ResultEntry:
-    """A task result and the job whose task produced it."""
+    """A task result and the job whose task produced it, or an advance request.
+
+    An advance request has no ``result``: it asks the Post-processor to try
+    the job's waiting continuations, whose inputs were ready by ``ready_at``.
+    """
 
     job: JobContext
-    result: TaskResult
+    result: TaskResult | None
+    ready_at: float | None = None
 
 
 class ResultQueue:
@@ -50,6 +57,16 @@ class ResultQueue:
             if self._closed:
                 raise RuntimeError("result queue is closed")
             self._queue.put(ResultEntry(job, result))
+
+    def request_advance(self, job: JobContext, ready_at: float) -> None:
+        """Ask the Post-processor to try ``job``'s waiting continuations.
+
+        Ignored once the queue is closed: shutdown has already ended every
+        active job, so nothing remains to advance.
+        """
+        with self._lock:
+            if not self._closed:
+                self._queue.put(ResultEntry(job, None, ready_at))
 
     def get(self, timeout: float | None = None) -> ResultEntry | None:
         """Return the next entry, or None if none arrives within ``timeout``."""

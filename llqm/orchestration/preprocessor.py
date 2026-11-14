@@ -56,7 +56,6 @@ class Preprocessor:
             job.terminate(JobStatus.INFEASIBLE, reason="; ".join(problems))
             return False
         self._started[job.job_id] = technique
-        self._queues.add_job(job)
         try:
             technique.start(job, TechniqueContext(backend=adapter.description,
                                                   compilation_target=adapter.compilation_target()))
@@ -65,6 +64,8 @@ class Preprocessor:
             job.terminate(JobStatus.FAILED,
                           reason=f"technique {technique.name} failed to start: {type(exc).__name__}: {exc}")
             return False
+        # Queued only once its first work exists, so no listener sees an empty job.
+        self._queues.add_job(job)
         self._queues.notify(job)
         return True
 
@@ -116,21 +117,27 @@ class Preprocessor:
         problems.extend(technique.admission_problems(application, backend))
         return tuple(problems)
 
-    def recover(self, job: JobContext, event: JobEvent) -> None:
-        """Respond to a blocked continuation, ending the job if no recovery is chosen."""
+    def recover(self, job: JobContext, event: JobEvent) -> bool:
+        """Respond to a blocked continuation, ending the job if no recovery is chosen.
+
+        Return whether the technique registered a recovery. Its new tasks
+        are announced to the Planner here; a replacement continuation whose
+        inputs are already published still needs the Post-processor.
+        """
         if job.status is not JobStatus.ACTIVE:
-            return
+            return False
         technique = self._started.get(job.job_id)
         cid = event.subject_id
         if technique is not None and technique.recover(job, cid, event.reason):
             self._queues.notify(job)
-            return
+            return True
         stage = job.continuations[cid].stage
         try:
             job.terminate(JobStatus.FAILED, reason=f"{stage} blocked with no recovery "
                                                    f"(automatic retries are deferred): {event.reason}")
         except ValueError:
             pass  # Ended concurrently.
+        return False
 
     def forget(self, job_id: str) -> None:
         """Drop a finished job's technique."""

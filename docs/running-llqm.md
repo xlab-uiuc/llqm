@@ -23,7 +23,7 @@ The command prints a JSON job summary and exits with status 0 when the job is `c
 | `--backend ID` | Quantum backend ID (default `aer`, the only one). |
 | `--shot-budget N` | Maximum total shots for the job. Enforced. |
 | `--fidelity-target F`, `--quantum-time-budget S`, `--classical-time-budget S`, `--memory-budget B` | Accepted on the command line but rejected at admission; see [Constraints](#constraints). |
-| `--timeout S` | Cancel the job if it has not ended after S seconds. |
+| `--timeout S` | End the job as `cancelled` if it has not ended after S seconds. This bounds the outcome, not the command's run time: see [Failures and shutdown](#failures-and-shutdown). |
 | `--log-level LEVEL` | Python logging level (default `WARNING`). |
 
 From Python:
@@ -64,16 +64,16 @@ OpenQASM file
 Responsibilities follow `docs/architectural_plan.md` and `docs/job-context-design.md`:
 
 - **Preprocessor** (`orchestration/preprocessor.py`): classification is disabled, so the technique and quantum backend are the first entries of the application's `hints`. Admission collects every problem and ends the job as `infeasible` with all reasons.
-- **Technique** (`techniques/unmitigated.py`): phases construct tasks and continuations. The preparation copies the program, binds parameters, transpiles it for the backend's target, and measures each logical qubit into a new `meas` register using the final layout. The QPU task is created by the preparation continuation, not up front.
+- **Technique** (`techniques/unmitigated.py`): phases construct tasks and continuations. The preparation copies the program, binds parameters, transpiles it for the backend's target, and measures each logical qubit into a new `meas` register using the final layout. If the program already has a register named `meas`, the first free name of `meas_1`, `meas_2`, ... is used instead; the task's `layout` records the name. The QPU task is created by the preparation continuation, not up front.
 - **Task queues** (`orchestration/task_queue.py`): a view over each JobContext's ready queues, with no second readiness state. They record when work became ready (for the observed LLQM queue wait) and wake the Planner.
 - **Planner** (`orchestration/planner.py`): first in, first out across jobs, bounded by each adapter's concurrency. QPU tasks run only on their bound backend. Each dispatch reserves expected usage through `JobContext.dispatch`.
 - **Executor** (`orchestration/executor.py`): one submission per task through the adapter. Adapters wait on their own threads, so a slow backend blocks neither dispatch nor post-processing. Completion, failure and cancellation all become a `TaskResult`.
-- **Post-processor** (`orchestration/postprocessor.py`): records results, wraps declared outputs in artifacts, publishes them, claims and invokes continuations outside the job lock, and reports a `ContinuationRun` for each invocation. Handler outputs and new work stay staged until that run is accepted.
-- **LLQMMaster** (`master.py`): owns the services, runs the Planner and Post-processor listeners, and routes job events: blocked continuations to the Preprocessor, candidates to completion, cancellation requests to the Executor.
+- **Post-processor** (`orchestration/postprocessor.py`): records results, wraps declared outputs in artifacts, publishes them, claims and invokes continuations outside the job lock, and reports a `ContinuationRun` for each invocation. Handler outputs and new work stay staged until that run is accepted. When a technique recovers a blocked continuation, the master queues an advance request behind the results, so a replacement whose inputs are already published is still invoked on the Post-processor's thread.
+- **LLQMMaster** (`master.py`): owns the services, runs the Planner and Post-processor listeners, and routes job events: blocked continuations to the Preprocessor, candidates to completion, cancellation requests to the Executor. If handling one event raises, the job ends as `failed` with that error and the remaining events are still routed. A job left with nothing to run, no pending recovery and no submitted candidate is ended as `failed` rather than left waiting forever. `wait()` also checks the job's status, so it returns as soon as the job has ended.
 
 ## Supported inputs
 
-- **Formats:** OpenQASM 2 (with `qelib1.inc`) and OpenQASM 3. OpenQASM 3 needs the optional `qiskit-qasm3-import` package; without it the frontend reports that clearly.
+- **Formats:** OpenQASM 2 (with `qelib1.inc`) and OpenQASM 3. For an OpenQASM 2 file, includes are found in the working directory and then next to the file, as with `qiskit.qasm2.load`. OpenQASM 3 needs the optional `qiskit-qasm3-import` package; without it the frontend reports that clearly.
 - **Programs:** unitary circuits without classical bits, measurements, resets or control flow. LLQM adds the computational-basis measurements itself, on a copy. Circuits that already measure are rejected for now.
 - **Parameters:** free parameters must all be bound by name through `Application.parameters` (Python API only).
 - **Workload:** sampling only. Applications with observables are rejected.
@@ -103,6 +103,9 @@ Simulator wall time is reported only as execution time, never as quantum time. W
 
 ## Failures and shutdown
 
+A technique that finishes all of its work without ever submitting a candidate ends the job as `failed` with the reason `technique finished all its work without submitting a candidate result`.
+
+
 A failed preparation, a failed submission, a failed Aer execution, a rejected result, or a handler that raises blocks the affected continuation. Automatic retries are deferred, so the Preprocessor ends the job as `failed` with the original cause in the reason, for example:
 
 ```
@@ -110,6 +113,8 @@ sample blocked with no recovery (automatic retries are deferred): sample task <i
 ```
 
 `LLQMMaster.shutdown()` cancels unfinished jobs (`cancelled`, reason `runtime shutdown`), stops dispatch, cancels queued backend work, lets running submissions finish, drains the Results Queue so their usage is still recorded, and joins the listener threads.
+
+A timeout behaves the same way. When `--timeout` (or `timeout=` in `run_openqasm`) expires, the job ends as `cancelled` with the reason `not finished within S s`, and queued work is cancelled. A submission already running on a backend cannot be interrupted: an Aer simulation in progress runs to completion, and the command returns only after it finishes, with its usage recorded. On a long simulation the command can therefore take noticeably longer than S seconds.
 
 ## Changes to existing core contracts
 
@@ -119,6 +124,8 @@ These are small and backward compatible; the existing core tests pass unchanged.
 2. **`JobContext.staged_artifact_ids(claim)`**: a read-only accessor so the Post-processor can list a handler's staged artifacts in its `ContinuationRun`, which `finish_continuation` requires to match exactly.
 3. **`JobContext.finalize(fidelity_passed=None)`**: records that no fidelity threshold was requested and nothing was assessed. It is allowed only when the application has no `fidelity_target`, and `JobOutcome.fidelity_passed` stays `None`. Previously only a boolean was accepted, which would have forced a fabricated "passed" verdict.
 4. **`BudgetAdmissionError(ValueError)`**: raised by `dispatch` and `claim_continuation` when budgets refuse a reservation, naming the budget. The Planner uses it to end a job as `infeasible` instead of mistaking a budget refusal for a task that stopped being dispatchable.
+
+5. **`JobContext.is_stalled()`**: true when an active job has no usable queued or dispatched task, no waiting or claimed continuation, no pending recovery and no submitted candidate. It is evaluated under the job lock, so the runtime can end such a job without racing the handling of a just-submitted candidate.
 
 ## Deferred
 
@@ -131,4 +138,4 @@ python -m pytest            # whole suite
 python -m pytest -m aer     # only the end-to-end Aer runs
 ```
 
-`tests/integration/test_aer_pipeline.py` runs the real circuit on Aer: success with provenance and usage labels, agreement with the exact output distribution, the continuation-created QPU task (stepping the components by hand), preparation, submission, execution and handler failures, shot-budget admission and dispatch refusal, rejection of unsupported requirements, shutdown, and the documented command.
+`tests/integration/test_aer_pipeline.py` runs the real circuit on Aer: success with provenance and usage labels, agreement with the exact output distribution, the continuation-created QPU task (stepping the components by hand), preparation, submission, execution and handler failures, a technique that never submits a candidate, a failure while routing an event, a program that already uses the `meas` register name, shot-budget admission and dispatch refusal, rejection of unsupported requirements, shutdown, and the documented command.

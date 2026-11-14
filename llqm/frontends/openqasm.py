@@ -18,8 +18,29 @@ from llqm.frontends.base import FrontendAdapter
 
 __all__ = ["OpenQASMFrontend"]
 
-# Comments may precede the version statement; the statement itself is required.
-_VERSION = re.compile(r"^\s*(?://[^\n]*\n\s*|/\*.*?\*/\s*)*OPENQASM\s+(\d+)(?:\.(\d+))?\s*;", re.DOTALL)
+_VERSION = re.compile(r"OPENQASM\s+(\d+)(?:\.\d+)?\s*;")
+
+
+def _skip_comments(text: str) -> int:
+    """Return the index after any leading whitespace and comments.
+
+    Each comment is skipped with a single ``find``, so the scan is linear
+    in the length of the text however many comments precede the version.
+    """
+    i = 0
+    while True:
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end + 1
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end < 0:
+                return i  # An unterminated comment cannot precede the version.
+            i = end + 2
+        else:
+            return i
 
 
 class OpenQASMFrontend(FrontendAdapter):
@@ -27,8 +48,9 @@ class OpenQASMFrontend(FrontendAdapter):
 
     ``source`` is a ``pathlib.Path`` or a string. A string is treated as
     program text when it contains an ``OPENQASM`` version statement and as a
-    file path otherwise. File inputs record their path in metadata and
-    default the application name to the file name.
+    file path otherwise. File inputs record their path in metadata, default
+    the application name to the file name, and may include files that sit
+    next to them.
     """
 
     def convert(self, source: Any, *, name: str | None = None, hints: Hints = Hints(),
@@ -38,7 +60,7 @@ class OpenQASMFrontend(FrontendAdapter):
         """Parse ``source`` and return an Application around the circuit."""
         text, path = self._read(source)
         version = self._version(text)
-        circuit = self._parse(text, version)
+        circuit = self._parse(text, version, path)
         metadata = {} if metadata is None else dict(metadata)
         if path is not None:
             metadata.setdefault("source_path", str(path))
@@ -66,7 +88,8 @@ class OpenQASMFrontend(FrontendAdapter):
     @staticmethod
     def _version(text: str) -> int:
         """Return the major version declared by the program."""
-        match = _VERSION.match(text)
+        # Comments may precede the version statement; the statement itself is required.
+        match = _VERSION.match(text, _skip_comments(text))
         if match is None:
             raise ValueError("OpenQASM input must start with an 'OPENQASM <version>;' statement")
         version = int(match.group(1))
@@ -75,13 +98,21 @@ class OpenQASMFrontend(FrontendAdapter):
         return version
 
     @staticmethod
-    def _parse(text: str, version: int):
-        """Parse program text with the loader for its version."""
+    def _parse(text: str, version: int, path: Path | None):
+        """Parse program text with the loader for its version.
+
+        OpenQASM 2 includes resolve as in ``qasm2.load``: the working
+        directory first, then the directory of the source file, if any.
+        Qiskit's OpenQASM 3 importer resolves includes the same way for files
+        and text, so nothing is added there.
+        """
         from qiskit import qasm2, qasm3
 
         if version == 2:
+            include_path = (".",) if path is None else (".", str(path.parent))
             try:
-                return qasm2.loads(text, custom_instructions=qasm2.LEGACY_CUSTOM_INSTRUCTIONS)
+                return qasm2.loads(text, include_path=include_path,
+                                   custom_instructions=qasm2.LEGACY_CUSTOM_INSTRUCTIONS)
             except qasm2.QASM2Error as exc:
                 raise ValueError(f"OpenQASM 2 import failed: {exc}") from exc
         try:

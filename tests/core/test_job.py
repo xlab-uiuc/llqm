@@ -1039,3 +1039,28 @@ def test_budget_refusals_are_distinguishable_from_undispatchable_tasks():
     with pytest.raises(ValueError) as error:
         context.dispatch('t')
     assert not isinstance(error.value, BudgetAdmissionError)
+
+
+def test_stall_means_no_live_work_recovery_or_candidate():
+    # The runtime ends a stalled job itself, so anything that can still move
+    # the job forward must keep it from counting as stalled.
+    for candidate in (False, True):
+        context = job()
+        assert context.is_stalled()  # Nothing registered yet.
+        register(context, expected={'final': 'estimate'})
+        assert not context.is_stalled()
+        context.dispatch('t')
+        assert not context.is_stalled()
+        claim = staged_final(context, candidate=candidate)
+        assert not context.is_stalled()
+        context.finish_continuation(claim, run(context, claim, published_artifact_ids=('final',)))
+        assert context.is_stalled() is not candidate
+
+    blocked = job()
+    register(blocked)
+    publish(blocked)
+    claim = blocked.claim_continuation('c')
+    blocked.finish_continuation(claim, run(blocked, claim, status=TaskResultStatus.FAILED, error='raised'))
+    assert not blocked.is_stalled()  # A recovery decision is pending.
+    blocked.terminate(JobStatus.FAILED, reason='no recovery')
+    assert not blocked.is_stalled()

@@ -103,12 +103,18 @@ class Technique(ABC):
     def _continuation(self, job: JobContext, *, continuation_id: str, plan_version: int,
                       handler: ContinuationHandler, required_task_ids: tuple[str, ...], stage: str,
                       expected_outputs: dict[str, str] | None = None,
-                      requires_common_snapshot: bool = False) -> Continuation:
-        """Construct a continuation carrying this job's identity and technique provenance."""
+                      requires_common_snapshot: bool = False,
+                      supersedes_continuation_id: str | None = None) -> Continuation:
+        """Construct a continuation carrying this job's identity and technique provenance.
+
+        ``supersedes_continuation_id`` names the continuation a recovery
+        replacement takes over; register such a replacement with
+        ``JobContext.supersede``.
+        """
         return Continuation(
             continuation_id=continuation_id, job_id=job.job_id, plan_version=plan_version,
             handler=handler, required_task_ids=required_task_ids,
             requires_common_snapshot=requires_common_snapshot, stage=stage,
             expected_outputs=expected_outputs or {}, technique=self.name,
-            implementation=self.implementation,
+            implementation=self.implementation, supersedes_continuation_id=supersedes_continuation_id,
         )

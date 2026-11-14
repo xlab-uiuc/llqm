@@ -79,3 +79,16 @@ def test_result_queue_closes_for_shutdown_but_keeps_queued_results():
     other = JobContext(Application(program=object(), source_format="qiskit"))
     with pytest.raises(ValueError, match="another job"):
         ResultQueue().put(other, result)
+
+
+def test_advance_requests_share_the_queue_until_it_closes():
+    # A request carries no result, so the Post-processor knows to try waiting
+    # continuations; after shutdown closes the queue there is nothing to advance.
+    context = job_with_tasks()
+    queue = ResultQueue()
+    queue.request_advance(context, 1.5)
+    entry = queue.get(0)
+    assert (entry.job, entry.result, entry.ready_at) == (context, None, 1.5)
+    queue.close()
+    queue.request_advance(context, 2.0)
+    assert queue.empty()

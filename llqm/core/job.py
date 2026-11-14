@@ -336,6 +336,7 @@ class JobContext:
         self._invalid_continuations: set[str] = set()
         self._dropped_reservations: set[str] = set()
         self._published: dict[str, tuple[str, ...]] = {}
+        self._candidates: list[str] = []
 
         # Maps each task ID to the continuation that currently receives that task's result
         self._routes: dict[str, str] = {}
@@ -497,6 +498,27 @@ class JobContext:
             events = tuple(self._events)
             self._events.clear()
             return events
+
+    def is_stalled(self) -> bool:
+        """Return whether the active job can no longer progress on its own.
+
+        A stalled job has no usable queued or dispatched task, no waiting or
+        claimed continuation, no pending recovery decision, and no submitted
+        candidate in the current attempt. Nothing it holds can end it, so
+        the runtime must. A candidate counts once its run is accepted, before
+        its ``candidate_submitted`` event is handled.
+        """
+        with self._lock:
+            if self.status is not JobStatus.ACTIVE or self._deadlines:
+                return False
+            if any(self._plan_attempt[self._artifacts[aid].plan_version] == self.attempt_id
+                   for aid in self._candidates):
+                return False
+            if any(s in (ContinuationState.WAITING, ContinuationState.CLAIMED)
+                   for s in self._continuation_states.values()):
+                return False
+            return not any(state in (TaskState.QUEUED, TaskState.DISPATCHED) and self._task_usable(tid)
+                           for tid, state in self._task_states.items())
 
     def _active(self) -> None:
         """Reject new work unless both the job and latest attempt are active."""
@@ -1187,6 +1209,7 @@ class JobContext:
             self._continuation_states[cid] = ContinuationState.SUCCEEDED
             self._creation_finished(cid)
             if stage.candidate is not None:
+                self._candidates.append(stage.candidate)
                 self._events.append(JobEvent("candidate_submitted", stage.candidate, cid))
             return ReportDisposition.ACCEPTED
 

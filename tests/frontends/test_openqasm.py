@@ -1,6 +1,7 @@
 """OpenQASM conversion into applications without altering the program."""
 
 from pathlib import Path
+import time
 
 import pytest
 
@@ -39,6 +40,40 @@ def test_text_input_and_leading_comments_are_accepted():
 def test_invalid_inputs_are_rejected_rather_than_approximated(source, error, match):
     with pytest.raises(error, match=match):
         OpenQASMFrontend().convert(source)
+
+
+def test_block_and_line_comments_may_precede_the_version():
+    # The scan finds the version past any comments; OpenQASM 2 itself only
+    # has line comments, so an unsupported version shows the header was read.
+    with pytest.raises(ValueError, match="unsupported OpenQASM version: 4"):
+        OpenQASMFrontend().convert("/* a */ // b\n/* multi\nline */\nOPENQASM 4.0;\n")
+
+
+@pytest.mark.parametrize("text", [
+    "/* OPENQASM 2.0;",                 # Unterminated comment.
+    "// OPENQASM 2.0;",                 # Commented-out version.
+    "/* */ " * 20000 + "OPENQASM x;",   # Many comments before a bad header.
+])
+def test_malformed_headers_are_rejected_in_linear_time(text):
+    # Many comments before a bad header once made a backtracking regex take
+    # exponential time; the scan is now linear.
+    started = time.perf_counter()
+    with pytest.raises(ValueError, match="OPENQASM <version>"):
+        OpenQASMFrontend().convert(text)
+    assert time.perf_counter() - started < 1
+
+
+def test_file_inputs_may_include_files_next_to_them(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "custom.inc").write_text("gate twice a { h a; h a; }\n")
+    program = source / "prog.qasm"
+    program.write_text('OPENQASM 2.0;\ninclude "qelib1.inc";\ninclude "custom.inc";\nqreg q[1];\ntwice q[0];\n')
+    monkeypatch.chdir(tmp_path)  # Not the file's directory.
+    assert dict(OpenQASMFrontend().convert(program).program.count_ops()) == {"twice": 1}
+    # Text has no directory of its own, so only the working directory is searched.
+    with pytest.raises(ValueError, match="unable to find 'custom.inc'"):
+        OpenQASMFrontend().convert(program.read_text())
 
 
 def test_missing_version_statement_is_rejected(tmp_path):
