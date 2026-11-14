@@ -14,10 +14,12 @@ import logging
 from llqm.backends.registry import BackendRegistry
 from llqm.common.measurement import Measurement, MeasurementStatus
 from llqm.common.types import ResourceType
-from llqm.core.job import BudgetAdmissionError, JobContext, JobStatus
+from llqm.core.job import BudgetAdmissionError, JobContext, JobStatus, TaskState
 from llqm.core.result import ResourceUsage
 from llqm.core.task import Task
+from llqm.orchestration.drift import DriftGate
 from llqm.orchestration.executor import Executor
+from llqm.orchestration.postprocessor import budget_refusal
 from llqm.orchestration.task_queue import TaskQueues
 
 __all__ = ["Planner"]
@@ -34,8 +36,9 @@ class Planner:
     """
 
     def __init__(self, task_queues: TaskQueues, backends: BackendRegistry, executor: Executor, *,
-                 on_job_changed: Callable[[JobContext], None]) -> None:
-        """Create a planner over the given queues, backends, and executor."""
+                 on_job_changed: Callable[[JobContext], None], drift_gate: DriftGate | None = None) -> None:
+        """Create a planner; ``drift_gate`` checks calibration freshness before QPU dispatch."""
+        self._drift = drift_gate
         self._queues = task_queues
         self._backends = backends
         self._executor = executor
@@ -55,16 +58,40 @@ class Planner:
             adapter = next((a for a in candidates if self._executor.has_capacity(a)), None)
             if adapter is None:
                 continue
+            serialized = self._serialized(job, task)
+            if serialized is None:
+                continue
+            if self._drift is not None and not self._drift.admit(job, task, adapter):
+                self._on_job_changed(job)
+                continue
             try:
-                job.dispatch(task.task_id, reservation=self.reservation(task))
+                job.dispatch(task.task_id, reservation=self.reservation(task), allow_uncertain=serialized)
             except BudgetAdmissionError as exc:
-                self._end(job, f"{task.stage} task {task.task_id} was not admitted: {exc}")
+                self._end(*budget_refusal(job, f"{task.stage} task {task.task_id} was not admitted: {exc}"))
                 continue
             except ValueError:
                 continue  # Invalidated, or the job ended, after the ready list was read.
             self._executor.execute(job, task, adapter, queue_wait=self._queues.dispatched(ready))
             dispatched += 1
         return dispatched
+
+    @staticmethod
+    def _serialized(job: JobContext, task: Task) -> bool | None:
+        """Return whether a QPU task is admitted under a quantum time budget one at a time.
+
+        No quantum time is predicted before execution, so under a quantum
+        time budget a job's QPU tasks run one at a time: each is admitted
+        only when no other is outstanding and the observed usage so far is
+        within the limit, so the budget is enforced at task granularity (the
+        last admitted task can overrun it). Return None to wait, True to
+        admit with that missing evidence, and False for ordinary admission.
+        """
+        if task.task_type.resource is not ResourceType.QPU or job.constraints.quantum_time_budget_s is None:
+            return False
+        if any(state is TaskState.DISPATCHED and job.tasks[tid].task_type.resource is ResourceType.QPU
+               for tid, state in job.task_states.items()):
+            return None
+        return True
 
     @staticmethod
     def reservation(task: Task) -> ResourceUsage:
@@ -78,13 +105,13 @@ class Planner:
                                                    status=MeasurementStatus.ESTIMATED))
         return ResourceUsage()
 
-    def _end(self, job: JobContext, reason: str) -> None:
-        """End a job as infeasible, unless it has already ended."""
+    def _end(self, job: JobContext, reason: str, status: JobStatus = JobStatus.INFEASIBLE) -> None:
+        """End a job (as infeasible by default), unless it has already ended."""
         if job.status is JobStatus.ACTIVE:
             try:
-                job.terminate(JobStatus.INFEASIBLE, reason=reason)
+                job.terminate(status, reason=reason)
             except ValueError:
                 pass  # Ended concurrently.
             else:
-                logger.info("Job %s infeasible: %s", job.job_id, reason)
+                logger.info("Job %s %s: %s", job.job_id, status, reason)
         self._on_job_changed(job)

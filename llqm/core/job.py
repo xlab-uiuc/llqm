@@ -153,7 +153,9 @@ class JobOutcome:
     resource budget. ``fidelity_passed`` is None when no candidate was
     assessed, including a completion for which no fidelity threshold was
     requested: None never means that fidelity was measured. Late reports
-    update accounting without changing this outcome.
+    update accounting without changing this outcome. ``fidelity_assessment``
+    is the checker's JSON evidence (metric, reference source, value,
+    uncertainty) when a candidate was assessed.
     """
 
     status: JobStatus
@@ -162,6 +164,7 @@ class JobOutcome:
     candidate_artifact_id: str | None = None
     fidelity_passed: bool | None = None
     finished_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    fidelity_assessment: JSONObject | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1003,11 +1006,16 @@ class JobContext:
         An unknown execution snapshot produces a warning and event once for
         that member and continuation and is assumed compatible, without
         assigning an ID. Invalidated evidence fails the check. The Drift
-        Gate decides freshness.
+        Gate decides freshness. Only QPU members are compared: a classical
+        task has no execution calibration.
         """
         executed = defaultdict(set)
         for tid in continuation.required_task_ids:
             task = self._tasks[tid]
+            # Classical members do not execute under a device calibration;
+            # their inputs' evidence is still checked by validity.
+            if task.task_type.resource is not ResourceType.QPU:
+                continue
             result = self._results[self._task_results[tid]]
             basis = set(task.calibration_snapshot_ids)
             for aid in task.input_refs.values():
@@ -1521,7 +1529,8 @@ class JobContext:
             self._ledger.memory_revision = self._ledger.memory_entry_count()
 
     def finalize(self, candidate_artifact_id: str, *, fidelity_passed: bool | None,
-                 reason: str, allow_uncertain_budget: bool = False) -> JobOutcome:
+                 reason: str, allow_uncertain_budget: bool = False,
+                 assessment: JSONObject | None = None) -> JobOutcome:
         """Record the Fidelity Checker's verdict and select the job outcome.
 
         The candidate must be a usable artifact from the current attempt. A
@@ -1535,8 +1544,11 @@ class JobContext:
         their reports may never arrive; they stay reserved in the budget
         until a late report settles them. Observed excess produces failure
         with the exceeded budgets named in the reason; uncertain evidence
-        requires ``allow_uncertain_budget=True``. Return the final outcome.
+        requires ``allow_uncertain_budget=True``. ``assessment`` is the
+        checker's JSON evidence, kept on the outcome. Return the final outcome.
         """
+        if assessment is not None:
+            validate_json_object(assessment, "assessment")
         with self._lock:
             self._active()
             if fidelity_passed is None:
@@ -1564,7 +1576,8 @@ class JobContext:
                     reason = f"{reason}; budget exceeded: {', '.join(exceeded)}"
                 elif not allow_uncertain_budget and any(c.state is BudgetState.UNCERTAIN for c in checks.values()):
                     raise ValueError("budget compliance is uncertain")
-            return self._terminate(status, reason, candidate_artifact_id, fidelity_passed)
+            return self._terminate(status, reason, candidate_artifact_id, fidelity_passed,
+                                   None if assessment is None else deepcopy(assessment))
 
     def terminate(self, status: JobStatus, *, reason: str) -> JobOutcome:
         """Record explicit failure, cancellation, or planning infeasibility.
@@ -1579,7 +1592,7 @@ class JobContext:
                 raise ValueError("use finalize() for completion")
             return self._terminate(status, reason)
 
-    def _terminate(self, status, reason, candidate=None, verdict=None):
+    def _terminate(self, status, reason, candidate=None, verdict=None, assessment=None):
         """Set the final outcome once, close the attempt, and stop pending work.
 
         Preserve successful artifacts and history. Queued tasks become
@@ -1591,7 +1604,8 @@ class JobContext:
         if self.status is not JobStatus.ACTIVE:
             raise ValueError("job is already terminal")
         self._status = status
-        self._outcome = JobOutcome(status, reason, self.attempt_id, candidate, verdict)
+        self._outcome = JobOutcome(status, reason, self.attempt_id, candidate, verdict,
+                                   fidelity_assessment=assessment)
         self._attempts[self.attempt_id] = replace(self._attempts[self.attempt_id], status=status, reason=reason)
         # Stop only the pending tasks themselves. Group invalidation would
         # also invalidate completed common-snapshot peers, contradicting the

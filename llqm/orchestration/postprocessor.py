@@ -19,17 +19,26 @@ from time import monotonic, perf_counter, thread_time
 from llqm.common.measurement import Measurement, MeasurementStatus
 from llqm.core.artifact import Artifact
 from llqm.core.job import (
-    BudgetAdmissionError, ContinuationClaim, ContinuationState, JobContext, JobStatus, ReportDisposition,
+    BudgetAdmissionError, BudgetState, ContinuationClaim, ContinuationState, JobContext, JobStatus, ReportDisposition,
 )
 from llqm.core.result import ContinuationRun, ResourceUsage, TaskResult, TaskResultStatus, TaskTiming
 from llqm.core.task import Task
 from llqm.fidelity.checker import FidelityChecker
+from llqm.profiler.profile import Profiler
 from llqm.orchestration.result_queue import ResultQueue
 from llqm.orchestration.task_queue import TaskQueues
 
-__all__ = ["PostProcessor", "task_artifacts"]
+__all__ = ["PostProcessor", "task_artifacts", "budget_refusal"]
 
 logger = logging.getLogger(__name__)
+
+
+def budget_refusal(job: JobContext, reason: str) -> tuple[JobContext, str, JobStatus]:
+    """Classify a budget refusal: an observed overrun fails the job, a projected one is infeasible."""
+    exceeded = sorted(name for name, a in job.budget_assessments().items() if a.state is BudgetState.EXCEEDED)
+    if exceeded:
+        return job, f"{reason}; budget exceeded: {', '.join(exceeded)} (observed)", JobStatus.FAILED
+    return job, reason, JobStatus.INFEASIBLE
 
 
 def task_artifacts(task: Task, result: TaskResult) -> tuple[Artifact, ...]:
@@ -65,8 +74,9 @@ class PostProcessor:
 
     def __init__(self, result_queue: ResultQueue, task_queues: TaskQueues,
                  fidelity_checker: FidelityChecker, *, on_job_changed: Callable[[JobContext], None],
-                 clock: Callable[[], float] = monotonic) -> None:
-        """Create a post-processor reading ``result_queue``."""
+                 clock: Callable[[], float] = monotonic, profiler: Profiler | None = None) -> None:
+        """Create a post-processor reading ``result_queue``; ``profiler`` receives observations."""
+        self._profiler = profiler
         self._results = result_queue
         self._queues = task_queues
         self._fidelity = fidelity_checker
@@ -120,6 +130,8 @@ class PostProcessor:
             # Uncorrelated or conflicting reports must not enter this job's accounting.
             logger.warning("Rejected result %s for task %s: %s", result.result_id, result.task_id, exc)
             return
+        if self._profiler is not None:
+            self._profiler.record_task(job, job.tasks[result.task_id], result, disposition)
         if disposition is not ReportDisposition.ACCEPTED:
             if result.status is not TaskResultStatus.SUCCEEDED:
                 logger.info("Task %s %s: %s", result.task_id, result.status, result.error)
@@ -133,15 +145,17 @@ class PostProcessor:
         try:
             claim = job.claim_continuation(continuation_id)
         except BudgetAdmissionError as exc:
-            self._end(job, f"continuation {continuation_id} was not admitted: {exc}",
-                      JobStatus.INFEASIBLE)
+            self._end(*budget_refusal(job, f"continuation {continuation_id} was not admitted: {exc}"))
             return
         except ValueError:
             return  # The job ended after the result was accepted.
         if claim is None:
             return
         run = self._invoke(job, claim, ready_at)
-        if job.finish_continuation(claim, run) is ReportDisposition.ACCEPTED:
+        disposition = job.finish_continuation(claim, run)
+        if self._profiler is not None:
+            self._profiler.record_run(job, claim.continuation, run, disposition)
+        if disposition is ReportDisposition.ACCEPTED:
             self._queues.notify(job)
         elif run.status is TaskResultStatus.SUCCEEDED:
             logger.info("Continuation %s output was not accepted", continuation_id)
@@ -185,7 +199,13 @@ class PostProcessor:
             return
         try:
             verdict = self._fidelity.assess(job.application, job.artifacts[artifact_id])
-            job.finalize(artifact_id, fidelity_passed=verdict.passed, reason=verdict.reason)
+            uncertain = sorted(name for name, a in job.budget_assessments().items()
+                               if a.state is BudgetState.UNCERTAIN)
+            # Without an observed overrun, uncertain evidence completes the job and is stated in the reason.
+            reason = verdict.reason + (f"; budget compliance uncertain (estimated, missing, or pending "
+                                       f"evidence): {', '.join(uncertain)}" if uncertain else "")
+            job.finalize(artifact_id, fidelity_passed=verdict.passed, reason=reason,
+                         assessment=verdict.assessment, allow_uncertain_budget=True)
         except ValueError as exc:
             self._end(job, f"candidate {artifact_id} could not be finalized: {exc}")
 

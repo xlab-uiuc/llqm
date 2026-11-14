@@ -14,7 +14,7 @@ from concurrent.futures import Future
 import logging
 from threading import Lock
 
-from llqm.backends.adapter import BackendAdapter, ExecutionReport
+from llqm.backends.adapter import BackendAdapter, ExecutionCancelled, ExecutionReport
 from llqm.common.measurement import Measurement
 from llqm.core.job import JobContext
 from llqm.core.result import TaskResult, TaskResultStatus, TaskTiming
@@ -42,6 +42,7 @@ class Executor:
         self._lock = Lock()
         self._inflight: Counter[str] = Counter()
         self._futures: dict[tuple[str, str], Future] = {}
+        self._adapters: dict[tuple[str, str], BackendAdapter] = {}
 
     def has_capacity(self, adapter: BackendAdapter) -> bool:
         """Return whether ``adapter`` can take another submission."""
@@ -76,16 +77,24 @@ class Executor:
             return
         with self._lock:
             self._futures[key] = future
+            self._adapters[key] = adapter
         future.add_done_callback(lambda done: self._completed(job, task, adapter, queue_wait, done))
 
     def cancel(self, job_id: str, task_id: str) -> bool:
-        """Request cancellation of a submission; return whether it was cancelled.
+        """Request cancellation of a submission; return whether it was requested.
 
-        Work that already started runs to completion and still reports.
+        Queued submissions are cancelled locally; running ones are passed to
+        the adapter, whose provider may cancel them. Work that cannot be
+        cancelled runs to completion and still reports.
         """
         with self._lock:
             future = self._futures.get((job_id, task_id))
-        return future is not None and future.cancel()
+            adapter = self._adapters.get((job_id, task_id))
+        if future is None:
+            return False
+        if future.cancel():
+            return True
+        return adapter is not None and adapter.cancel(task_id)
 
     def _completed(self, job: JobContext, task: Task, adapter: BackendAdapter,
                    queue_wait: Measurement, future: Future) -> None:
@@ -94,6 +103,11 @@ class Executor:
         if future.cancelled():
             result = TaskResult(task_id=task.task_id, job_id=job.job_id, plan_version=task.plan_version,
                                 status=TaskResultStatus.CANCELLED, error="cancelled before execution",
+                                timing=TaskTiming(llqm_queue_wait_s=queue_wait))
+        elif isinstance(future.exception(), ExecutionCancelled):
+            result = TaskResult(task_id=task.task_id, job_id=job.job_id, plan_version=task.plan_version,
+                                status=TaskResultStatus.CANCELLED, backend_id=adapter.backend_id,
+                                error=f"cancelled by {adapter.backend_id}: {future.exception()}",
                                 timing=TaskTiming(llqm_queue_wait_s=queue_wait))
         elif future.exception() is not None:
             exc = future.exception()
@@ -114,7 +128,13 @@ class Executor:
     @staticmethod
     def _success(job: JobContext, task: Task, adapter: BackendAdapter, queue_wait: Measurement,
                  report: ExecutionReport) -> TaskResult:
-        """Build a successful result from an adapter report."""
+        """Build a successful result from an adapter report.
+
+        A reported execution snapshot is registered with the job first, so
+        JobContext can check it against the task's planned evidence.
+        """
+        if report.execution_calibration_snapshot is not None:
+            job.register_snapshot(report.execution_calibration_snapshot)
         return TaskResult(
             task_id=task.task_id, job_id=job.job_id, plan_version=task.plan_version,
             status=TaskResultStatus.SUCCEEDED, outputs=report.outputs, backend_id=adapter.backend_id,
@@ -137,6 +157,7 @@ class Executor:
         with self._lock:
             self._inflight[adapter.backend_id] -= 1
             self._futures.pop(key, None)
+            self._adapters.pop(key, None)
 
     def _publish(self, job: JobContext, result: TaskResult) -> None:
         """Put a result on the Results Queue, logging if it has closed."""
