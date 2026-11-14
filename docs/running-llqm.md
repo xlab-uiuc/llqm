@@ -2,7 +2,9 @@
 
 LLQM runs a quantum program through its task, result, and continuation path: a frontend builds an Application, the Preprocessor admits it and makes decisions, a technique creates CPU and QPU tasks, the Planner and Executor dispatch them to backend adapters, and the Post-processor publishes artifacts, invokes continuations, records profiling observations, and finalizes the job with the Fidelity Checker's verdict. Local runs need no IBM credentials and no network.
 
-Install from the repository root with `pip install -e .` (dependencies are in `requirements.txt`; Qiskit 2.3, Qiskit Aer 0.17, Mitiq 1.0, qiskit-addon-pna 0.2, samplomatic 0.18, qiskit-addon-sqd 0.13). The commands below also work as `python -m llqm ...`.
+Install from the repository root with `python -m pip install -e .` for local Qiskit/Aer execution, or `python -m pip install -e '.[all]'` for the integrations used throughout this guide. Dependencies and individual extras are declared in `pyproject.toml`; `requirements.txt` retains the legacy environment snapshot. See [installation](../README.md#installation). The commands below also work as `python -m llqm ...`.
+
+For a small example independent of legacy fixtures, start with [the Bell quickstart](../examples/README.md). Larger examples below use research fixtures from the checkout. See [known issues](known-issues.md) before relying on experiment configuration or strict budget guarantees.
 
 ## Quick start
 
