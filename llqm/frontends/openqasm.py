@@ -7,7 +7,7 @@ for OpenQASM 3. The parsed circuit is used as the program unchanged;
 measurements, layout, and execution preparation are decided later.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 import re
 from typing import Any
@@ -15,6 +15,7 @@ from typing import Any
 from llqm.common.types import JSONObject
 from llqm.core.application import Application, Constraints, Hints
 from llqm.frontends.base import FrontendAdapter
+from llqm.frontends.qiskit import to_sparse_pauli_op
 
 __all__ = ["OpenQASMFrontend"]
 
@@ -56,8 +57,14 @@ class OpenQASMFrontend(FrontendAdapter):
     def convert(self, source: Any, *, name: str | None = None, hints: Hints = Hints(),
                 constraints: Constraints = Constraints(), observables: Sequence[Any] = (),
                 parameters: dict[str, Any] | None = None,
-                metadata: JSONObject | None = None) -> Application:
-        """Parse ``source`` and return an Application around the circuit."""
+                metadata: JSONObject | None = None,
+                ideal_expectation_values: Sequence[float | None] = (),
+                ideal_bitstring: str | None = None) -> Application:
+        """Parse ``source`` and return an Application around the circuit.
+
+        Observables are converted as in ``QiskitFrontend``; references are
+        passed through unchanged.
+        """
         text, path = self._read(source)
         version = self._version(text)
         circuit = self._parse(text, version, path)
@@ -67,10 +74,13 @@ class OpenQASMFrontend(FrontendAdapter):
             name = name or path.name
         if name is not None:
             circuit.name = name
+        if isinstance(observables, (str, Mapping)) or not isinstance(observables, Sequence):
+            observables = (observables,)
         return Application(
             program=circuit, source_format=f"openqasm{version}", name=name, hints=hints,
-            constraints=constraints, observables=observables, parameters=parameters or {},
-            metadata=metadata,
+            constraints=constraints, parameters=parameters or {}, metadata=metadata,
+            observables=tuple(to_sparse_pauli_op(o, circuit.num_qubits) for o in observables),
+            ideal_expectation_values=ideal_expectation_values, ideal_bitstring=ideal_bitstring,
         )
 
     @staticmethod

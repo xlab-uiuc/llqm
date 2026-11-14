@@ -13,7 +13,7 @@ from collections.abc import Iterable, Mapping
 import logging
 from threading import Event, Lock, Thread
 from time import monotonic
-from typing import Self
+from typing import TYPE_CHECKING, Any, Self
 
 from llqm.backends.adapter import BackendAdapter
 from llqm.backends.registry import BackendRegistry
@@ -22,13 +22,19 @@ from llqm.common.validation import validate_nonnegative_real
 from llqm.core.application import Application
 from llqm.core.job import JobContext, JobEvent, JobOutcome, JobStatus
 from llqm.fidelity.checker import FidelityChecker
+from llqm.orchestration.drift import DriftGate
 from llqm.orchestration.executor import Executor
 from llqm.orchestration.planner import Planner
 from llqm.orchestration.postprocessor import PostProcessor
 from llqm.orchestration.preprocessor import Preprocessor
 from llqm.orchestration.result_queue import ResultQueue
 from llqm.orchestration.task_queue import TaskQueues
+from llqm.profiler.profile import Profiler
 from llqm.techniques.registry import TechniqueRegistry
+
+if TYPE_CHECKING:
+    from llqm.config import RuntimeConfig
+    from llqm.profiler.models import ConfigurationModel
 
 __all__ = ["LLQMMaster", "default_backends"]
 
@@ -55,8 +61,17 @@ class LLQMMaster:
     def __init__(self, *, backends: Iterable[BackendAdapter] | None = None,
                  techniques: TechniqueRegistry | None = None,
                  fidelity_checker: FidelityChecker | None = None,
-                 poll_interval_s: float = 0.05, recovery_timeout_s: float = 60) -> None:
-        """Wire the shared services; defaults are the local CPU and Aer backends."""
+                 poll_interval_s: float = 0.05, recovery_timeout_s: float = 60,
+                 profiler: Profiler | None = None, drift_gate: DriftGate | None = None,
+                 max_refreshes: int = 1) -> None:
+        """Wire the shared services; defaults are the local CPU and Aer backends.
+
+        ``profiler`` receives every task and handler observation and each
+        job's outcome; a fresh in-memory Profiler is used when omitted.
+        ``drift_gate`` checks calibration before QPU dispatch (a default
+        gate when omitted); ``max_refreshes`` bounds calibration refreshes
+        per job.
+        """
         validate_nonnegative_real(poll_interval_s, "poll_interval_s")
         validate_nonnegative_real(recovery_timeout_s, "recovery_timeout_s")
         self._poll = poll_interval_s
@@ -66,12 +81,15 @@ class LLQMMaster:
         self.result_queue = ResultQueue()
         fidelity = fidelity_checker or FidelityChecker()
         self.executor = Executor(self.result_queue, on_capacity=self.task_queues.notify)
-        self.preprocessor = Preprocessor(self.backends, techniques or TechniqueRegistry(),
-                                         self.task_queues, fidelity)
+        self.techniques = techniques or TechniqueRegistry()
+        self.preprocessor = Preprocessor(self.backends, self.techniques,
+                                         self.task_queues, fidelity, max_refreshes=max_refreshes)
+        self.drift_gate = drift_gate if drift_gate is not None else DriftGate()
         self.planner = Planner(self.task_queues, self.backends, self.executor,
-                               on_job_changed=self.job_changed)
+                               on_job_changed=self.job_changed, drift_gate=self.drift_gate)
+        self.profiler = profiler if profiler is not None else Profiler()
         self.postprocessor = PostProcessor(self.result_queue, self.task_queues, fidelity,
-                                           on_job_changed=self.job_changed)
+                                           on_job_changed=self.job_changed, profiler=self.profiler)
         self._lock = Lock()
         self._jobs: dict[str, JobContext] = {}
         self._finished: dict[str, Event] = {}
@@ -79,6 +97,16 @@ class LLQMMaster:
         self._stop_results = Event()
         self._threads: tuple[Thread, ...] = ()
         self._state = "new"
+
+    @classmethod
+    def from_config(cls, config: "RuntimeConfig", *, techniques: TechniqueRegistry | None = None,
+                    **options: Any) -> Self:
+        """Build a runtime from a ``RuntimeConfig``; ``options`` pass to the constructor."""
+        from llqm.config import build_backends
+
+        return cls(backends=build_backends(config), techniques=techniques,
+                   poll_interval_s=config.poll_interval_s, recovery_timeout_s=config.recovery_timeout_s,
+                   profiler=Profiler(config.observations_path), **options)
 
     def __enter__(self) -> Self:
         return self.start()
@@ -105,7 +133,8 @@ class LLQMMaster:
         return self
 
     def submit(self, application: Application, *, technique_options: Mapping[str, JSONValue] | None = None,
-               metadata: JSONObject | None = None) -> JobContext:
+               metadata: JSONObject | None = None, layout_options: Mapping[str, JSONValue] | None = None,
+               configuration_model: "ConfigurationModel | None" = None) -> JobContext:
         """Create a job for ``application``, admit it, and start its technique.
 
         A rejected request returns a job that has already ended as
@@ -115,12 +144,15 @@ class LLQMMaster:
         with self._lock:
             if self._state != "running":
                 raise RuntimeError("runtime is not running")
-            request = {"technique_options": dict(technique_options or {})}
+            request = {"technique_options": dict(technique_options or {}),
+                       "layout_options": dict(layout_options or {}),
+                       "configuration_model": None if configuration_model is None else configuration_model.basis}
             job = JobContext(application, metadata={"request": request, **(metadata or {})},
                              recovery_timeout_s=self._recovery_timeout)
             self._jobs[job.job_id] = job
             self._finished[job.job_id] = Event()
-        self.preprocessor.start(job, technique_options=technique_options)
+        self.preprocessor.start(job, technique_options=technique_options, layout_options=layout_options,
+                                configuration_model=configuration_model)
         self.job_changed(job)
         return job
 
@@ -146,9 +178,9 @@ class LLQMMaster:
         return job.outcome
 
     def run(self, application: Application, *, technique_options: Mapping[str, JSONValue] | None = None,
-            timeout: float | None = None) -> JobContext:
-        """Submit ``application`` and wait for it to end."""
-        job = self.submit(application, technique_options=technique_options)
+            timeout: float | None = None, **request: Any) -> JobContext:
+        """Submit ``application`` (``request`` passes layout options or a model) and wait for it to end."""
+        job = self.submit(application, technique_options=technique_options, **request)
         self.wait(job, timeout)
         return job
 
@@ -206,6 +238,7 @@ class LLQMMaster:
         try:
             self.task_queues.remove_job(job.job_id)
             self.preprocessor.forget(job.job_id)
+            self.profiler.record_outcome(job)
             logger.info("Job %s %s: %s", job.job_id, job.outcome.status, job.outcome.reason)
         finally:
             with self._lock:

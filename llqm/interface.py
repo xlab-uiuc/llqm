@@ -20,9 +20,9 @@ from llqm.core.application import Constraints, Hints
 from llqm.core.job import JobContext, JobStatus
 from llqm.core.result import ResourceUsage, TaskTiming
 from llqm.frontends.openqasm import OpenQASMFrontend
-from llqm.master import LLQMMaster
+from llqm.master import LLQMMaster, default_backends
 
-__all__ = ["describe_job", "main", "run_openqasm"]
+__all__ = ["describe_job", "main", "run_openqasm", "run_program"]
 
 
 def run_openqasm(source: str | Path, *, shots: int = 1024, seed: int | None = None,
@@ -113,7 +113,8 @@ def describe_job(job: JobContext) -> JSONObject:
         "status": str(job.status),
         "reason": None if outcome is None else outcome.reason,
         "fidelity": {"target": target, "assessed": outcome is not None and outcome.fidelity_passed is not None,
-                     "passed": None if outcome is None else outcome.fidelity_passed},
+                     "passed": None if outcome is None else outcome.fidelity_passed,
+                     "assessment": None if outcome is None else outcome.fidelity_assessment},
         "final_artifact": final,
         "provenance": provenance,
         "tasks": [{
@@ -139,6 +140,54 @@ def describe_job(job: JobContext) -> JSONObject:
     }
 
 
+def run_program(source: str | Path, *, technique: str = "unmitigated", backend: str = "aer",
+                technique_options: dict | None = None, observables: tuple[str, ...] = (), mirror: bool = False,
+                references: str | None = None, constraints: Constraints = Constraints(), device: str | None = None,
+                config: str | Path | None = None, layout: str | None = None, layout_options: dict | None = None,
+                timeout: float | None = None, observations_path: str | Path | None = None) -> JobContext:
+    """Run a QASM program with any technique on a configured or default runtime; return the ended job.
+
+    ``observables`` are Pauli labels or ``average_z``; ``mirror`` applies
+    the explicit mirror transformation; ``references="statevector"``
+    attaches exact references; ``device`` adds a fake-device Aer backend
+    named ``device``; ``config`` loads a runtime configuration instead.
+    """
+    from dataclasses import replace
+
+    from llqm.applications.workloads import average_z_observable, mirror_application, with_exact_references
+    from llqm.config import load_config
+    from llqm.frontends.qiskit import to_sparse_pauli_op
+
+    hints = Hints(techniques=(technique,), backends=(backend,), layouts=(layout,) if layout else ())
+    application = OpenQASMFrontend().convert(source, hints=hints, constraints=constraints)
+    n = application.program.num_qubits
+    if observables:
+        application = replace(application, observables=tuple(
+            average_z_observable(n) if o == "average_z" else to_sparse_pauli_op(o, n) for o in observables))
+    if mirror:
+        application = mirror_application(application)
+    elif references == "statevector" and application.observables:
+        application = with_exact_references(application)
+    if config is not None:
+        master = LLQMMaster.from_config(load_config(config))
+    else:
+        from llqm.backends.ibm.aer import AerAdapter
+
+        backends = list(default_backends()) + ([AerAdapter(backend_id="device", device=device)] if device else [])
+        master = LLQMMaster(backends=backends)
+    with master:
+        job = master.submit(application, technique_options=technique_options or {}, layout_options=layout_options)
+        try:
+            master.wait(job, timeout)
+        except TimeoutError:
+            if job.status is JobStatus.ACTIVE:
+                job.terminate(JobStatus.CANCELLED, reason=f"not finished within {timeout} s")
+                master.job_changed(job)
+    if observations_path is not None:
+        master.profiler.export(observations_path)
+    return job
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="llqm", description="Low-Level Quantum Machine")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -146,31 +195,95 @@ def _parser() -> argparse.ArgumentParser:
                               description="Run an OpenQASM 2/3 program through the LLQM task, result, "
                                           "and continuation path and print a JSON job summary.")
     run.add_argument("source", type=Path, help="OpenQASM file")
-    run.add_argument("--shots", type=int, default=1024, help="shots for the sampling task (default 1024)")
+    run.add_argument("--shots", type=int, default=None, help="shots per measured circuit (default 1024)")
     run.add_argument("--seed", type=int, default=None, help="seed for transpilation and simulator sampling")
-    run.add_argument("--optimization-level", type=int, default=0, choices=range(4),
-                     help="transpiler optimization level for preparation (default 0)")
-    run.add_argument("--technique", default="unmitigated", help="technique registry key (default unmitigated)")
-    run.add_argument("--backend", default="aer", help="quantum backend ID (default aer)")
+    run.add_argument("--optimization-level", type=int, default=None, choices=range(4),
+                     help="transpiler optimization level (default 0)")
+    run.add_argument("--technique", default="unmitigated",
+                     help="technique: unmitigated, zne, pec, pna, sqd, ibm_estimator (default unmitigated)")
+    run.add_argument("--technique-options", type=json.loads, default=None, help="technique options as JSON")
+    run.add_argument("--backend", default=None, help="quantum backend ID (default aer, or device with --device)")
+    run.add_argument("--device", default=None, help="add a fake-device Aer backend named 'device' (e.g. fake_fez)")
+    run.add_argument("--config", type=Path, default=None, help="runtime configuration file (JSON or TOML)")
+    run.add_argument("--observable", action="append", default=[],
+                     help="Pauli label to estimate (repeatable), or average_z; omit for sampling")
+    run.add_argument("--mirror", action="store_true", help="run U followed by U^-1 with the average-Z reference")
+    run.add_argument("--reference", choices=["statevector"], default=None, help="attach exact references")
+    run.add_argument("--layout", default=None, help="layout decision: esp_best, esp_worst, or transpiler")
+    run.add_argument("--layout-options", type=json.loads, default=None, help="layout options as JSON")
     run.add_argument("--shot-budget", type=int, default=None, help="maximum total shots")
     run.add_argument("--fidelity-target", type=float, default=None,
-                     help="minimum fidelity; rejected because no estimator is available yet")
-    run.add_argument("--quantum-time-budget", type=float, default=None, help="QPU seconds (not enforceable on Aer)")
+                     help="minimum reference agreement; needs a reference (--mirror or --reference)")
+    run.add_argument("--quantum-time-budget", type=float, default=None,
+                     help="QPU seconds (needs a backend that reports QPU time)")
     run.add_argument("--classical-time-budget", type=float, default=None, help="CPU/GPU seconds (not enforceable yet)")
     run.add_argument("--memory-budget", type=int, default=None, help="peak bytes (not enforceable yet)")
     run.add_argument("--timeout", type=float, default=None,
                      help="cancel the job if it has not ended after this many seconds "
                           "(a running simulation still finishes before the command returns)")
+    run.add_argument("--observations", type=Path, default=None, help="write profiler observations (JSON lines)")
     run.add_argument("--output", type=Path, default=None, help="also write the JSON summary to this file")
     run.add_argument("--log-level", default="WARNING", help="Python logging level (default WARNING)")
+    experiment = commands.add_parser("experiment", help="run an experiment specification (JSON)")
+    experiment.add_argument("spec", type=Path)
+    experiment.add_argument("--output-dir", type=Path, default=None)
+    experiment.add_argument("--timeout", type=float, default=None, help="per-job timeout in seconds")
+    experiment.add_argument("--log-level", default="WARNING")
+    stats = commands.add_parser("telemetry-stats", help="summarize a run-level telemetry CSV")
+    stats.add_argument("csv", type=Path)
+    for name, text in (("ibm-stats", "collect IBM backend error statistics (needs credentials)"),
+                       ("ibm-usage", "show IBM Runtime instance usage (needs credentials)")):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("--token-env", default=None, help="environment variable holding the token")
+        command.add_argument("--token-file", default=None, help="key file with 'apikey' or '_all_keys'")
+        command.add_argument("--token-name", default=None, help="key name within the key file")
+        command.add_argument("--output", type=Path, default=None, help="CSV output")
+        if name == "ibm-stats":
+            command.add_argument("backends", nargs="+")
     return parser
 
 
+def _service(args):
+    from qiskit_ibm_runtime import QiskitRuntimeService
+
+    from llqm.config import read_token
+
+    options = {k: v for k, v in (("token_env", args.token_env), ("token_file", args.token_file),
+                                 ("token_name", args.token_name)) if v}
+    return QiskitRuntimeService(token=read_token(options))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the command line; return 0 when the job completed and 1 otherwise."""
+    """Run the command line; return 0 on success and 1 otherwise."""
     args = _parser().parse_args(argv)
-    logging.basicConfig(level=args.log_level.upper(), format="%(levelname)s %(name)s: %(message)s")
-    if args.shots <= 0:
+    logging.basicConfig(level=getattr(args, "log_level", "WARNING").upper(),
+                        format="%(levelname)s %(name)s: %(message)s")
+    if args.command == "experiment":
+        from llqm.experiments.runner import load_spec, run_experiment
+
+        rows = run_experiment(load_spec(args.spec), output_dir=args.output_dir, timeout=args.timeout)
+        print(json.dumps({"runs": len(rows), "statuses": sorted({r["status"] for r in rows})}))
+        return 0 if all(r["status"] == "completed" for r in rows) else 1
+    if args.command == "telemetry-stats":
+        import csv as _csv
+
+        from llqm.telemetry import telemetry_stats
+
+        with open(args.csv) as handle:
+            samples = [{k: (float(v) if v not in ("", None) and k != "timestamp" else (v or None))
+                        for k, v in row.items()} for row in _csv.DictReader(handle)]
+        print(json.dumps(telemetry_stats(samples), indent=2))
+        return 0
+    if args.command in ("ibm-stats", "ibm-usage"):
+        from llqm.experiments.ibm_stats import backend_error_stats, instance_usage, write_rows
+
+        service = _service(args)
+        rows = backend_error_stats(service, args.backends) if args.command == "ibm-stats" else instance_usage(service)
+        if args.output:
+            write_rows(rows, args.output)
+        print(json.dumps(rows, indent=2, default=str))
+        return 0
+    if args.shots is not None and args.shots <= 0:
         print("llqm: --shots must be positive", file=sys.stderr)
         return 2
     constraints = Constraints(
@@ -178,10 +291,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         quantum_time_budget_s=args.quantum_time_budget, classical_time_budget_s=args.classical_time_budget,
         memory_budget_bytes=args.memory_budget,
     )
-    job = run_openqasm(args.source, shots=args.shots, seed=args.seed,
-                       optimization_level=args.optimization_level, technique=args.technique,
-                       backend=args.backend, constraints=constraints, timeout=args.timeout)
-    text = json.dumps(describe_job(job), indent=2)
+    options = dict(args.technique_options or {})
+    for key, value in (("shots", args.shots), ("seed", args.seed), ("optimization_level", args.optimization_level)):
+        if value is not None:
+            options.setdefault(key, value)
+    if args.technique == "unmitigated":
+        options.setdefault("shots", 1024)
+    backend = args.backend or ("device" if args.device else "aer")
+    job = run_program(args.source, technique=args.technique, backend=backend, technique_options=options,
+                      observables=tuple(args.observable), mirror=args.mirror, references=args.reference,
+                      constraints=constraints, device=args.device, config=args.config, layout=args.layout,
+                      layout_options=args.layout_options, timeout=args.timeout, observations_path=args.observations)
+    text = json.dumps(describe_job(job), indent=2, default=str)
     print(text)
     if args.output is not None:
         args.output.write_text(text + "\n")
