@@ -1,0 +1,22 @@
+name: Feature or design proposal
+description: Propose a capability, workflow, or architectural change.
+body:
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use case
+      description: What workflow should this enable?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior and ownership
+      description: Identify affected modules, alternatives, and compatibility concerns.
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: Validation
+      description: Describe a small offline acceptance check and any separate hardware requirements.

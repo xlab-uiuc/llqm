@@ -1,0 +1,31 @@
+name: Bug report
+description: Report incorrect behavior with a small reproducible example.
+title: "[Bug] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction
+      description: Include a small local circuit/configuration and command. Remove credentials and private provider data.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: LLQM commit/version, Python, OS, relevant dependency versions, backend and technique.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output
+      description: Include errors and evidence labels; do not upload secrets.
+      render: text
