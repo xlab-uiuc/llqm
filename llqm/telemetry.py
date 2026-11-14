@@ -1,1 +1,317 @@
-"""Placeholder for shared logging and telemetry setup."""
+"""Logging setup and run-level resource telemetry.
+
+``configure_logging`` sets up the runtime's logging once. ``RunTelemetry``
+samples resource usage for a whole experiment run on a background thread.
+Its samples describe the run, never an individual task: the LLQM process
+runs many tasks and handlers concurrently, so process-wide totals cannot be
+charged to any one of them. Per-task CPU time and memory come only from
+process-isolated tasks (``backends.process``).
+
+Every metric carries its scope:
+
+- ``process_tree``: this process and its descendants (psutil CPU percent
+  summed over the tree, resident memory summed, so shared pages can be
+  counted more than once), or perf counters with inheritance;
+- ``system``: the whole host (per-core utilisation, memory);
+- ``device``: a GPU, from ``nvidia-smi``.
+
+A collector that cannot run (missing tool, insufficient permission) is
+reported as unavailable with its reason instead of producing empty or zero
+values. Each sample carries a UTC timestamp and the elapsed monotonic time
+since the run started, so it can be joined with task timings, and covers the
+interval ending at its timestamp.
+"""
+
+from collections.abc import Sequence
+import csv
+from datetime import UTC, datetime
+import logging
+import os
+import re
+import shutil
+import subprocess
+import threading
+from time import monotonic
+from typing import Any
+
+from llqm.common.types import JSONObject
+
+__all__ = ["configure_logging", "RunTelemetry", "PsutilCollector", "PerfCollector", "NvidiaSmiCollector",
+           "telemetry_stats"]
+
+
+def configure_logging(level: str = "WARNING") -> None:
+    """Configure root logging once with LLQM's message format."""
+    logging.basicConfig(level=level.upper(), format="%(levelname)s %(name)s: %(message)s")
+
+
+class _Collector:
+    """A source of scoped metrics; ``start`` returns None or the reason it is unavailable."""
+
+    name = "collector"
+    scope = "process_tree"
+
+    def start(self, pid: int, interval_s: float) -> str | None:
+        return None
+
+    def sample(self) -> dict[str, float | None]:
+        return {}
+
+    def stop(self) -> None:
+        pass
+
+
+class PsutilCollector(_Collector):
+    """Process-tree CPU percent and RSS, plus system per-core utilisation and memory."""
+
+    name = "psutil"
+
+    def start(self, pid: int, interval_s: float) -> str | None:
+        try:
+            import psutil
+        except ImportError:
+            return "psutil is not installed"
+        self._psutil = psutil
+        self._root = psutil.Process(pid)
+        self._procs: dict[int, Any] = {}
+        self._root.cpu_percent(None)
+        psutil.cpu_percent(None, percpu=True)
+        return None
+
+    def sample(self) -> dict[str, float | None]:
+        psutil = self._psutil
+        try:
+            own = {os.getpid(), *(c.pid for c in psutil.Process().children(recursive=True))}
+            # The sampler (and the perf process it owns) are not part of the measured run.
+            tree = [p for p in (self._root, *self._root.children(recursive=True)) if p.pid not in own]
+        except psutil.NoSuchProcess:
+            return {}
+        cpu = rss = 0.0
+        alive = {}
+        for proc in tree:
+            known = self._procs.get(proc.pid, proc)
+            try:
+                value = known.cpu_percent(None)
+                rss += known.memory_info().rss
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+            # A process's first reading has no interval; it is not counted as zero use.
+            if proc.pid in self._procs or proc is self._root:
+                cpu += value
+            alive[proc.pid] = known
+        self._procs = alive
+        memory = psutil.virtual_memory()
+        cores = psutil.cpu_percent(None, percpu=True)
+        data = {"process_tree.cpu_percent": cpu, "process_tree.rss_bytes": rss,
+                "process_tree.num_processes": float(len(alive)),
+                "system.cpu_percent": sum(cores) / len(cores), "system.memory_used_bytes": float(memory.used)}
+        data.update({f"system.core{i}_percent": value for i, value in enumerate(cores)})
+        return data
+
+
+_PERF_LINE = re.compile(r"^\s*([\d.]+)\s+([\d,<>a-z ]+?)\s+(\S+)")
+PERF_EVENTS = ("instructions", "cycles", "cache-references", "cache-misses", "branches", "branch-misses")
+
+
+class PerfCollector(_Collector):
+    """``perf stat`` counters for the process tree (counters are inherited by children).
+
+    Counts are per perf interval and, when perf multiplexes events, are
+    perf's scaled estimates; the multiplexing fraction is recorded.
+    """
+
+    name = "perf"
+
+    def __init__(self, events: Sequence[str] = PERF_EVENTS, executable: str | None = None) -> None:
+        self._events = tuple(events)
+        self._executable = executable or shutil.which("perf")
+        self._latest: dict[str, float | None] = {}
+
+    def start(self, pid: int, interval_s: float) -> str | None:
+        self._lock = threading.Lock()
+        if self._executable is None:
+            return "perf is not on PATH"
+        command = [self._executable, "stat", "-I", str(max(10, int(interval_s * 1000))), "-x", ",",
+                   "-p", str(pid), "-e", ",".join(self._events)]
+        self._proc = subprocess.Popen(command, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+        try:
+            self._proc.wait(0.5)
+        except subprocess.TimeoutExpired:
+            self._reader = threading.Thread(target=self._read, daemon=True)
+            self._reader.start()
+            return None
+        return f"perf exited: {(self._proc.stderr.read() or '').strip()[:200]}"
+
+    def _read(self) -> None:
+        for line in self._proc.stderr:
+            parts = line.strip().split(",")
+            if len(parts) < 4:
+                continue
+            value, event = parts[1], parts[3]
+            running = parts[5] if len(parts) > 5 else ""
+            with self._lock:
+                try:
+                    self._latest[f"process_tree.perf_{event}"] = float(value)
+                except ValueError:
+                    self._latest[f"process_tree.perf_{event}"] = None
+                if running:
+                    try:
+                        self._latest[f"process_tree.perf_{event}_running_pct"] = float(running)
+                    except ValueError:
+                        pass
+
+    def sample(self) -> dict[str, float | None]:
+        with self._lock:
+            data = dict(self._latest)
+        ins, cyc = data.get("process_tree.perf_instructions"), data.get("process_tree.perf_cycles")
+        if ins and cyc:
+            data["process_tree.perf_ipc"] = ins / cyc
+        return data
+
+    def stop(self) -> None:
+        proc = getattr(self, "_proc", None)
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
+class NvidiaSmiCollector(_Collector):
+    """Device-wide GPU utilisation, memory, and power from ``nvidia-smi``."""
+
+    name = "nvidia_smi"
+    scope = "device"
+    _FIELDS = ("index", "utilization.gpu", "utilization.memory", "memory.used", "power.draw")
+
+    def start(self, pid: int, interval_s: float) -> str | None:
+        self._executable = shutil.which("nvidia-smi")
+        if self._executable is None:
+            return "nvidia-smi is not on PATH"
+        return None
+
+    def sample(self) -> dict[str, float | None]:
+        try:
+            out = subprocess.run([self._executable, f"--query-gpu={','.join(self._FIELDS)}",
+                                  "--format=csv,noheader,nounits"], capture_output=True, text=True,
+                                 timeout=5, check=True).stdout
+        except (subprocess.SubprocessError, OSError):
+            return {}
+        data = {}
+        for line in out.strip().splitlines():
+            index, *values = [v.strip() for v in line.split(",")]
+            for name, value in zip(self._FIELDS[1:], values):
+                try:
+                    data[f"device.gpu{index}_{name}"] = float(value)
+                except ValueError:
+                    data[f"device.gpu{index}_{name}"] = None
+        return data
+
+
+def _sampler(collectors, pid, interval, started, connection) -> None:
+    """Sampling loop run in a separate process; sends its results on ``connection``."""
+    status, active = {}, []
+    for collector in collectors:
+        try:
+            reason = collector.start(pid, interval)
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {exc}"
+        status[collector.name] = {"scope": collector.scope, "available": reason is None, "reason": reason}
+        if reason is None:
+            active.append(collector)
+    connection.send(("ready", status))
+    samples = []
+    while not connection.poll(interval):
+        record = {"timestamp": datetime.now(UTC).isoformat(), "elapsed_s": monotonic() - started}
+        for collector in active:
+            try:
+                record.update(collector.sample())
+            except Exception:
+                pass
+        samples.append(record)
+    for collector in active:
+        collector.stop()
+    connection.send(("samples", samples))
+
+
+class RunTelemetry:
+    """Sample run-level telemetry from a separate process while a run executes.
+
+    Sampling runs in a spawned process so that work holding the Python GIL
+    in this process cannot starve it. Use as a context manager around an
+    experiment run. ``samples`` holds one record per interval;
+    ``collectors`` reports each collector's scope and whether it ran or
+    why it was unavailable.
+    """
+
+    def __init__(self, collectors: Sequence[_Collector] | None = None, *, interval_s: float = 1.0,
+                 pid: int | None = None) -> None:
+        self._collectors = list(collectors) if collectors is not None else [PsutilCollector()]
+        self._interval = interval_s
+        self._pid = os.getpid() if pid is None else pid
+        self.samples: list[JSONObject] = []
+        self.collectors: dict[str, JSONObject] = {}
+
+    def __enter__(self) -> "RunTelemetry":
+        self.start()
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.stop()
+
+    def start(self) -> None:
+        """Start the sampling process once its collectors are ready."""
+        import multiprocessing
+
+        self._started = monotonic()
+        self.started_at = datetime.now(UTC)
+        context = multiprocessing.get_context("spawn")
+        self._connection, child = context.Pipe()
+        self._process = context.Process(target=_sampler, name="llqm-telemetry", daemon=True,
+                                        args=(self._collectors, self._pid, self._interval, self._started, child))
+        self._process.start()
+        kind, self.collectors = self._connection.recv()
+
+    def stop(self) -> None:
+        """Stop sampling and collect the samples."""
+        if getattr(self, "_process", None) is None:
+            return
+        self._connection.send("stop")
+        kind, self.samples = self._connection.recv()
+        self._process.join(10)
+        self._process = None
+
+    def describe(self) -> JSONObject:
+        """Return collectors, sampling settings, and samples as JSON."""
+        return {"started_at": self.started_at.isoformat(), "interval_s": self._interval, "pid": self._pid,
+                "collectors": self.collectors, "samples": self.samples}
+
+    def write_csv(self, path: str) -> None:
+        """Write samples as CSV with the union of all metric columns."""
+        columns = list(dict.fromkeys(key for sample in self.samples for key in sample))
+        with open(path, "w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=columns)
+            writer.writeheader()
+            writer.writerows(self.samples)
+
+
+def telemetry_stats(samples: Sequence[JSONObject]) -> JSONObject:
+    """Summarise samples as legacy ``plot_profiles`` did, with missing data left as None.
+
+    Returns the duration, peak and mean process-tree RSS and CPU percent,
+    and, when perf counted them, total instructions, cache misses, and
+    misses per thousand instructions.
+    """
+    def column(name):
+        return [s[name] for s in samples if s.get(name) is not None]
+
+    rss, cpu = column("process_tree.rss_bytes"), column("process_tree.cpu_percent")
+    ins, misses = column("process_tree.perf_instructions"), column("process_tree.perf_cache-misses")
+    stats = {"num_samples": len(samples), "duration_s": samples[-1]["elapsed_s"] if samples else None,
+             "peak_rss_bytes": max(rss) if rss else None, "mean_rss_bytes": sum(rss) / len(rss) if rss else None,
+             "mean_cpu_percent": sum(cpu) / len(cpu) if cpu else None,
+             "instructions": sum(ins) if ins else None, "cache_misses": sum(misses) if misses else None}
+    stats["mpki"] = (1000 * stats["cache_misses"] / stats["instructions"]
+                     if stats["instructions"] and stats["cache_misses"] is not None else None)
+    return stats
