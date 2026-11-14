@@ -16,7 +16,9 @@ dynamic = ["dependencies"]
 test = ["pytest>=8"]
 
 [tool.setuptools.dynamic]
-# Retain the existing dependencies while modules are migrated into llqm.
+# requirements.txt pins the runtime dependencies: qiskit, qiskit-aer, qiskit-ibm-runtime,
+# mitiq (ZNE, PEC), qiskit-addon-pna (PNA), samplomatic (twirling), qiskit-addon-sqd (SQD),
+# psutil (telemetry), numpy, and scipy.
 dependencies = { file = ["requirements.txt"] }
 
 [tool.setuptools.packages.find]
@@ -30,3 +32,5 @@ llqm = "llqm.interface:main"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["aer: end-to-end runs on a local Qiskit Aer simulator (no credentials or network)"]
+# Spawned worker processes (process isolation, PNA propagation) import test modules by name.
+pythonpath = ["."]
