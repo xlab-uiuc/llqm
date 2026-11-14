@@ -27,11 +27,18 @@ from llqm.common.validation import (
     validate_nonnegative_real,
     validate_positive_integer,
 )
-from llqm.core.artifact import Artifact
+from llqm.core.artifact import Artifact, CalibrationSnapshot
 from llqm.core.result import ResourceUsage
 from llqm.core.task import Task
 
-__all__ = ["BackendAdapter", "ExecutionReport", "PooledAdapter"]
+__all__ = ["BackendAdapter", "ExecutionCancelled", "ExecutionReport", "PooledAdapter"]
+
+
+class ExecutionCancelled(Exception):
+    """Raised by an adapter's Future when the provider cancelled the execution.
+
+    The Executor reports it as a cancelled result, not a failure.
+    """
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -43,8 +50,10 @@ class ExecutionReport:
     and the start of execution at the backend; ``execution_time_s`` is
     execution wall time excluding that wait. Usage keeps each field's
     evidence status, and an unknown execution calibration snapshot stays
-    None. Failures are raised from the Future instead of being reported here.
-    Metadata must be JSON; SDK result objects stay in ``outputs`` only when
+    None. When it is known, ``execution_calibration_snapshot`` carries the
+    snapshot record itself so the Executor can register it with the job
+    before the result is accepted; its ID must match. Failures are raised
+    from the Future instead of being reported here. Metadata must be JSON; SDK result objects stay in ``outputs`` only when
     the output contract calls for them.
     """
 
@@ -55,9 +64,14 @@ class ExecutionReport:
     started_at: datetime | None = None
     finished_at: datetime | None = None
     execution_calibration_snapshot_id: str | None = None
+    execution_calibration_snapshot: CalibrationSnapshot | None = field(default=None, repr=False)
     metadata: JSONObject = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        snapshot = self.execution_calibration_snapshot
+        if snapshot is not None and (not isinstance(snapshot, CalibrationSnapshot)
+                                     or snapshot.snapshot_id != self.execution_calibration_snapshot_id):
+            raise ValueError("execution_calibration_snapshot must be the snapshot named by its ID")
         if not isinstance(self.outputs, dict):
             raise TypeError("outputs must be a dictionary of names to raw payloads")
         for name in self.outputs:
@@ -107,6 +121,16 @@ class BackendAdapter(ABC):
     def max_concurrency(self) -> int:
         """Return the number of submissions this adapter executes at once."""
 
+    def calibration_snapshot(self) -> CalibrationSnapshot | None:
+        """Return the backend's current calibration snapshot, or None.
+
+        The returned record describes captured state, never a live handle.
+        A new calibration produces a record with a new ID; the same record
+        is returned while the calibration is unchanged. Backends without
+        calibration (noiseless simulators, classical backends) return None.
+        """
+        return None
+
     def compilation_target(self) -> Any | None:
         """Return the SDK object circuits are compiled for, or None.
 
@@ -122,6 +146,14 @@ class BackendAdapter(ABC):
         ``inputs`` maps the task's input names to their published artifacts.
         """
 
+    def cancel(self, task_id: str) -> bool:
+        """Ask the provider to cancel a submitted task; return whether a request was made.
+
+        Adapters whose providers support cancellation of submitted work
+        override this; the default supports none.
+        """
+        return False
+
     def shutdown(self, *, wait: bool = True, cancel_pending: bool = False) -> None:
         """Release adapter resources; optionally cancel work not yet started."""
 
@@ -130,8 +162,9 @@ class PooledAdapter(BackendAdapter):
     """An adapter that executes submissions on its own bounded thread pool.
 
     Subclasses implement ``_execute``, which runs on a pool thread and
-    returns an ExecutionReport whose ``backend_queue_wait_s`` this class
-    fills in from the time the submission waited for a free thread.
+    returns an ExecutionReport. When the report has no backend queue wait of
+    its own, this class fills it in from the time the submission waited for
+    a free thread; a provider-measured wait is kept.
     """
 
     def __init__(self, *, max_concurrency: int, thread_name_prefix: str) -> None:
@@ -164,12 +197,18 @@ class PooledAdapter(BackendAdapter):
         """Measure the pool wait and delegate to ``_execute``."""
         wait = Measurement(value=monotonic() - submitted, status=MeasurementStatus.OBSERVED)
         report = self._execute(task, inputs)
+        metadata = report.metadata
+        if report.backend_queue_wait_s.status is not MeasurementStatus.UNAVAILABLE:
+            # The provider measured its own queue; the local pool wait is kept alongside.
+            metadata = {**metadata, "adapter_pool_wait_s": wait.value}
+            wait = report.backend_queue_wait_s
         return ExecutionReport(
             outputs=report.outputs, usage=report.usage, backend_queue_wait_s=wait,
             execution_time_s=report.execution_time_s, started_at=report.started_at,
             finished_at=report.finished_at,
             execution_calibration_snapshot_id=report.execution_calibration_snapshot_id,
-            metadata=report.metadata,
+            execution_calibration_snapshot=report.execution_calibration_snapshot,
+            metadata=metadata,
         )
 
     def _validate(self, task: Task, inputs: Mapping[str, Artifact]) -> None:

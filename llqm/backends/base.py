@@ -35,10 +35,13 @@ class BackendCapability:
     marks quantum execution on classical hardware. ``REPORTS_QUANTUM_TIME``
     means the adapter reports physical QPU time, so a quantum time budget
     can be enforced. ``SEEDED`` means a provided seed reproduces sampling.
+    ``CALIBRATED`` means the backend reports calibration snapshots, so
+    planned and execution calibration can be compared.
     """
 
     SIMULATOR = "simulator"
     NOISELESS = "noiseless"
+    CALIBRATED = "calibration.snapshots"
     SEEDED = "seeded"
     REPORTS_QUANTUM_TIME = "usage.quantum_time"
 
