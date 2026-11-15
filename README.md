@@ -10,12 +10,12 @@
 
 ## Overview
 
-LLQM is a profiling-guided framework for continuous optimization of QCSC workflows and Quantum-Classical pipelines. LLQM decomposes quantum-classical workflows into fine-grained tasks and captures their resource requirements, execution dependencies, and sensitivity to quantum hardware conditions. Through unified profiling of classical computation, QPU execution, and queue dependencies, LLQM identifies opportunities for cross-stage optimization. Guided by user-specified quality targets and resource budgets, the framework optimizes qubit layouts, algorithmic and execution configurations, dynamically refines resource estimates, and selectively updates hardware-dependent preparation as conditions change. By incorporating execution feedback within and across runs, LLQM enables adaptive, hardware-aware, and fidelity-aware workflow optimization while reducing the need for manual tuning.
+LLQM is a profiling-guided framework for continuously optimizing QCSC workflows and quantum-classical pipelines. It uses task-level execution feedback within and across runs to efficiently select qubit layouts, algorithmic implementations and configurations, and resource estimates. Guided by user-defined quality targets and resource budgets, LLQM adapts hardware-dependent computation to changing conditions and reduces manual tuning. LLQM has demonstrated optimal result computation while reducing classical and quantum resource usage significantly.
 
-LLQM is built for researchers and developers building workflows that combine quantum execution with classical preparation and analysis; and
-building algorithms without the need of understanding the underlying workflows and software optimizations.
+LLQM is built for researchers and developers building workflows that combine quantum execution with classical preparation and analysis and
+building algorithms without the need to understand the underlying workflows and software optimizations.
 
-Since LLQM connects each execution to its inputs, outputs, configuration, backends, and resource evidences, it supports comparing diverse algorithmic implementations and studying how qubit layouts, configurations, and calibrations affect quality and cost.
+Since LLQM connects each execution to its inputs, outputs, configuration, backends, and resource evidence, it supports comparing diverse algorithmic implementations and studying how qubit layouts, configurations, and calibrations affect quality and cost.
 
 LLQM currently supports the following features:
 
