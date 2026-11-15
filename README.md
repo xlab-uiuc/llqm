@@ -4,7 +4,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/llqm-logo-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/llqm-logo.svg">
-    <img src="assets/llqm-logo.svg" alt="LLQM — Continuous Profiling &amp; Optimization" width="640">
+    <img src="assets/llqm-logo.svg" alt="LLQM — Continuous Profiling &amp; Optimization" width="400">
   </picture>
 </p>
 
