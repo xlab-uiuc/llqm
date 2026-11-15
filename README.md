@@ -8,15 +8,43 @@
 [![Tests](https://github.com/xlab-uiuc/llqm/actions/workflows/ci.yml/badge.svg)](https://github.com/xlab-uiuc/llqm/actions/workflows/ci.yml)
 [![License: Apache 2.0](<https://img.shields.io/badge/license-Apache%202.0-blue.svg>)](LICENSE)
 
-## Introduction
+## Overview
 
-LLQM is a quantum–classical execution and profiling framework for researchers and developers building workflows that combine quantum execution with classical preparation and analysis. Quantum error mitigation (QEM) and sample-based quantum diagonalization (SQD) are its current applications.
+LLQM is a profiling-guided framework for continuous optimization of QCSC workflows and Quantum-Classical pipelines. LLQM decomposes quantum-classical workflows into fine-grained tasks and captures their resource requirements, execution dependencies, and sensitivity to quantum hardware conditions. Through unified profiling of classical computation, QPU execution, and queue dependencies, LLQM identifies opportunities for cross-stage optimization. Guided by user-specified quality targets and resource budgets, the framework optimizes qubit layouts, algorithmic and execution configurations, dynamically refines resource estimates, and selectively updates hardware-dependent preparation as conditions change. By incorporating execution feedback within and across runs, LLQM enables adaptive, hardware-aware, and fidelity-aware workflow optimization while reducing the need for manual tuning.
 
-LLQM connects each execution to its inputs, outputs, configuration, backend, and resource evidence. It supports comparing implementations and studying how layout, configuration, and calibration affect quality and cost.
+LLQM is built for researchers and developers building workflows that combine quantum execution with classical preparation and analysis; and
+building algorithms without the need of understanding the underlying workflows and software optimizations.
 
-### What can I run today?
+Since LLQM connects each execution to its inputs, outputs, configuration, backends, and resource evidences, it supports comparing diverse algorithmic implementations and studying how qubit layouts, configurations, and calibrations affect quality and cost.
 
-Run local sampling and observable estimation on Qiskit Aer, explore noisy-device simulations, and execute ZNE, PEC, PNA, and SQD workflows. IBM integrations have offline tests; live-hardware validation remains pending. Some legacy profiling and learned-noise workflows are still incomplete. See the [capability status](qem_profiler/docs/parity-progress.md) and [current limitations](docs/running-llqm.md#limitations).
+LLQM currently supports the following features:
+- Frontend-Agnostic user-interface:
+  - input circuit with fidelity and resource constraints, technique and hardware preferences.
+  - different frontend adapters: OpenQASM, Qiskit.
+  - application circuit generator
+- Classifier:
+  - workload classification and optimization decision filters
+- LLQM Profiler:
+  - Telemetry collector (mapped with QPU calibration data): per-pipeline and per-algorithmic phase CPU/GPU/QPU and memory usage.
+  - (Resource cost, result-fidelity) models: cost-quality models created and refined from profiles collected over time.
+- Pre-processing:
+  - Efficient qubit-layout selection.
+  - Efficient QEM algorithm, implementation and configuration selection.
+  - Task decomposition
+    - Creating hardware-aware dynamic typed-task directed-acyclic graph.
+  - Resource Estimator and provisioner.
+- Scheduling and Execution:
+  - Typed task queues: cpu, gpu, qpu
+  - Drift / Staleness gate: maintain validity + quality of qubit-layouts and dependent computation and artifacts.
+  - Configurable scheduling policy planner
+- Backend/Orchestrator-Agnostic execution interface:
+  - Tasks sent to arbitrary backends/orchestrators: IBM Quantum, HPC backends, QFw, local backends,AER simulator.
+- Result post-processing:
+  - Result aggregation and fidelity estimation
+  - Re-execution with pipeline optimization if fidelity constraint not met.
+- Algorithms and applications:
+  - Quantum error mitigation (QEM) - [ZNE](https://arxiv.org/abs/1612.02058), [PEC](https://arxiv.org/abs/2201.09866), [PNA](https://arxiv.org/abs/2606.20441).
+  - Sample-based quantum diagonalization ([SQD](https://arxiv.org/abs/2405.05068)).
 
 ### How it works
 
