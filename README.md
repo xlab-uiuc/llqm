@@ -1,7 +1,7 @@
 # LLQM — Low-Level Quantum Machine
 
 [![Tests](https://github.com/xlab-uiuc/llqm/actions/workflows/ci.yml/badge.svg)](https://github.com/xlab-uiuc/llqm/actions/workflows/ci.yml)
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![License: Apache 2.0](<https://img.shields.io/badge/license-Apache%202.0-blue.svg>)](LICENSE)
 
 ## Introduction
 
@@ -43,15 +43,15 @@ python -m pip install -e .
 
 The default installation provides local Qiskit/Aer execution. Select integrations as needed:
 
-| Install | Enables |
-| --- | --- |
-| `python -m pip install -e '.[mitiq]'` | Mitiq ZNE and PEC |
-| `python -m pip install -e '.[pna]'` | PNA propagation |
-| `python -m pip install -e '.[sqd]'` | SQD solver |
-| `python -m pip install -e '.[twirling]'` | Samplomatic twirling |
-| `python -m pip install -e '.[ibm]'` | Fake IBM devices and IBM Runtime integration |
-| `python -m pip install -e '.[telemetry,qasm3]'` | psutil telemetry and OpenQASM 3 import |
-| `python -m pip install -e '.[all,dev]'` | All integrations and contributor tools |
+| Install                                           | Enables                                      |
+| ------------------------------------------------- | -------------------------------------------- |
+| `python -m pip install -e '.[mitiq]'`           | Mitiq ZNE and PEC                            |
+| `python -m pip install -e '.[pna]'`             | PNA propagation                              |
+| `python -m pip install -e '.[sqd]'`             | SQD solver                                   |
+| `python -m pip install -e '.[twirling]'`        | Samplomatic twirling                         |
+| `python -m pip install -e '.[ibm]'`             | Fake IBM devices and IBM Runtime integration |
+| `python -m pip install -e '.[telemetry,qasm3]'` | psutil telemetry and OpenQASM 3 import       |
+| `python -m pip install -e '.[all,dev]'`         | All integrations and contributor tools       |
 
 Extras can be combined. Fake-device mitigation examples generally need `ibm` plus the selected technique extra. Installing an integration does not submit hardware jobs. `requirements.txt` retains the legacy environment snapshot; it is not the default installation specification.
 
@@ -76,14 +76,14 @@ The counts should add to 1024; individual counts fluctuate. This uses a noiseles
 
 ## Supported capabilities
 
-| Area | Current scope |
-| --- | --- |
-| Inputs | Qiskit circuits and OpenQASM; explicit mirror benchmarks and Trotter workloads |
-| Execution | Local CPU, process-isolated CPU, noiseless/noisy Aer, IBM adapter |
-| Applications | Unmitigated sampling/estimation, ZNE, PEC, PNA pre/post variants, SQD |
-| Decisions | Explicit selections, layout scoring, measured configuration models, drift refresh |
-| Evidence | Task/continuation observations, resource evidence labels, reference-based quality metrics |
-| Experiments | Configuration sweeps, independent repetitions, exports and telemetry summaries |
+| Area         | Current scope                                                                             |
+| ------------ | ----------------------------------------------------------------------------------------- |
+| Inputs       | Qiskit circuits and OpenQASM; explicit mirror benchmarks and Trotter workloads            |
+| Execution    | Local CPU, process-isolated CPU, noiseless/noisy Aer, IBM adapter                         |
+| Applications | Unmitigated sampling/estimation, ZNE, PEC, PNA pre/post variants, SQD                     |
+| Decisions    | Explicit selections, layout scoring, measured configuration models, drift refresh         |
+| Evidence     | Task/continuation observations, resource evidence labels, reference-based quality metrics |
+| Experiments  | Configuration sweeps, independent repetitions, exports and telemetry summaries            |
 
 Support depends on the technique/backend combination. Read the [running guide](docs/running-llqm.md) for options and the [validation matrix](docs/parity-progress.md) for limitations. Unknown resource measurements remain unknown; see the budget-policy issue before relying on hard-limit guarantees.
 
@@ -108,7 +108,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks, and extension expectat
 
 ## Project status and roadmap
 
-LLQM is research software under active development; interfaces may change before 1.0. Track the [parity status](docs/parity-progress.md), [issue drafts](docs/known-issues.md), and [changelog](CHANGELOG.md). The `qem_profiler` directory is the legacy implementation and comparison reference.
+LLQM is research software under active development; interfaces may change before 1.0. The `qem_profiler` directory is the legacy implementation and comparison reference.
 
 **To complete:** agree the first public release scope, supported platform matrix, and maintenance expectations.
 

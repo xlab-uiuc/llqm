@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,17 +9,34 @@ description = "Low-Level Quantum Machine"
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "Ayush Bansal" }]
-classifiers = []
-dynamic = ["dependencies"]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+
+# These versions match the reviewed environment; widen support after CI validation.
+dependencies = ["qiskit==2.3.1", "qiskit-aer==0.17.2", "numpy==2.2.6"]
+
+[project.urls]
+Repository = "https://github.com/xlab-uiuc/llqm"
+Documentation = "https://github.com/xlab-uiuc/llqm/tree/main/docs"
+Issues = "https://github.com/xlab-uiuc/llqm/issues"
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
-
-[tool.setuptools.dynamic]
-# requirements.txt pins the runtime dependencies: qiskit, qiskit-aer, qiskit-ibm-runtime,
-# mitiq (ZNE, PEC), qiskit-addon-pna (PNA), samplomatic (twirling), qiskit-addon-sqd (SQD),
-# psutil (telemetry), numpy, and scipy.
-dependencies = { file = ["requirements.txt"] }
+# Mitiq's Qiskit conversion needs ply. Its upstream qiskit extra also pins
+# an older IBM Runtime, so declare the conversion dependency explicitly.
+mitiq = ["mitiq==1.0.0", "ply==3.11"]
+pna = ["qiskit-addon-pna==0.2.0"]
+sqd = ["qiskit-addon-sqd==0.13.1"]
+twirling = ["samplomatic==0.18.0"]
+ibm = ["qiskit-ibm-runtime==0.46.1"]
+telemetry = ["psutil==7.2.2"]
+qasm3 = ["qiskit-qasm3-import>=0.5,<0.7"]
+all = [
+    "mitiq==1.0.0", "ply==3.11", "qiskit-addon-pna==0.2.0", "qiskit-addon-sqd==0.13.1",
+    "samplomatic==0.18.0", "qiskit-ibm-runtime==0.46.1", "psutil==7.2.2",
+    "qiskit-qasm3-import>=0.5,<0.7",
+]
+dev = ["pytest>=8", "ruff==0.15.6", "build>=1.2,<2", "twine>=6,<7"]
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -34,3 +51,11 @@ testpaths = ["tests"]
 markers = ["aer: end-to-end runs on a local Qiskit Aer simulator (no credentials or network)"]
 # Spawned worker processes (process isolation, PNA propagation) import test modules by name.
 pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110
+
+[tool.ruff.lint]
+# Start with correctness checks without reformatting the migrated codebase.
+select = ["E9", "F63", "F7", "F82"]
