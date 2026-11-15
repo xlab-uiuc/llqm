@@ -20,7 +20,7 @@ Since LLQM connects each execution to its inputs, outputs, configuration, backen
 LLQM currently supports the following features:
 - Frontend-Agnostic user-interface:
   - input circuit with fidelity and resource constraints, technique and hardware preferences.
-  - different frontend adapters: OpenQASM, Qiskit.
+  - different frontend adapters: [OpenQASM](https://openqasm.com/), [Qiskit](https://www.ibm.com/quantum/qiskit).
   - application circuit generator
 - Classifier:
   - workload classification and optimization decision filters
@@ -38,7 +38,7 @@ LLQM currently supports the following features:
   - Drift / Staleness gate: maintain validity + quality of qubit-layouts and dependent computation and artifacts.
   - Configurable scheduling policy planner
 - Backend/Orchestrator-Agnostic execution interface:
-  - Tasks sent to arbitrary backends/orchestrators: IBM Quantum, HPC backends, QFw, local backends,AER simulator.
+  - Tasks sent to arbitrary backends/orchestrators: [IBM Quantum](https://www.ibm.com/quantum), HPC backends, [QFw](https://github.com/openQSE/QFw), local backends, [Aer](https://qiskit.github.io/qiskit-aer/) simulator.
 - Result post-processing:
   - Result aggregation and fidelity estimation
   - Re-execution with pipeline optimization if fidelity constraint not met.
