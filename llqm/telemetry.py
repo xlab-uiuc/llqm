@@ -26,8 +26,8 @@ from collections.abc import Sequence
 import csv
 from datetime import UTC, datetime
 import logging
+import math
 import os
-import re
 import shutil
 import subprocess
 import threading
@@ -57,8 +57,9 @@ class _Collector:
     def sample(self) -> dict[str, float | None]:
         return {}
 
-    def stop(self) -> None:
-        pass
+    def stop(self) -> str | None:
+        """Stop the collector and return a reason if it could not collect data."""
+        return None
 
 
 class PsutilCollector(_Collector):
@@ -109,7 +110,6 @@ class PsutilCollector(_Collector):
         return data
 
 
-_PERF_LINE = re.compile(r"^\s*([\d.]+)\s+([\d,<>a-z ]+?)\s+(\S+)")
 PERF_EVENTS = ("instructions", "cycles", "cache-references", "cache-misses", "branches", "branch-misses")
 
 
@@ -117,7 +117,8 @@ class PerfCollector(_Collector):
     """``perf stat`` counters for the process tree (counters are inherited by children).
 
     Counts are per perf interval and, when perf multiplexes events, are
-    perf's scaled estimates; the multiplexing fraction is recorded.
+    perf's scaled estimates; the multiplexing fraction is recorded. A run
+    with no usable counters is reported as unavailable when collection stops.
     """
 
     name = "perf"
@@ -129,31 +130,47 @@ class PerfCollector(_Collector):
 
     def start(self, pid: int, interval_s: float) -> str | None:
         self._lock = threading.Lock()
+        self._latest = {}
+        self._counted = False
+        self._diagnostics: list[str] = []
         if self._executable is None:
             return "perf is not on PATH"
-        command = [self._executable, "stat", "-I", str(max(10, int(interval_s * 1000))), "-x", ",",
+        command = [self._executable, "stat", "--no-big-num",
+                   "-I", str(max(10, int(interval_s * 1000))), "-x", ",",
                    "-p", str(pid), "-e", ",".join(self._events)]
-        self._proc = subprocess.Popen(command, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+        self._proc = subprocess.Popen(command, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                      text=True, env={**os.environ, "LC_ALL": "C"})
+        self._reader = threading.Thread(target=self._read, daemon=True)
+        self._reader.start()
         try:
             self._proc.wait(0.5)
         except subprocess.TimeoutExpired:
-            self._reader = threading.Thread(target=self._read, daemon=True)
-            self._reader.start()
             return None
-        return f"perf exited: {(self._proc.stderr.read() or '').strip()[:200]}"
+        self.stop()
+        return f"perf exited: {'; '.join(self._diagnostics) or self._proc.returncode}"
 
     def _read(self) -> None:
         for line in self._proc.stderr:
-            parts = line.strip().split(",")
-            if len(parts) < 4:
+            parts = [part.strip() for part in line.split(",")]
+            try:
+                float(parts[0])  # Counter records begin with the interval timestamp.
+                if len(parts) < 4 or not parts[3]:
+                    raise ValueError
+            except ValueError:
+                if line.strip() and not line.lstrip().startswith("#"):
+                    self._diagnostics = (self._diagnostics + [line.strip()[:200]])[-3:]
                 continue
             value, event = parts[1], parts[3]
             running = parts[5] if len(parts) > 5 else ""
             with self._lock:
                 try:
-                    self._latest[f"process_tree.perf_{event}"] = float(value)
+                    count = float(value)
+                    if not math.isfinite(count) or count < 0:
+                        raise ValueError
                 except ValueError:
-                    self._latest[f"process_tree.perf_{event}"] = None
+                    count = None  # Includes <not supported> and <not counted>.
+                self._latest[f"process_tree.perf_{event}"] = count
+                self._counted |= count is not None
                 if running:
                     try:
                         self._latest[f"process_tree.perf_{event}_running_pct"] = float(running)
@@ -168,14 +185,24 @@ class PerfCollector(_Collector):
             data["process_tree.perf_ipc"] = ins / cyc
         return data
 
-    def stop(self) -> None:
+    def stop(self) -> str | None:
+        """Stop perf and distinguish a running process from usable counters."""
         proc = getattr(self, "_proc", None)
-        if proc is not None and proc.poll() is None:
+        if proc is None:
+            return "perf did not start"
+        if proc.poll() is None:
             proc.terminate()
             try:
                 proc.wait(5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.wait(5)
+        self._reader.join(5)
+        proc.stderr.close()
+        if not self._counted:
+            detail = "; ".join(self._diagnostics)
+            return "perf produced no usable counters" + (f": {detail}" if detail else "")
+        return None
 
 
 class NvidiaSmiCollector(_Collector):
@@ -231,8 +258,10 @@ def _sampler(collectors, pid, interval, started, connection) -> None:
                 pass
         samples.append(record)
     for collector in active:
-        collector.stop()
-    connection.send(("samples", samples))
+        reason = collector.stop()
+        if reason is not None:
+            status[collector.name].update(available=False, reason=reason)
+    connection.send(("samples", samples, status))
 
 
 class RunTelemetry:
@@ -242,7 +271,8 @@ class RunTelemetry:
     in this process cannot starve it. Use as a context manager around an
     experiment run. ``samples`` holds one record per interval;
     ``collectors`` reports each collector's scope and whether it ran or
-    why it was unavailable.
+    why it was unavailable. Availability is updated when collection stops,
+    since starting a tool does not guarantee that it can collect measurements.
     """
 
     def __init__(self, collectors: Sequence[_Collector] | None = None, *, interval_s: float = 1.0,
@@ -278,7 +308,7 @@ class RunTelemetry:
         if getattr(self, "_process", None) is None:
             return
         self._connection.send("stop")
-        kind, self.samples = self._connection.recv()
+        kind, self.samples, self.collectors = self._connection.recv()
         self._process.join(10)
         self._process = None
 

@@ -1,6 +1,7 @@
 """PEC: unbiasedness on a known noise model, overhead rejection, streaming, and failures."""
 
 from dataclasses import replace
+from threading import Event
 
 import pytest
 from qiskit import QuantumCircuit
@@ -75,18 +76,47 @@ def test_infeasible_overhead_is_rejected_before_sampling(truth):
     assert not [t for t in job.tasks.values() if t.stage in ("pec_sampling", "pec_execute")]
 
 
-def test_pipelined_sampling_streams_into_execution(truth):
+@pytest.mark.parametrize("baseline_first", [True, False])
+def test_pipelined_sampling_streams_into_execution(truth, monkeypatch, baseline_first):
+    # Baseline and sampling results can arrive in either order. A completed
+    # sample must create its QPU task while the other sampling tasks stay queued.
+    release_sample = Event()
+    sample_circuits = pec_module.sample_pec_circuits
+
+    def held_sample(*args, **kwargs):
+        assert release_sample.wait(60), "sampling was not released"
+        return sample_circuits(*args, **kwargs)
+
+    monkeypatch.setattr(pec_module, "sample_pec_circuits", held_sample)
     master = LLQMMaster(backends=[LocalAdapter(max_concurrency=1), truth])
     job = JobContext(application())
-    master.preprocessor.start(job, technique_options={"shots": 100, "seed": 1, "max_num_samples": 4,
-                                                      "fallback_2q_error": FALLBACK_2Q})
-    for _ in range(2):  # Noise model, then the first sampling task.
+    try:
+        master.preprocessor.start(job, technique_options={"shots": 100, "seed": 1, "max_num_samples": 4,
+                                                          "fallback_2q_error": FALLBACK_2Q})
+        # Finish the noise model, which creates the sampling tasks and baseline.
         assert master.planner.dispatch_ready() >= 1
         assert master.postprocessor.process_next(60)
-    sampling = [t for t in job.tasks.values() if t.stage == "pec_sampling"]
-    executed = [t for t in job.tasks.values() if t.stage == "pec_execute" and t.layout["role"] == "sample"]
-    assert len(executed) == 1 and sum(job.task_states[t.task_id] is TaskState.QUEUED for t in sampling) == 3
-    master.shutdown()
+        sampling = [t for t in job.tasks.values() if t.stage == "pec_sampling"]
+        assert len(sampling) == 4
+
+        # Hold the CPU slot until dispatch finishes so a fast sampler cannot
+        # let that same dispatch pass start more than one sampling task.
+        assert master.planner.dispatch_ready() == 2
+        release_sample.set()
+        entries = [master.result_queue.get(60) for _ in range(2)]
+        assert all(entry is not None and entry.result is not None for entry in entries)
+        entries.sort(key=lambda entry: job.tasks[entry.result.task_id].stage == "pec_sampling",
+                     reverse=not baseline_first)
+        for entry in entries:
+            master.postprocessor.process(entry.job, entry.result)
+            if job.tasks[entry.result.task_id].stage == "pec_sampling":
+                executed = [t for t in job.tasks.values()
+                            if t.stage == "pec_execute" and t.layout["role"] == "sample"]
+                assert len(executed) == 1
+                assert sum(job.task_states[t.task_id] is TaskState.QUEUED for t in sampling) == 3
+    finally:
+        release_sample.set()
+        master.shutdown()
 
 
 def test_a_failed_sampling_task_blocks_estimation(truth, monkeypatch):
