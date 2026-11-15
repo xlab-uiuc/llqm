@@ -1,8 +1,8 @@
 # LLQM: Low-Level Quantum Machine
 
 <p align="center">
-  <img src="assets/llqm-logo.svg#gh-light-mode-only" alt="LLQM — Continuous Profiling &amp; Optimization" width="400">
-  <img src="assets/llqm-logo-dark.svg#gh-dark-mode-only" alt="LLQM — Continuous Profiling &amp; Optimization" width="400">
+  <img src="assets/llqm-logo.svg#gh-light-mode-only" alt="LLQM — Continuous Profiling & Optimization" width="400">
+  <img src="assets/llqm-logo-dark.svg#gh-dark-mode-only" alt="LLQM — Continuous Profiling & Optimization" width="400">
 </p>
 
 [![Tests](https://github.com/xlab-uiuc/llqm/actions/workflows/ci.yml/badge.svg)](https://github.com/xlab-uiuc/llqm/actions/workflows/ci.yml)
@@ -18,38 +18,26 @@ building algorithms without the need of understanding the underlying workflows a
 Since LLQM connects each execution to its inputs, outputs, configuration, backends, and resource evidences, it supports comparing diverse algorithmic implementations and studying how qubit layouts, configurations, and calibrations affect quality and cost.
 
 LLQM currently supports the following features:
-- Frontend-Agnostic user-interface:
-  - input circuit with fidelity and resource constraints, technique and hardware preferences.
-  - different frontend adapters: [OpenQASM](https://openqasm.com/), [Qiskit](https://www.ibm.com/quantum/qiskit).
-  - application circuit generator
-- Classifier:
-  - workload classification and optimization decision filters
-- LLQM Profiler:
-  - Telemetry collector (mapped with QPU calibration data): per-pipeline and per-algorithmic phase CPU/GPU/QPU and memory usage.
-  - (Resource cost, result-fidelity) models: cost-quality models created and refined from profiles collected over time.
-- Pre-processing:
-  - Efficient qubit-layout selection.
-  - Efficient QEM algorithm, implementation and configuration selection.
-  - Task decomposition
-    - Creating hardware-aware dynamic typed-task directed-acyclic graph.
-  - Resource Estimator and provisioner.
-- Scheduling and Execution:
-  - Typed task queues: cpu, gpu, qpu
-  - Drift / Staleness gate: maintain validity + quality of qubit-layouts and dependent computation and artifacts.
-  - Configurable scheduling policy planner
-- Backend/Orchestrator-Agnostic execution interface:
-  - Tasks sent to arbitrary backends/orchestrators: [IBM Quantum](https://www.ibm.com/quantum), HPC backends, [QFw](https://github.com/openQSE/QFw), local backends, [Aer](https://qiskit.github.io/qiskit-aer/) simulator.
-- Result post-processing:
-  - Result aggregation and fidelity estimation
-  - Re-execution with pipeline optimization if fidelity constraint not met.
-- Algorithms and applications:
-  - Quantum error mitigation (QEM) - [ZNE](https://arxiv.org/abs/1612.02058), [PEC](https://arxiv.org/abs/2201.09866), [PNA](https://arxiv.org/abs/2606.20441).
-  - Sample-based quantum diagonalization ([SQD](https://arxiv.org/abs/2405.05068)).
+
+- **Frontend-agnostic interface:** Input circuits with fidelity and resource constraints, technique and hardware preferences; [OpenQASM](https://openqasm.com/) and [Qiskit](https://www.ibm.com/quantum/qiskit) adapters; and application circuit generation.
+- **Classification:** Workload classification and optimization decision filters.
+- **Profiling:** Per-pipeline and per-algorithmic-phase CPU/GPU/QPU and memory telemetry correlated with QPU calibration data, task and continuation observations, and resource evidence labels. Resource-cost and result-fidelity models are created and refined from profiles collected over time.
+- **Pre-processing:** Efficient qubit-layout scoring and selection, and QEM algorithm, implementation, and configuration selection using explicit preferences and measured configuration models. Task decomposition creates hardware-aware, dynamic directed acyclic graphs of typed tasks, with resource estimation and provisioning.
+- **Scheduling and execution:** Typed CPU/GPU/QPU task queues, configurable planner scheduling policies, and a drift/staleness gate that refreshes hardware-dependent work to maintain the validity and quality of qubit layouts, dependent computations, and artifacts.
+- **Backend- and orchestrator-agnostic execution:** Tasks sent to arbitrary backends and orchestrators, including [IBM Quantum](https://www.ibm.com/quantum), HPC backends, [QFw](https://github.com/openQSE/QFw), local and process-isolated CPU execution, and noiseless or noisy [Aer](https://qiskit.github.io/qiskit-aer/) simulation.
+- **Result post-processing:** Result aggregation, fidelity estimation, reference-based quality metrics, and re-execution with pipeline optimization when fidelity constraints are not met.
+- **Algorithms and applications:** Unmitigated sampling and observable estimation; quantum error mitigation (QEM) with [ZNE](https://arxiv.org/abs/1612.02058), [PEC](https://arxiv.org/abs/2201.09866), and [PNA](https://arxiv.org/abs/2606.20441) pre- and post-processing variants; and sample-based quantum diagonalization ([SQD](https://arxiv.org/abs/2405.05068)).
+- **Experiments:** Configuration sweeps, independent repetitions, result exports, and telemetry summaries.
 
 ### Architecture
 
-The [architecture guide](docs/architecture.md) explains the internal responsibilities. Classification and general quality prediction are research extensions, not automatic behavior promised by this diagram.
+<p align="center">
+  <a href="assets/llqm-main-figure.jpg">
+    <img src="assets/llqm-main-figure.jpg" alt="LLQM architecture showing workload classification, profiling, pre-processing, task queues, execution, post-processing, and optimization feedback loops" width="900">
+  </a>
+</p>
 
+The [architecture guide](docs/architecture.md) explains the framework's structure and internal responsibilities.
 
 ## Five-minute local example
 
@@ -70,7 +58,6 @@ Total shots: 1024
 
 The counts should add to 1024; individual counts fluctuate. This uses a noiseless local simulator and needs no credentials. Completion without a quality target does not claim measured fidelity.
 
-
 ## Installation
 
 Use Python 3.12 on Linux for the initially validated development setup. Broader platform support has not yet been established.
@@ -85,37 +72,23 @@ python -m pip install -e .
 
 The default installation provides local Qiskit/Aer execution. Select integrations as needed:
 
-| Install                                           | Enables                                      |
-| ------------------------------------------------- | -------------------------------------------- |
-| `python -m pip install -e '.[mitiq]'`             | Mitiq ZNE and PEC                            |
-| `python -m pip install -e '.[pna]'`               | PNA propagation                              |
-| `python -m pip install -e '.[sqd]'`               | SQD solver                                   |
-| `python -m pip install -e '.[twirling]'`          | Samplomatic twirling                         |
-| `python -m pip install -e '.[ibm]'`               | Fake IBM QPU devices and Qiskit Runtime integration |
-| `python -m pip install -e '.[telemetry,qasm3]'`   | psutil telemetry and OpenQASM 3 import       |
-| `python -m pip install -e '.[all,dev]'`           | All integrations and contributor tools       |
+| Install                                           | Enables                                             |
+| ------------------------------------------------- | --------------------------------------------------- |
+| `python -m pip install -e '.[mitiq]'`           | Mitiq ZNE and PEC                                   |
+| `python -m pip install -e '.[pna]'`             | PNA propagation                                     |
+| `python -m pip install -e '.[sqd]'`             | SQD solver                                          |
+| `python -m pip install -e '.[twirling]'`        | Samplomatic twirling                                |
+| `python -m pip install -e '.[ibm]'`             | Fake IBM QPU devices and Qiskit Runtime integration |
+| `python -m pip install -e '.[telemetry,qasm3]'` | psutil telemetry and OpenQASM 3 import              |
+| `python -m pip install -e '.[all,dev]'`         | All integrations and contributor tools              |
 
 Extras can be combined. Fake-device mitigation examples generally need `qiskit` plus the selected technique extra. Installing an integration does not submit hardware jobs. `requirements.txt` retains the legacy environment snapshot; it is not the default installation specification.
-
-## Supported capabilities
-
-| Area         | Current scope                                                                             |
-| ------------ | ----------------------------------------------------------------------------------------- |
-| Inputs       | Qiskit circuits and OpenQASM; explicit mirror benchmarks and Trotter workloads            |
-| Execution    | Local CPU, process-isolated CPU, noiseless/noisy Aer, IBM adapter                         |
-| Applications | Unmitigated sampling/estimation, ZNE, PEC, PNA pre/post variants, SQD                     |
-| Decisions    | Explicit selections, layout scoring, measured configuration models, drift refresh         |
-| Evidence     | Task/continuation observations, resource evidence labels, reference-based quality metrics |
-| Experiments  | Configuration sweeps, independent repetitions, exports and telemetry summaries            |
-
-Support depends on the technique/backend combination. Read the [running guide](docs/running-llqm.md) for options and the [validation matrix](qem_profiler/docs/parity-progress.md) for limitations. Unknown resource measurements remain unknown; see [budget accounting and completion policy](docs/job-context-design.md#budget-accounting-and-attempts) before relying on hard-limit guarantees.
 
 ## Documentation
 
 - [Documentation outline and sample tutorial](docs/documentation-example.md)
 - [Running LLQM](docs/running-llqm.md)
 - [Examples](examples/README.md)
-- [Migrating qem_profiler workflows](qem_profiler/docs/migration-guide.md)
 - [Architecture](docs/architecture.md) and [JobContext design](docs/job-context-design.md)
 - [Release process](docs/releasing.md)
 

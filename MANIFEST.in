@@ -1,5 +1,5 @@
 include LICENSE README.md CONTRIBUTING.md CHANGELOG.md
-recursive-include assets *.svg
+recursive-include assets *.svg *.jpg
 recursive-include docs *.md
 recursive-include qem_profiler/docs *.md
 recursive-include examples *.py *.qasm *.toml *.md
