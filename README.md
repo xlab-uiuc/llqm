@@ -67,22 +67,10 @@ git clone https://github.com/xlab-uiuc/llqm.git
 cd llqm
 python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e .
+python -m pip install -r requirements.txt
 ```
 
-The default installation provides local Qiskit/Aer execution. Select integrations as needed:
-
-| Install                                           | Enables                                             |
-| ------------------------------------------------- | --------------------------------------------------- |
-| `python -m pip install -e '.[mitiq]'`           | Mitiq ZNE and PEC                                   |
-| `python -m pip install -e '.[pna]'`             | PNA propagation                                     |
-| `python -m pip install -e '.[sqd]'`             | SQD solver                                          |
-| `python -m pip install -e '.[twirling]'`        | Samplomatic twirling                                |
-| `python -m pip install -e '.[ibm]'`             | Fake IBM QPU devices and Qiskit Runtime integration |
-| `python -m pip install -e '.[telemetry,qasm3]'` | psutil telemetry and OpenQASM 3 import              |
-| `python -m pip install -e '.[all,dev]'`         | All integrations and contributor tools              |
-
-Extras can be combined. Fake-device mitigation examples generally need `qiskit` plus the selected technique extra. Installing an integration does not submit hardware jobs. `requirements.txt` retains the legacy environment snapshot; it is not the default installation specification.
+This installs LLQM from the checkout along with the dependencies listed in `requirements.txt`, making the `llqm` command available.
 
 ## Documentation
 
