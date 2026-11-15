@@ -1,12 +1,18 @@
-# LLQM: Low-Level Quantum Machine
-
 <p align="center">
   <img src="assets/llqm-logo.svg#gh-light-mode-only" alt="LLQM — Continuous Profiling & Optimization" width="400">
   <img src="assets/llqm-logo-dark.svg#gh-dark-mode-only" alt="LLQM — Continuous Profiling & Optimization" width="400">
 </p>
 
-[![Tests](https://github.com/xlab-uiuc/llqm/actions/workflows/ci.yml/badge.svg)](https://github.com/xlab-uiuc/llqm/actions/workflows/ci.yml)
-[![License: Apache 2.0](<https://img.shields.io/badge/license-Apache%202.0-blue.svg>)](LICENSE)
+<h1 align="center">Low-Level Quantum Machine</h1>
+
+<p align="center">
+  <a href="https://github.com/xlab-uiuc/llqm/actions/workflows/ci.yml">
+    <img src="https://github.com/xlab-uiuc/llqm/actions/workflows/ci.yml/badge.svg" alt="Tests">
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License: Apache 2.0">
+  </a>
+</p>
 
 ## Overview
 
