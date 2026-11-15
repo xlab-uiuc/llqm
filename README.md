@@ -46,21 +46,30 @@ LLQM currently supports the following features:
   - Quantum error mitigation (QEM) - [ZNE](https://arxiv.org/abs/1612.02058), [PEC](https://arxiv.org/abs/2201.09866), [PNA](https://arxiv.org/abs/2606.20441).
   - Sample-based quantum diagonalization ([SQD](https://arxiv.org/abs/2405.05068)).
 
-### How it works
-
-```mermaid
-flowchart LR
-    Input[Qiskit / OpenQASM] --> Job[Application and job]
-    Job --> Plan[Select and prepare work]
-    Plan --> Execute[Classical / quantum execution]
-    Execute --> Results[Collect and assess results]
-    Results --> Output[Output and provenance]
-    Results --> Plan
-    Results -. observations .-> Profile[Profiler]
-    Profile -. informs decisions .-> Plan
-```
+### Architecture
 
 The [architecture guide](docs/architecture.md) explains the internal responsibilities. Classification and general quality prediction are research extensions, not automatic behavior promised by this diagram.
+
+
+## Five-minute local example
+
+From the repository root:
+
+```sh
+llqm run examples/circuits/bell.qasm --shots 1024 --seed 7
+python examples/quickstart.py
+```
+
+The CLI prints a JSON job summary. The Python example prints a compact summary resembling:
+
+```text
+Status: completed
+Counts: {'00': ..., '11': ...}
+Total shots: 1024
+```
+
+The counts should add to 1024; individual counts fluctuate. This uses a noiseless local simulator and needs no credentials. Completion without a quality target does not claim measured fidelity.
+
 
 ## Installation
 
@@ -87,25 +96,6 @@ The default installation provides local Qiskit/Aer execution. Select integration
 | `python -m pip install -e '.[all,dev]'`           | All integrations and contributor tools       |
 
 Extras can be combined. Fake-device mitigation examples generally need `qiskit` plus the selected technique extra. Installing an integration does not submit hardware jobs. `requirements.txt` retains the legacy environment snapshot; it is not the default installation specification.
-
-## Five-minute local example
-
-From the repository root:
-
-```sh
-llqm run examples/circuits/bell.qasm --shots 1024 --seed 7
-python examples/quickstart.py
-```
-
-The CLI prints a JSON job summary. The Python example prints a compact summary resembling:
-
-```text
-Status: completed
-Counts: {'00': ..., '11': ...}
-Total shots: 1024
-```
-
-The counts should add to 1024; individual counts fluctuate. This uses a noiseless local simulator and needs no credentials. Completion without a quality target does not claim measured fidelity.
 
 ## Supported capabilities
 
