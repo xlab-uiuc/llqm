@@ -12,8 +12,6 @@ source .venv/bin/activate
 python -m pip install -e '.[all,dev]'
 ```
 
-The workspace's `.python-version` may refer to a maintainer's local pyenv environment; contributors can use the explicit interpreter above. It is not an installation prerequisite.
-
 ## Run checks
 
 ```sh
@@ -26,7 +24,7 @@ python -m build
 python -m twine check dist/*
 ```
 
-CI uses mocked IBM responses and local Aer execution. Do not add tests that contact IBM services or submit hardware jobs to the ordinary suite. Platform-specific telemetry should report unavailable evidence or skip its hardware-dependent check when the required tool/device is absent.
+CI uses mocked Qiskit responses and local Aer execution. Do not add tests that use Qiskit api-key or submit hardware jobs to the ordinary suite. Platform-specific telemetry should report unavailable evidence or skip its hardware-dependent check when the required tool/device is absent.
 
 ## Code and tests
 

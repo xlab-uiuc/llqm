@@ -50,15 +50,15 @@ The default installation provides local Qiskit/Aer execution. Select integration
 
 | Install                                           | Enables                                      |
 | ------------------------------------------------- | -------------------------------------------- |
-| `python -m pip install -e '.[mitiq]'`           | Mitiq ZNE and PEC                            |
-| `python -m pip install -e '.[pna]'`             | PNA propagation                              |
-| `python -m pip install -e '.[sqd]'`             | SQD solver                                   |
-| `python -m pip install -e '.[twirling]'`        | Samplomatic twirling                         |
-| `python -m pip install -e '.[ibm]'`             | Fake IBM devices and IBM Runtime integration |
-| `python -m pip install -e '.[telemetry,qasm3]'` | psutil telemetry and OpenQASM 3 import       |
-| `python -m pip install -e '.[all,dev]'`         | All integrations and contributor tools       |
+| `python -m pip install -e '.[mitiq]'`             | Mitiq ZNE and PEC                            |
+| `python -m pip install -e '.[pna]'`               | PNA propagation                              |
+| `python -m pip install -e '.[sqd]'`               | SQD solver                                   |
+| `python -m pip install -e '.[twirling]'`          | Samplomatic twirling                         |
+| `python -m pip install -e '.[ibm]'`               | Fake IBM QPU devices and Qiskit Runtime integration |
+| `python -m pip install -e '.[telemetry,qasm3]'`   | psutil telemetry and OpenQASM 3 import       |
+| `python -m pip install -e '.[all,dev]'`           | All integrations and contributor tools       |
 
-Extras can be combined. Fake-device mitigation examples generally need `ibm` plus the selected technique extra. Installing an integration does not submit hardware jobs. `requirements.txt` retains the legacy environment snapshot; it is not the default installation specification.
+Extras can be combined. Fake-device mitigation examples generally need `qiskit` plus the selected technique extra. Installing an integration does not submit hardware jobs. `requirements.txt` retains the legacy environment snapshot; it is not the default installation specification.
 
 ## Five-minute local example
 
@@ -101,12 +101,6 @@ Support depends on the technique/backend combination. Read the [running guide](d
 - [Architecture](docs/architecture.md) and [JobContext design](docs/job-context-design.md)
 - [Release process](docs/releasing.md)
 
-## Research and reproducibility
-
-Record the LLQM version/commit, dependency versions, seeds, backend, calibration basis, and experiment configuration alongside results. A mirror-observable quality score is a benchmark proxy, not a general quantum-state fidelity measurement.
-
-**To complete:** add public paper/preprint links and an archived reproducibility package. Development references in `papers/` can be local symlinks and are not prerequisites for using LLQM.
-
 ## Development and contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks, and extension expectations. Architecture changes should be discussed in an issue before broad implementation.
@@ -115,16 +109,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks, and extension expectat
 
 LLQM is research software under active development; interfaces may change before 1.0. The `qem_profiler` directory is the legacy implementation and comparison reference.
 
-**To complete:** agree the first public release scope, supported platform matrix, and maintenance expectations.
-
-## Citation
-
-**To complete:** confirm the software author list, preferred paper, release date, and archival identifier before adding `CITATION.cff`. Until then, identify the repository URL and exact commit in reproducibility records; no DOI or publication metadata is implied.
-
 ## License
 
-LLQM is licensed under the [Apache License 2.0](LICENSE). Optional dependencies retain their own licenses.
-
-## Acknowledgments
-
-**To complete:** acknowledge contributors, institutions, funding, and upstream projects. LLQM integrates Qiskit/Aer and optional algorithm and profiling libraries; retain applicable notices when migrating their code.
+LLQM is licensed under the [Apache License 2.0](LICENSE).
