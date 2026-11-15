@@ -38,6 +38,8 @@ CI uses mocked IBM responses and local Aer execution. Do not add tests that cont
 
 The initial Ruff gate checks syntax and selected correctness errors across the code. Formatting is enforced on the new example/check scripts; a project-wide formatting migration should be a separate change, not mixed into algorithm work.
 
+`scripts/check_docs.py` discovers root Markdown files and documents under `docs`, `examples`, `.github`, and `qem_profiler/docs`, including untracked files. It checks local Markdown destinations and HTML image sources, including both README logo variants. It does not check external URLs or heading anchors. Update relative links when moving documents; archived plans live in `docs/archive` and legacy migration/parity notes in `qem_profiler/docs`.
+
 ## Propose a change
 
 For a bug, include the LLQM commit/version, Python and dependency versions, a small local reproducer, and expected versus actual behavior. Remove credentials and private provider data from logs.

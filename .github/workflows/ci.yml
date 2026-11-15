@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e '.[dev]'
+      - run: python -m ruff check llqm tests scripts/check_docs.py examples/quickstart.py
+      - run: python -m ruff format --check scripts/check_docs.py examples/quickstart.py
+      - run: python scripts/check_docs.py
+
+  offline-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      QISKIT_PARALLEL: 'FALSE'
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e '.[all,test]'
+      - run: python -m pip check
+      # IBM tests use mocks; no service credentials are supplied to CI.
+      - run: python -m pytest -q
+      - run: llqm experiment examples/experiments/quickstart.toml --output-dir out/quickstart
+
+  distributions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install build twine
+      - run: python -m build
+      - run: python -m twine check dist/*
+      - name: Test installed distributions outside the checkout
+        shell: bash
+        run: |
+          cp -R examples "$RUNNER_TEMP/llqm-examples"
+          for artifact in "$GITHUB_WORKSPACE"/dist/*; do
+            env_dir=$(mktemp -d "$RUNNER_TEMP/llqm-install-XXXXXX")
+            python -m venv "$env_dir"
+            "$env_dir/bin/python" -m pip install "$artifact"
+            "$env_dir/bin/python" -m pip check
+            cd "$RUNNER_TEMP"
+            "$env_dir/bin/python" "$RUNNER_TEMP/llqm-examples/quickstart.py"
+            "$env_dir/bin/llqm" --help
+          done

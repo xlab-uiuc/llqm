@@ -4,7 +4,7 @@ LLQM runs a quantum program through its task, result, and continuation path: a f
 
 Install from the repository root with `python -m pip install -e .` for local Qiskit/Aer execution, or `python -m pip install -e '.[all]'` for the integrations used throughout this guide. Dependencies and individual extras are declared in `pyproject.toml`; `requirements.txt` retains the legacy environment snapshot. See [installation](../README.md#installation). The commands below also work as `python -m llqm ...`.
 
-For a small example independent of legacy fixtures, start with [the Bell quickstart](../examples/README.md). Larger examples below use research fixtures from the checkout. See [known issues](known-issues.md) before relying on experiment configuration or strict budget guarantees.
+For a small example independent of legacy fixtures, start with [the Bell quickstart](../examples/README.md). Larger examples below use research fixtures from the checkout. See [current limitations](#limitations) before relying on experiment configuration or strict budget guarantees.
 
 ## Quick start
 
@@ -137,7 +137,7 @@ The Profiler (`profiler/profile.py`) records one JSON observation per task resul
 
 ## Experiments
 
-`llqm experiment SPEC` runs a specification (see `llqm/experiments/runner.py` and `examples/experiments/`): workloads (QASM files or Trotter circuits, explicit mirroring, references, targets) times runs (technique, backend, options, `grid` sweeps, `layout`, `model` building, `drift` injection, `max_refreshes`), each repeated as independent jobs with derived seeds. Outputs: per-run JSON summaries, `summary.csv`/`summary.json` (values, references, scores, shots, QPU tasks, quantum and classical time, per-stage execution time), `observations.jsonl`, configuration models, and telemetry. The [migration guide](migration-guide.md) maps the legacy experiment scripts to specifications.
+`llqm experiment SPEC` runs a specification (see `llqm/experiments/runner.py` and `examples/experiments/`): workloads (QASM files or Trotter circuits, explicit mirroring, references, targets) times runs (technique, backend, options, `grid` sweeps, `layout`, `model` building, `drift` injection, `max_refreshes`), each repeated as independent jobs with derived seeds. Outputs: per-run JSON summaries, `summary.csv`/`summary.json` (values, references, scores, shots, QPU tasks, quantum and classical time, per-stage execution time), `observations.jsonl`, configuration models, and telemetry. The [migration guide](../qem_profiler/docs/migration-guide.md) maps the legacy experiment scripts to specifications.
 
 ## Tests
 
@@ -146,7 +146,7 @@ python -m pytest            # whole suite (offline: local CPU, Aer, fake devices
 python -m pytest -m aer     # only the end-to-end Aer runs
 ```
 
-No test submits hardware jobs or needs credentials. Live IBM hardware validation is pending (see [parity-progress.md](parity-progress.md)).
+No test submits hardware jobs or needs credentials. Live IBM hardware validation is pending (see [capability and validation report](../qem_profiler/docs/parity-progress.md)).
 
 ## Changes to core contracts
 
@@ -159,8 +159,12 @@ Earlier milestone changes (candidate submission, staged artifact IDs, `finalize(
 5. `TechniqueContext.calibration_snapshot_id` and `initial_layout`; `Technique.planned_shots(application)`.
 6. An observed budget overrun found at dispatch or claim time fails the job; a projected one is infeasible.
 
-## Limitations (known issues to fix)
+## Limitations
 
+- Experiment workloads currently forward only `fidelity_target` and `shot_budget` into application constraints; supplied time and memory limits are silently omitted by the experiment runner.
+- Experiment configuration models currently record `layout=None`. Combining `model` with explicit layout selection, as in `end_to_end.toml`, can fail with `configuration model basis does not match this job: layout`. The runner also ignores a supplied `model.tolerance` and selection uses the default 0.01.
+- The drift-injection timer is not cancelled when a job finishes. A long delay can recalibrate the backend after completion, so `drift_applied_at` alone does not show that the job experienced drift.
+- Completion currently permits uncertain budget evidence and states the uncertainty in the outcome reason. An observed overrun still fails the job; see [JobContext's accounting policy](job-context-design.md#budget-accounting-and-attempts).
 - PEC and PNA use calibration-derived noise models; the IBM adapter offers a noise-learner task, but scheduling it inside PEC/PNA (learned models) is not implemented and is rejected at admission.
 - Drift recovery refreshes the whole attempt; all of a job's work is planned against the calibration, so no part of it is reused after a refresh.
 - Each QPU task is one provider job with one circuit, so multi-basis techniques submit more jobs than the legacy single-job PNA (post) variant.

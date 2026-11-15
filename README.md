@@ -1,4 +1,4 @@
-# LLQM — Low-Level Quantum Machine
+# LLQM: Low-Level Quantum Machine
 
 <p align="center">
   <picture>
@@ -19,7 +19,7 @@ LLQM connects each execution to its inputs, outputs, configuration, backend, and
 
 ### What can I run today?
 
-Run local sampling and observable estimation on Qiskit Aer, explore noisy-device simulations, and execute ZNE, PEC, PNA, and SQD workflows. IBM integrations have offline tests; live-hardware validation remains pending. Some legacy profiling and learned-noise workflows are still incomplete. See the [capability status](docs/parity-progress.md) and [known issues](docs/known-issues.md).
+Run local sampling and observable estimation on Qiskit Aer, explore noisy-device simulations, and execute ZNE, PEC, PNA, and SQD workflows. IBM integrations have offline tests; live-hardware validation remains pending. Some legacy profiling and learned-noise workflows are still incomplete. See the [capability status](qem_profiler/docs/parity-progress.md) and [current limitations](docs/running-llqm.md#limitations).
 
 ### How it works
 
@@ -35,7 +35,7 @@ flowchart LR
     Profile -. informs decisions .-> Plan
 ```
 
-The [architecture guide](docs/architectural_plan.md) explains the internal responsibilities. Classification and general quality prediction are research extensions, not automatic behavior promised by this diagram.
+The [architecture guide](docs/architecture.md) explains the internal responsibilities. Classification and general quality prediction are research extensions, not automatic behavior promised by this diagram.
 
 ## Installation
 
@@ -93,15 +93,15 @@ The counts should add to 1024; individual counts fluctuate. This uses a noiseles
 | Evidence     | Task/continuation observations, resource evidence labels, reference-based quality metrics |
 | Experiments  | Configuration sweeps, independent repetitions, exports and telemetry summaries            |
 
-Support depends on the technique/backend combination. Read the [running guide](docs/running-llqm.md) for options and the [validation matrix](docs/parity-progress.md) for limitations. Unknown resource measurements remain unknown; see the budget-policy issue before relying on hard-limit guarantees.
+Support depends on the technique/backend combination. Read the [running guide](docs/running-llqm.md) for options and the [validation matrix](qem_profiler/docs/parity-progress.md) for limitations. Unknown resource measurements remain unknown; see [budget accounting and completion policy](docs/job-context-design.md#budget-accounting-and-attempts) before relying on hard-limit guarantees.
 
 ## Documentation
 
 - [Documentation outline and sample tutorial](docs/documentation-example.md)
 - [Running LLQM](docs/running-llqm.md)
 - [Examples](examples/README.md)
-- [Migrating qem_profiler workflows](docs/migration-guide.md)
-- [Architecture](docs/architectural_plan.md) and [JobContext design](docs/job-context-design.md)
+- [Migrating qem_profiler workflows](qem_profiler/docs/migration-guide.md)
+- [Architecture](docs/architecture.md) and [JobContext design](docs/job-context-design.md)
 - [Release process](docs/releasing.md)
 
 ## Research and reproducibility

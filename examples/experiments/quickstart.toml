@@ -1,0 +1,13 @@
+name = "bell_estimation"
+repetitions = 1
+seed = 7
+
+[[workloads]]
+qasm = "examples/circuits/bell.qasm"
+observable = "average_z"
+
+[[runs]]
+label = "unmitigated"
+technique = "unmitigated"
+backend = "aer"
+options = { shots = 1024 }

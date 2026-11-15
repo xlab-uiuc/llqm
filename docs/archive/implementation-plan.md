@@ -1,6 +1,8 @@
 # LLQM implementation plan: qem_profiler parity
 
-Status: reviewed on 2026-11-14 against the LLQM code, `qem_profiler/src`, and the legacy experiment scripts. Corrections are listed under [Review findings and corrections](#review-findings-and-corrections), and progress is tracked in [parity-progress.md](parity-progress.md). This plan defines implementation increments; it does not change the agreed architecture or authorize hardware experiments.
+**Archived implementation plan.** This preserves the migration plan and its original starting point; it is not a description of the current implementation. Use the [running guide](../running-llqm.md) for current behavior.
+
+Status: reviewed on 2026-11-14 against the LLQM code, `qem_profiler/src`, and the legacy experiment scripts. Corrections are listed under [Review findings and corrections](#review-findings-and-corrections), and progress is tracked in [parity-progress.md](../../qem_profiler/docs/parity-progress.md). This plan defines implementation increments; it does not change the agreed architecture or authorize hardware experiments.
 
 ## Objective and references
 
@@ -8,12 +10,14 @@ Make LLQM capable of running the implemented workloads, mitigation workflows, pr
 
 The main references are:
 
-- [Architectural plan](architectural_plan.md): modules, ownership, and control flow.
-- [JobContext design](job-context-design.md): lifecycle, fan-in, supersession, accounting, and recovery.
-- [LLQM paper](../papers/llqm-prep/sections/4-design.tex) and [slides](../papers/llqm_project_slides_files.pdf): profiling-driven decisions and typed tasks.
-- [QEM paper](../papers/qem-prep/sections/design.tex) and [methodology](../papers/qem-prep/sections/methodology.tex): characterization workflows and evaluation context.
-- [Current running guide](running-llqm.md): the implemented baseline and its limitations.
+- [Architecture](../architecture.md): modules, ownership, and control flow.
+- [JobContext design](../job-context-design.md): lifecycle, fan-in, supersession, accounting, and recovery.
+- LLQM paper (`papers/llqm-prep/sections/4-design.tex`) and slides (`papers/llqm_project_slides_files.pdf`): profiling-driven decisions and typed tasks.
+- QEM paper (`papers/qem-prep/sections/design.tex`) and methodology (`papers/qem-prep/sections/methodology.tex`): characterization workflows and evaluation context.
+- [Current running guide](../running-llqm.md): the implemented baseline and its limitations.
 - `qem_profiler/src` and `qem_profiler/scripts`: reusable algorithms, collectors, and experiment behavior. These are references to inspect, not correctness specifications.
+
+The `papers/` paths above are repository-root development references that may require local paper checkouts; they are not public documentation links or prerequisites for running LLQM.
 
 Parity means supported behavior and comparable scientific results. It does not require preserving legacy class names, orchestration, file formats, or known inaccuracies. Runtime code under `llqm` should not import `qem_profiler`.
 
@@ -103,7 +107,7 @@ The capability map above was checked against the legacy implementations and the 
 
 ## Capability checklist
 
-Status values: **implemented** (code and acceptance test pass), **pending hardware** (implemented, mock-tested, live run not performed), **replaced** (behavior deliberately changed, see corrections), **not required** (legacy stub/broken), **todo**. The current status of each row is kept in [parity-progress.md](parity-progress.md).
+Status values: **implemented** (code and acceptance test pass), **pending hardware** (implemented, mock-tested, live run not performed), **replaced** (behavior deliberately changed, see corrections), **not required** (legacy stub/broken), **todo**. The current status of each row is kept in [parity-progress.md](../../qem_profiler/docs/parity-progress.md).
 
 | # | Legacy capability (source) | Legacy state | LLQM destination | Acceptance check |
 | --- | --- | --- | --- | --- |

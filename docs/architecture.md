@@ -1,5 +1,7 @@
 # Structure and objects
 
+This architectural reference includes implemented components and planned capabilities. See [Running LLQM](running-llqm.md) for currently supported behavior and [JobContext design](job-context-design.md) for the implemented lifecycle contracts.
+
 We'll first list out the classes/objects/abstractions building LLQM, then we'll talk about the Control Flow.
 
 ## Classes and Abstractions

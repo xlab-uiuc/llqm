@@ -1,8 +1,8 @@
 # qem_profiler parity: progress record
 
-This file records what has been completed, what remains, and the validation results for each increment of the [implementation plan](implementation-plan.md). Row numbers refer to the plan's [capability checklist](implementation-plan.md#capability-checklist).
+This file records what has been completed, what remains, and the validation results for each increment of the [implementation plan](../../docs/archive/implementation-plan.md). Row numbers refer to the plan's [capability checklist](../../docs/archive/implementation-plan.md#capability-checklist).
 
-The increment labels below record implementation progress, not full parity or hardware certification. The remaining gaps at the end of this file still apply. Additional review findings are tracked in [known issues](known-issues.md).
+The increment labels below record implementation progress, not full parity or hardware certification. The remaining gaps at the end of this file still apply. See [current runtime limitations](../../docs/running-llqm.md#limitations) for later review findings and the [issue tracker](https://github.com/xlab-uiuc/llqm/issues) for follow-up work.
 
 ## Increment status
 
@@ -71,10 +71,10 @@ Status: **validated** (implemented, tested offline), **pending hardware** (imple
 | 35 | SQD | replaced (computed energies) | `--technique sqd --observable ...` | `tests/techniques/test_sqd.py` |
 | 36 | Patch growth, routed scoring | validated | `select_layout(program, target=..., strategy="esp_best")` | `test_layout.py` |
 | 37 | Layout decision with overhead cap | validated | `--layout esp_best --layout-options '{"max_log10_gamma": 4}'` | `tests/integration/test_decisions_and_drift.py` |
-| 38 | Cost-quality model and selection | validated | `model = {...}` run, `master.run(app, configuration_model=model)` | `test_decisions_and_drift.py`, `tests/experiments/test_runner.py` |
-| 39 | Configuration matrix | validated (calibration replay not ported) | `llqm experiment examples/experiments/configuration_matrix.toml` | runner tests; full matrix not run here (long) |
-| 40 | Freshness experiment | replaced (stale evidence never used) | `drift = {after_s = 100, error_scale = 1.3}` | `test_decisions_and_drift.py` (refresh before dispatch, after execution, bounded) |
-| 41 | End-to-end comparison | validated (small); full run pending time | `llqm experiment examples/experiments/end_to_end.toml` | runner tests |
+| 38 | Cost-quality model and selection | API tested; experiment model-layout and tolerance gaps | `model = {...}` run, `master.run(app, configuration_model=model)` | `test_decisions_and_drift.py`, `tests/experiments/test_runner.py`; see current limitations |
+| 39 | Configuration matrix | small checks passed; full matrix pending; calibration replay not ported | `llqm experiment examples/experiments/configuration_matrix.toml` | four reduced good/bad-layout runs completed; original 10-qubit workload exceeded the bounded check |
+| 40 | Freshness experiment | recovery tested; injection timing gap | `drift = {after_s = 100, error_scale = 1.3}` | `test_decisions_and_drift.py`; small injected-drift run refreshed, but the timer can fire after job completion |
+| 41 | End-to-end comparison | partial; model-selected stage fails layout compatibility | `llqm experiment examples/experiments/end_to_end.toml` | six of seven reduced runs completed; full experiment not validated |
 | 42 | Sequential vs pipelined | validated | `grid = {mode = ["pipelined", "barrier"]}` | `test_runner.py` |
 | 43 | Technique sweeps | validated | `llqm experiment examples/experiments/offline_suite.toml` | `test_runner.py`, offline suite run |
 | 44 | Independent repetitions | validated | `repetitions = 3` | `test_runner.py` (distinct jobs and seeds) |
@@ -85,6 +85,8 @@ Status: **validated** (implemented, tested offline), **pending hardware** (imple
 
 ## Remaining gaps
 
+- The experiment runner drops workload time/memory constraints, ignores `model.tolerance`, records no concrete layout on generated models, and can inject drift after job completion. See [current limitations](../../docs/running-llqm.md#limitations).
+- The latest bounded offline-suite check timed out during PEC. A reduced suite completed the other six jobs; this does not replace the earlier run record or establish a new full-suite pass.
 - Learned (NoiseLearner) noise models are not scheduled by PEC or PNA (row 33).
 - Live IBM hardware validation of rows 31, 32, 34, 47 has not been performed.
 - Calibration replay from stored properties (configuration experiment) is not ported.

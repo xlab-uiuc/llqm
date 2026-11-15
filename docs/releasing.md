@@ -6,7 +6,7 @@ Use `MAJOR.MINOR.PATCH`. Before 1.0, a minor release may change public interface
 
 The current `0.1.0` metadata is not evidence of a published PyPI release. The repository uses source-install instructions until maintainers confirm the package name, publication destination, and release ownership.
 
-The source archive includes documentation and examples. Large legacy research fixtures and locally linked papers are not bundled; use a repository checkout for the complete legacy-comparison test suite.
+The source archive includes documentation, the migration/parity notes under `qem_profiler/docs`, examples, and SVG assets. Large legacy research fixtures and locally linked papers are not bundled; use a repository checkout for the complete legacy-comparison test suite and source-code links in the documentation.
 
 ## Dependencies
 
@@ -16,7 +16,7 @@ Base dependencies cover local Qiskit/Aer execution. Extras cover Mitiq, PNA, SQD
 
 ## Before a release
 
-1. Review open correctness issues and the capability matrix. Identify exactly what is supported and what remains experimental.
+1. Review the [issue tracker](https://github.com/xlab-uiuc/llqm/issues), [current limitations](running-llqm.md#limitations), and [capability matrix](../qem_profiler/docs/parity-progress.md#capability-status). Identify exactly what is supported and what remains experimental.
 2. Confirm Apache-2.0 metadata matches `LICENSE`, and retain upstream attribution.
 3. Finalize the README, citation metadata, public paper links, and release notes.
 4. Run the complete offline suite, documentation checks, and CI. Confirm no test requires credentials.
@@ -27,6 +27,6 @@ Base dependencies cover local Qiskit/Aer execution. Extras cover Mitiq, PNA, SQD
 
 ## CI scope
 
-The proposed GitHub workflow targets Python 3.12 on Ubuntu. It checks lint, focused formatting, local documentation links, the full offline test suite, wheel/sdist builds, and a base-only installed-wheel smoke test. Broader Python/OS support should be added after compatibility work, especially for Unix-specific process telemetry.
+The [GitHub workflow](../.github/workflows/ci.yml) targets Python 3.12 on Ubuntu. It checks lint, focused formatting, local documentation and image links, the full offline test suite, the small local experiment, wheel/sdist builds, and base-only installation smoke checks for both distributions outside the checkout. The full research experiment specifications are not CI jobs. Broader Python/OS support should be added after compatibility work, especially for Unix-specific process telemetry.
 
 Hardware validation, GPU/vendor telemetry validation, PyPI publication, DOI archival, and a hosted documentation site remain separate release activities.

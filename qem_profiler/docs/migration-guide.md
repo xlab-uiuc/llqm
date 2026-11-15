@@ -2,6 +2,8 @@
 
 This guide maps each legacy experiment workflow to an LLQM command or experiment specification. LLQM runs every execution as a task of a job, so results, usage, and provenance come from the job records and profiler observations rather than from per-script JSON files. Runtime code under `llqm` does not import `qem_profiler`.
 
+Commands and code paths below assume the repository root as the working directory. See the [running guide](../../docs/running-llqm.md) and [current limitations](../../docs/running-llqm.md#limitations) for supported behavior; these workflow mappings do not establish that every full experiment has been validated.
+
 ## Concepts
 
 | Legacy | LLQM |
@@ -60,6 +62,8 @@ The good/bad layout by term budget by shots matrix is `examples/experiments/conf
 
 Differences: the model's basis must match the job (the legacy stale-model reuse after a layout change is refused), and a stale run cannot complete on stale evidence; it refreshes, or fails when `max_refreshes = 0`.
 
+Current runner limitations: the generated model records no concrete layout, so the selected-layout/model combination fails its compatibility check. The drift timer may also fire after job completion. These issues must be resolved before the supplied end-to-end specification can serve as a validated comparison of all stages.
+
 ### Profiling utilities
 
 | Legacy | LLQM |
@@ -72,7 +76,7 @@ Differences: the model's basis must match the job (the legacy stale-model reuse 
 
 ## Behavior changes
 
-The [implementation plan](implementation-plan.md#review-findings-and-corrections) lists every legacy behavior LLQM deliberately does not reproduce. The ones that change numbers when comparing with legacy results:
+The [implementation plan](../../docs/archive/implementation-plan.md#review-findings-and-corrections) lists every legacy behavior LLQM deliberately does not reproduce. The ones that change numbers when comparing with legacy results:
 
 - ZNE reports the primary extrapolation, not the one closest to the ideal value.
 - Unmitigated baseline executions are counted in shots and time.
