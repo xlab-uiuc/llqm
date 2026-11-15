@@ -127,3 +127,38 @@ def test_perf_permission_error_is_reported(fake_perf):
     assert not telemetry.collectors["perf"]["available"]
     assert "No permission" in telemetry.collectors["perf"]["reason"]
     assert all("process_tree.perf_instructions" not in sample for sample in telemetry.samples)
+
+
+class _ExitingCollector(PsutilCollector):
+    """Ends the sampler process when starting (``on="start"``) or when sampling."""
+
+    name = "exiting"
+
+    def __init__(self, on):
+        self._on = on
+
+    def start(self, pid, interval_s):
+        if self._on == "start":
+            os._exit(3)
+        return None
+
+    def sample(self):
+        os._exit(4)
+
+
+def test_a_sampler_that_dies_at_start_raises_instead_of_hanging():
+    telemetry = RunTelemetry([_ExitingCollector("start")], interval_s=0.05)
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="exited before it was ready .exit code 3"):
+        telemetry.start()
+    assert time.monotonic() - started < 30
+    telemetry.stop()  # Nothing to stop.
+
+
+def test_a_sampler_that_dies_during_the_run_reports_lost_samples():
+    with RunTelemetry([_ExitingCollector("sample")], interval_s=0.05) as telemetry:
+        time.sleep(0.3)
+    assert telemetry.samples == []
+    assert telemetry.collectors["exiting"] == {
+        "scope": "process_tree", "available": False,
+        "reason": "telemetry sampler exited during the run (exit code 4)"}

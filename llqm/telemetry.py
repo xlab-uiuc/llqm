@@ -301,14 +301,33 @@ class RunTelemetry:
         self._process = context.Process(target=_sampler, name="llqm-telemetry", daemon=True,
                                         args=(self._collectors, self._pid, self._interval, self._started, child))
         self._process.start()
-        kind, self.collectors = self._connection.recv()
+        # Only the sampler keeps its end open, so its exit reaches recv() as EOFError.
+        child.close()
+        try:
+            kind, self.collectors = self._connection.recv()
+        except EOFError:
+            self._process.join(10)
+            code = self._process.exitcode
+            self._process = None
+            raise RuntimeError(f"telemetry sampler exited before it was ready (exit code {code})") from None
 
     def stop(self) -> None:
-        """Stop sampling and collect the samples."""
+        """Stop sampling and collect the samples.
+
+        If the sampler exited during the run, its samples are lost, so every
+        collector is reported unavailable with the exit code.
+        """
         if getattr(self, "_process", None) is None:
             return
-        self._connection.send("stop")
-        kind, self.samples, self.collectors = self._connection.recv()
+        try:
+            self._connection.send("stop")
+            kind, self.samples, self.collectors = self._connection.recv()
+        except (EOFError, BrokenPipeError):
+            self._process.join(10)
+            reason = f"telemetry sampler exited during the run (exit code {self._process.exitcode})"
+            self.samples = []
+            for status in self.collectors.values():
+                status.update(available=False, reason=reason)
         self._process.join(10)
         self._process = None
 
