@@ -23,7 +23,8 @@ building algorithms without the need to understand the underlying workflows and 
 
 Since LLQM connects each execution to its inputs, outputs, configuration, backends, and resource evidence, it supports comparing diverse algorithmic implementations and studying how qubit layouts, configurations, and calibrations affect quality and cost.
 
-LLQM currently supports the following features:
+<details>
+<summary>LLQM features:</summary>
 
 - **Frontend-agnostic interface:** Input circuits with fidelity and resource constraints, technique and hardware preferences; [OpenQASM](https://openqasm.com/) and [Qiskit](https://www.ibm.com/quantum/qiskit) adapters; and application circuit generation.
 - **Classification:** Workload classification and optimization decision filters.
@@ -34,6 +35,8 @@ LLQM currently supports the following features:
 - **Result post-processing:** Result aggregation, fidelity estimation, reference-based quality metrics, and re-execution with pipeline optimization when fidelity constraints are not met.
 - **Algorithms and applications:** Unmitigated sampling and observable estimation; quantum error mitigation (QEM) with [ZNE](https://arxiv.org/abs/1612.02058), [PEC](https://arxiv.org/abs/2201.09866), and [PNA](https://arxiv.org/abs/2606.20441) pre- and post-processing variants; and sample-based quantum diagonalization ([SQD](https://arxiv.org/abs/2405.05068)).
 - **Experiments:** Configuration sweeps, independent repetitions, result exports, and telemetry summaries.
+
+</details>
 
 ### Architecture
 
