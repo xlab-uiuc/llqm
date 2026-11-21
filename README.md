@@ -3,7 +3,7 @@
   <img src="assets/llqm-logo-dark.svg#gh-dark-mode-only" alt="LLQM — Continuous Profiling & Optimization" width="400">
 </p>
 
-<h1 align="center">Low-Level Quantum Machine</h1>
+<h1 align="center">The Quantum Observability Stack</h1>
 
 <p align="center">
   <a href="https://github.com/xlab-uiuc/llqm/actions/workflows/ci.yml">
