@@ -1,61 +1,92 @@
 [build-system]
-requires = ["setuptools>=77", "wheel"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "llqm"
 version = "0.1.0"
 description = "Low-Level Quantum Machine: The Quantum Observability Stack"
+authors = [
+    { name = "Ayush Bansal", email = "ayushb6@illinois.edu" }
+]
 readme = "README.md"
 requires-python = ">=3.12"
-authors = [{ name = "Ayush Bansal" }]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
+dependencies = [
+    "qiskit>=2.3,<3",
+    "qiskit-aer>=0.17",
+    "numpy>=2"
+]
 
-# These versions match the reviewed environment; widen support after CI validation.
-dependencies = ["qiskit==2.3.1", "qiskit-aer==0.17.2", "numpy==2.2.6"]
+[project.scripts]
+llqm = "llqm.interface:main"
 
 [project.urls]
 Repository = "https://github.com/xlab-uiuc/llqm"
 Documentation = "https://github.com/xlab-uiuc/llqm/tree/main/docs"
 Issues = "https://github.com/xlab-uiuc/llqm/issues"
 
+# TODO fix these optional dependencies
 [project.optional-dependencies]
-test = ["pytest>=8"]
 # Mitiq's Qiskit conversion needs ply. Its upstream qiskit extra also pins
 # an older IBM Runtime, so declare the conversion dependency explicitly.
-mitiq = ["mitiq==1.0.0", "ply==3.11"]
-pna = ["qiskit-addon-pna==0.2.0"]
-sqd = ["qiskit-addon-sqd==0.13.1"]
-twirling = ["samplomatic==0.18.0"]
-ibm = ["qiskit-ibm-runtime==0.46.1"]
-telemetry = ["psutil==7.2.2"]
+mitiq = ["mitiq>=1.0.0", "ply>=3.11"]
+pna = ["qiskit-addon-pna>=0.2.0"]
+sqd = ["qiskit-addon-sqd>=0.13.1"]
+twirling = ["samplomatic>=0.18.0"]
+ibm = ["qiskit-ibm-runtime>=0.46.1"]
+telemetry = ["psutil>=7.2.2"]
 qasm3 = ["qiskit-qasm3-import>=0.5,<0.7"]
 all = [
-    "mitiq==1.0.0", "ply==3.11", "qiskit-addon-pna==0.2.0", "qiskit-addon-sqd==0.13.1",
-    "samplomatic==0.18.0", "qiskit-ibm-runtime==0.46.1", "psutil==7.2.2",
-    "qiskit-qasm3-import>=0.5,<0.7",
+    "llqm[mitiq]", "llqm[pna]", "llqm[sqd]",
+    "llqm[twirling]", "llqm[ibm]", "llqm[telemetry]",
+    "llqm[qasm3]"
 ]
-dev = ["pytest>=8", "ruff==0.15.6", "build>=1.2,<2", "twine>=6,<7"]
+
+[dependency-groups]
+test = ["pytest"]
+lint = ["ruff", "basedpyright"]
+release = ["build", "twine"]
+dev = [
+    { include-group = "test" },
+    { include-group = "lint" },
+    { include-group = "release" }
+]
 
 [tool.setuptools.packages.find]
-where = ["."]
-include = ["llqm", "llqm.*"]
-namespaces = false
+include = ["llqm*"]
 
-[project.scripts]
-llqm = "llqm.interface:main"
+#[tool.setuptools.package-data]
+# TODO include data files in the package distribution, e.g. for tests and docs.
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["aer: end-to-end runs on a local Qiskit Aer simulator (no credentials or network)"]
-# Spawned worker processes (process isolation, PNA propagation) import test modules by name.
-pythonpath = ["."]
 
+# basedpyright enables additional diagnostics including type checking.
+# TODO enable basedpyright.
+
+# Ruff config for the main llqm codebase.
+# TODO improve the ruff checks
 [tool.ruff]
-target-version = "py312"
 line-length = 110
 
 [tool.ruff.lint]
-# Start with correctness checks without reformatting the migrated codebase.
-select = ["E9", "F63", "F7", "F82"]
+select = [
+    "E",   # pycodestyle errors
+    "F",   # pyflakes
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "SIM", # flake8-simplify
+    "I"    # isort
+]
+ignore = [
+    "E501",  # line too long (handled by formatter)
+]
+
+# Add any per-file ignores here. For example, to ignore all errors in a file.
+#[tool.ruff.lint.per-file-ignores]
+
+[tool.ruff.format]
+docstring-code-format = true
