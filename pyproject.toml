@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "llqm"
 version = "0.1.0"
-description = "Low-Level Quantum Machine"
+description = "Low-Level Quantum Machine: The Quantum Observability Stack"
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "Ayush Bansal" }]
