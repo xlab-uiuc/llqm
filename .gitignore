@@ -1,4 +1,3 @@
-build
 papers
 *.json
 .cache
@@ -16,6 +15,5 @@ outputs*
 .pytest_cache/
 .ruff_cache/
 dist/
-out/
 htmlcov/
 .coverage
