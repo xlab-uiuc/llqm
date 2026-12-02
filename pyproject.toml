@@ -27,7 +27,6 @@ Repository = "https://github.com/xlab-uiuc/llqm"
 Documentation = "https://github.com/xlab-uiuc/llqm/tree/main/docs"
 Issues = "https://github.com/xlab-uiuc/llqm/issues"
 
-# TODO fix these optional dependencies
 [project.optional-dependencies]
 # Mitiq's Qiskit conversion needs ply. Its upstream qiskit extra also pins
 # an older IBM Runtime, so declare the conversion dependency explicitly.
@@ -58,7 +57,7 @@ dev = [
 include = ["llqm*"]
 
 #[tool.setuptools.package-data]
-# TODO include data files in the package distribution, e.g. for tests and docs.
+# Include data files in the package distribution, e.g. for tests and docs.
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -71,7 +70,6 @@ pythonVersion = "3.12"
 typeCheckingMode = "standard"
 
 # Ruff config for the main llqm codebase.
-# TODO improve the ruff checks
 [tool.ruff]
 line-length = 120
 
