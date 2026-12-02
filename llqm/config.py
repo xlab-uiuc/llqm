@@ -24,21 +24,37 @@ Classification is disabled; enabling it is rejected because no classifier
 is implemented.
 """
 
+import json
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
-import json
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 from llqm.common.types import JSONObject
 from llqm.common.validation import (
-    validate_json_object, validate_nonempty_string, validate_nonnegative_real,
+    validate_json_object,
+    validate_nonempty_string,
+    validate_nonnegative_real,
 )
 
-__all__ = ["BackendSpec", "RuntimeConfig", "load_config", "build_backends", "BACKEND_KINDS"]
+__all__ = ["BackendSpec", "RuntimeConfig", "load_config", "build_backends", "BackendKind"]
 
-BACKEND_KINDS = ("local", "process", "aer", "ibm")
+
+class BackendKind(StrEnum):
+    """The main kinds of backends LLQM can use.
+
+    TODO: Too specific!
+    These need to be more general, for example instead of
+    ``aer`` and ``ibm`` we could have ``simulator`` and ``hardware``.
+    It should not be necessary to know the vendor of the backend, only that it is real hardware.
+    """
+
+    LOCAL = "local"       # in-process CPU tasks
+    PROCESS = "process"   # process-isolated CPU tasks with per-task usage
+    AER = "aer"           # noiseless, fake-device, or explicit noise model
+    IBM = "ibm"           # IBM Quantum hardware
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -46,13 +62,13 @@ class BackendSpec:
     """One configured backend: its ID, kind, and kind-specific options."""
 
     backend_id: str
-    kind: str
+    kind: BackendKind
     options: JSONObject = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         validate_nonempty_string(self.backend_id, "backend id")
-        if self.kind not in BACKEND_KINDS:
-            raise ValueError(f"unknown backend kind {self.kind!r}; expected one of {BACKEND_KINDS}")
+        if self.kind not in BackendKind:
+            raise ValueError(f"unknown backend kind {self.kind!r}; expected one of {list(BackendKind)}")
         validate_json_object(self.options, "backend options")
         if {"token", "apikey", "api_key"} & set(self.options):
             raise ValueError("credentials must not appear in configuration; use token_env or token_file")
@@ -60,7 +76,7 @@ class BackendSpec:
 
 
 def _default_backends() -> tuple[BackendSpec, ...]:
-    return (BackendSpec(backend_id="local", kind="local"), BackendSpec(backend_id="aer", kind="aer"))
+    return (BackendSpec(backend_id="local", kind=BackendKind.LOCAL), BackendSpec(backend_id="aer", kind=BackendKind.AER))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -102,7 +118,7 @@ class RuntimeConfig:
         specs = []
         for entry in data.pop("backends", None) or [dict(id=b.backend_id, kind=b.kind) for b in _default_backends()]:
             entry = dict(entry)
-            specs.append(BackendSpec(backend_id=entry.pop("id"), kind=entry.pop("kind"), options=entry))
+            specs.append(BackendSpec(backend_id=entry.pop("id"), kind=BackendKind(entry.pop("kind")), options=entry))
         return cls(backends=tuple(specs), **data)
 
     def to_dict(self) -> JSONObject:
@@ -157,15 +173,15 @@ def build_backends(config: RuntimeConfig) -> tuple[Any, ...]:
     adapters = []
     for spec in config.backends:
         options = dict(spec.options)
-        if spec.kind == "local":
+        if spec.kind == BackendKind.LOCAL:
             from llqm.backends.local import LocalAdapter
 
             adapters.append(LocalAdapter(backend_id=spec.backend_id, **options))
-        elif spec.kind == "process":
+        elif spec.kind == BackendKind.PROCESS:
             from llqm.backends.process import ProcessAdapter
 
             adapters.append(ProcessAdapter(backend_id=spec.backend_id, **options))
-        elif spec.kind == "aer":
+        elif spec.kind == BackendKind.AER:
             from llqm.backends.ibm.aer import AerAdapter
 
             adapters.append(AerAdapter(backend_id=spec.backend_id, **options))
