@@ -7,9 +7,9 @@ for OpenQASM 3. The parsed circuit is used as the program unchanged;
 measurements, layout, and execution preparation are decided later.
 """
 
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-import re
 from typing import Any
 
 from llqm.common.types import JSONObject
@@ -54,8 +54,8 @@ class OpenQASMFrontend(FrontendAdapter):
     next to them.
     """
 
-    def convert(self, source: Any, *, name: str | None = None, hints: Hints = Hints(),
-                constraints: Constraints = Constraints(), observables: Sequence[Any] = (),
+    def convert(self, source: Any, *, name: str | None = None, hints: Hints | None = None,
+                constraints: Constraints | None = None, observables: Sequence[Any] = (),
                 parameters: dict[str, Any] | None = None,
                 metadata: JSONObject | None = None,
                 ideal_expectation_values: Sequence[float | None] = (),
@@ -65,6 +65,12 @@ class OpenQASMFrontend(FrontendAdapter):
         Observables are converted as in ``QiskitFrontend``; references are
         passed through unchanged.
         """
+
+        if hints is None:
+            hints = Hints()
+        if constraints is None:
+            constraints = Constraints()
+
         text, path = self._read(source)
         version = self._version(text)
         circuit = self._parse(text, version, path)

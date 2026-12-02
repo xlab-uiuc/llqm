@@ -21,8 +21,8 @@ class FrontendAdapter(ABC):
     """Convert one input type into an Application."""
 
     @abstractmethod
-    def convert(self, source: Any, *, name: str | None = None, hints: Hints = Hints(),
-                constraints: Constraints = Constraints(), observables: Sequence[Any] = (),
+    def convert(self, source: Any, *, name: str | None = None, hints: Hints | None = None,
+                constraints: Constraints | None = None, observables: Sequence[Any] = (),
                 parameters: dict[str, Any] | None = None,
                 metadata: JSONObject | None = None) -> Application:
         """Return an Application for ``source`` with the supplied annotations.

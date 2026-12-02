@@ -8,11 +8,11 @@ is the ``llqm`` command-line entry point; see docs/running-llqm.md.
 """
 
 import argparse
-from collections.abc import Sequence
 import json
 import logging
-from pathlib import Path
 import sys
+from collections.abc import Sequence
+from pathlib import Path
 
 from llqm.common.measurement import Measurement
 from llqm.common.types import JSONObject
@@ -27,7 +27,7 @@ __all__ = ["describe_job", "main", "run_openqasm", "run_program"]
 
 def run_openqasm(source: str | Path, *, shots: int = 1024, seed: int | None = None,
                  optimization_level: int = 0, technique: str = "unmitigated", backend: str = "aer",
-                 constraints: Constraints = Constraints(), timeout: float | None = None) -> JobContext:
+                 constraints: Constraints | None = None, timeout: float | None = None) -> JobContext:
     """Run an OpenQASM program or file on a local runtime and return the ended job.
 
     The technique and backend are selected explicitly. The default
@@ -37,6 +37,10 @@ def run_openqasm(source: str | Path, *, shots: int = 1024, seed: int | None = No
     backend cannot be interrupted, so this returns only after it finishes;
     ``timeout`` bounds the job's outcome, not the wall time of the call.
     """
+
+    if constraints is None:
+        constraints = Constraints()
+
     application = OpenQASMFrontend().convert(
         source, hints=Hints(techniques=(technique,), backends=(backend,)), constraints=constraints,
     )
@@ -142,7 +146,7 @@ def describe_job(job: JobContext) -> JSONObject:
 
 def run_program(source: str | Path, *, technique: str = "unmitigated", backend: str = "aer",
                 technique_options: dict | None = None, observables: tuple[str, ...] = (), mirror: bool = False,
-                references: str | None = None, constraints: Constraints = Constraints(), device: str | None = None,
+                references: str | None = None, constraints: Constraints | None = None, device: str | None = None,
                 config: str | Path | None = None, layout: str | None = None, layout_options: dict | None = None,
                 timeout: float | None = None, observations_path: str | Path | None = None) -> JobContext:
     """Run a QASM program with any technique on a configured or default runtime; return the ended job.
@@ -157,6 +161,9 @@ def run_program(source: str | Path, *, technique: str = "unmitigated", backend: 
     from llqm.applications.workloads import average_z_observable, mirror_application, with_exact_references
     from llqm.config import load_config
     from llqm.frontends.qiskit import to_sparse_pauli_op
+
+    if constraints is None:
+        constraints = Constraints()
 
     hints = Hints(techniques=(technique,), backends=(backend,), layouts=(layout,) if layout else ())
     application = OpenQASMFrontend().convert(source, hints=hints, constraints=constraints)
