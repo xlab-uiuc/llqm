@@ -1452,34 +1452,6 @@
                 }
             }
         ],
-        "./tests/common/test_measurement.py": [
-            {
-                "code": "reportAttributeAccessIssue",
-                "range": {
-                    "startColumn": 20,
-                    "endColumn": 26,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./tests/common/test_validation.py": [
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 4,
-                    "endColumn": 22,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 4,
-                    "endColumn": 22,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./tests/core/test_application.py": [
             {
                 "code": "reportCallIssue",

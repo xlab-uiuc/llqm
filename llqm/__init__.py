@@ -1,1 +1,1 @@
-"""Low-Level Quantum Machine package; implementation will be added incrementally."""
+"""Low-Level Quantum Machine: The Quantum Observability Stack"""

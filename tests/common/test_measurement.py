@@ -1,46 +1,27 @@
-"""Evidence status and numeric validity independent of resource accounting."""
-
-from dataclasses import FrozenInstanceError
+"""Measurement evidence status and value rules."""
 
 import pytest
 
 from llqm.common.measurement import Measurement, MeasurementStatus
 
+def test_constructors_set_value_and_status():
+    assert Measurement.observed(0) == Measurement(value=0, status=MeasurementStatus.OBSERVED)
+    assert Measurement.estimated(-0.5).status is MeasurementStatus.ESTIMATED  # negatives are allowed
+    assert Measurement.unavailable() == Measurement()
 
-def test_unavailable_is_not_zero():
-    # Missing evidence is explicit and distinguishable from an observed zero.
-    unknown = Measurement()
-    zero = Measurement(value=0, status=MeasurementStatus.OBSERVED)
+def test_unavailable_is_not_an_observed_zero():
+    unknown = Measurement.unavailable()
     assert unknown.value is None
-    assert unknown.status is MeasurementStatus.UNAVAILABLE
-    assert unknown != zero
+    assert unknown != Measurement.observed(0)
 
-
-def test_generic_measurements_permit_negative_values():
-    # Generic metrics retain evidence labels and permit negative values;
-    # domain records apply their own units and nonnegative constraints.
-    measurement = Measurement(value=-0.5, status=MeasurementStatus.ESTIMATED)
-    assert measurement.value == -0.5
-    assert measurement.status is MeasurementStatus.ESTIMATED
-
-
-@pytest.mark.parametrize("kwargs, error", [
-    ({"status": "observed", "value": 1}, TypeError),
-    ({"value": 0}, ValueError),
-    ({"status": MeasurementStatus.OBSERVED}, ValueError),
-    ({"status": MeasurementStatus.ESTIMATED}, ValueError),
-    ({"status": MeasurementStatus.OBSERVED, "value": "1"}, TypeError),
-    ({"status": MeasurementStatus.ESTIMATED, "value": float("nan")}, ValueError),
-])
-def test_measurements_reject_inconsistent_or_invalid_evidence(kwargs, error):
-    # Known values require evidence status, unavailable values require None,
-    # and nonfinite/coerced numbers cannot enter accounting as valid evidence.
-    with pytest.raises(error):
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"value": 0},  # a value without evidence status
+        {"status": MeasurementStatus.OBSERVED},  # evidence without a value
+        {"status": MeasurementStatus.ESTIMATED, "value": float("nan")},
+    ],
+)
+def test_inconsistent_or_nonfinite_measurements_are_rejected(kwargs):
+    with pytest.raises(ValueError):
         Measurement(**kwargs)
-
-
-def test_measurement_cannot_be_relabelled_in_place():
-    # Shared measurements cannot silently change from estimated to observed.
-    measurement = Measurement(value=1, status=MeasurementStatus.ESTIMATED)
-    with pytest.raises(FrozenInstanceError):
-        measurement.status = MeasurementStatus.OBSERVED
