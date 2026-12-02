@@ -1,6 +1,7 @@
 papers
-*.json
 .cache
+.vscode
+apikey*
 .python-version
 *.bin
 **/__pycache__/**

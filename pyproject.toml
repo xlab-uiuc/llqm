@@ -46,7 +46,7 @@ all = [
 
 [dependency-groups]
 test = ["pytest"]
-lint = ["ruff", "basedpyright"]
+lint = ["ruff==0.15.6", "basedpyright==1.40.2"]
 release = ["build", "twine"]
 dev = [
     { include-group = "test" },
@@ -65,12 +65,15 @@ testpaths = ["tests"]
 markers = ["aer: end-to-end runs on a local Qiskit Aer simulator (no credentials or network)"]
 
 # basedpyright enables additional diagnostics including type checking.
-# TODO enable basedpyright.
+[tool.basedpyright]
+include = ["llqm", "tests"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
 
 # Ruff config for the main llqm codebase.
 # TODO improve the ruff checks
 [tool.ruff]
-line-length = 110
+line-length = 120
 
 [tool.ruff.lint]
 select = [
