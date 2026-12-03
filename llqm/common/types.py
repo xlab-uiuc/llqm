@@ -2,6 +2,7 @@
 
 from enum import StrEnum
 
+
 class ResourceType(StrEnum):
     """The main hardware a task needs; decides which task queue it joins."""
 
