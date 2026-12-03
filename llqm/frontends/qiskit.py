@@ -10,6 +10,9 @@ Labels follow Qiskit's order: the rightmost character acts on qubit 0.
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from qiskit.circuit import QuantumCircuit
+from qiskit.quantum_info import Pauli, SparsePauliOp
+
 from llqm.common.types import JSONObject
 from llqm.core.application import Application, Constraints, Hints
 from llqm.frontends.base import FrontendAdapter
@@ -23,13 +26,10 @@ def to_sparse_pauli_op(observable: Any, num_qubits: int) -> Any:
     Raise ValueError when its width differs from the program's, rather than
     padding or truncating it.
     """
-    from qiskit.quantum_info import Pauli, SparsePauliOp
 
     if isinstance(observable, SparsePauliOp):
         op = observable.copy()
-    elif isinstance(observable, Pauli):
-        op = SparsePauliOp(observable)
-    elif isinstance(observable, str):
+    elif isinstance(observable, (Pauli, str)):
         op = SparsePauliOp(observable)
     elif isinstance(observable, Mapping):
         if not observable:
@@ -45,8 +45,8 @@ def to_sparse_pauli_op(observable: Any, num_qubits: int) -> Any:
 class QiskitFrontend(FrontendAdapter):
     """Wrap a Qiskit ``QuantumCircuit`` in an Application without altering it."""
 
-    def convert(self, source: Any, *, name: str | None = None, hints: Hints = Hints(),
-                constraints: Constraints = Constraints(), observables: Sequence[Any] = (),
+    def convert(self, source: Any, *, name: str | None = None, hints: Hints | None = None,
+                constraints: Constraints | None = None, observables: Sequence[Any] = (),
                 parameters: dict[str, Any] | None = None,
                 metadata: JSONObject | None = None,
                 ideal_expectation_values: Sequence[float | None] = (),
@@ -57,7 +57,12 @@ class QiskitFrontend(FrontendAdapter):
         the caller knows independently (for example, from an exact
         simulation); they are never inferred here.
         """
-        from qiskit.circuit import QuantumCircuit
+
+        if hints is None:
+            hints = Hints()
+
+        if constraints is None:
+            constraints = Constraints()
 
         if not isinstance(source, QuantumCircuit):
             raise TypeError("source must be a qiskit QuantumCircuit")
