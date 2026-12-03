@@ -1657,7 +1657,7 @@ def describe_job(job: JobContext) -> JSONObject:
             task = tasks[artifact.producer_task_id]
             entry["producer"] = {"task_id": task.task_id, "stage": task.stage,
                                  "result_id": artifact.metadata.get("result_id")}
-        else:
+        elif artifact.producer_continuation_id is not None:
             continuation = job.continuations[artifact.producer_continuation_id]
             run = run_by_continuation.get(continuation.continuation_id)
             entry["producer"] = {"continuation_id": continuation.continuation_id,
