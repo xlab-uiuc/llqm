@@ -10,13 +10,13 @@ The runtime submits queued tasks, handles notifications, and calls
 payloads remain read-only by convention.
 """
 
+import logging
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
-import logging
 from threading import RLock
 from time import monotonic
 from types import MappingProxyType
@@ -29,13 +29,13 @@ from llqm.core._job_accounting import BudgetAssessment, BudgetState, UsageEntry,
 from llqm.core.application import Application, Classification, Constraints
 from llqm.core.artifact import Artifact, CalibrationSnapshot
 from llqm.core.continuation import Continuation, ContinuationInputs
-from llqm.core.result import ContinuationRun, ResourceUsage, TaskResult, TaskResultStatus
+from llqm.core.result import ContinuationRun, ResourceUsage, TaskResult, TaskResultStatus, TaskTiming
 from llqm.core.task import Task, TaskType
 
 __all__ = [
     "JobContext", "JobStatus", "TaskState", "ContinuationState", "ReportDisposition",
     "JobAttempt", "JobOutcome", "JobEvent", "TaskReservation", "ContinuationClaim",
-    "BudgetAssessment", "BudgetState", "BudgetAdmissionError",
+    "BudgetAssessment", "BudgetState", "BudgetAdmissionError", "describe_job"
 ]
 
 
@@ -1620,3 +1620,91 @@ class JobContext:
         self._deadlines.clear()
         self._events.append(JobEvent("job_finished", self.job_id, reason))
         return self._outcome
+
+
+def _measurement(value: Measurement) -> JSONObject:
+    return {"value": value.value, "status": str(value.status)}
+
+
+def _timing(timing: TaskTiming) -> JSONObject:
+    return {name: _measurement(getattr(timing, name))
+            for name in ("llqm_queue_wait_s", "backend_queue_wait_s", "execution_time_s")}
+
+
+def _usage(usage: ResourceUsage) -> JSONObject:
+    return {name: _measurement(getattr(usage, name))
+            for name in ("quantum_time_s", "shots", "cpu_time_s", "gpu_time_s",
+                         "peak_memory_bytes", "peak_gpu_memory_bytes")}
+
+
+def describe_job(job: JobContext) -> JSONObject:
+    """Return a JSON summary of a job's outcome, final artifact, provenance, and usage."""
+    outcome, application = job.outcome, job.application
+    tasks, artifacts, results, runs = job.tasks, job.artifacts, job.results, job.continuation_runs
+    result_by_task = {r.task_id: r for r in results.values()}
+    run_by_continuation = {r.continuation_id: r for r in runs.values()}
+
+    # Walk the final artifact's dependencies breadth first, back to the program's preparation.
+    candidate = None if outcome is None else outcome.candidate_artifact_id
+    provenance, pending = [], [] if candidate is None else [candidate]
+    while pending:
+        artifact = artifacts[pending.pop(0)]
+        entry = {"artifact_id": artifact.artifact_id, "kind": artifact.kind,
+                 "output_name": artifact.output_name, "backend_id": artifact.backend_id,
+                 "plan_version": artifact.plan_version, "dependency_ids": list(artifact.dependency_ids),
+                 "calibration_snapshot_ids": list(artifact.calibration_snapshot_ids)}
+        if artifact.producer_task_id is not None:
+            task = tasks[artifact.producer_task_id]
+            entry["producer"] = {"task_id": task.task_id, "stage": task.stage,
+                                 "result_id": artifact.metadata.get("result_id")}
+        else:
+            continuation = job.continuations[artifact.producer_continuation_id]
+            run = run_by_continuation.get(continuation.continuation_id)
+            entry["producer"] = {"continuation_id": continuation.continuation_id,
+                                 "stage": continuation.stage,
+                                 "run_id": None if run is None else run.run_id}
+        provenance.append(entry)
+        pending.extend(artifact.dependency_ids)
+
+    final = None
+    if candidate is not None:
+        artifact = artifacts[candidate]
+        data = artifact.data
+        final = {"artifact_id": artifact.artifact_id, "kind": artifact.kind,
+                 "metadata": artifact.metadata, "configuration": artifact.configuration,
+                 "data": dict(sorted(data.items())) if isinstance(data, dict) else repr(data)}
+
+    target = application.constraints.fidelity_target
+    return {
+        "job_id": job.job_id,
+        "application": {"name": application.name, "source_format": application.source_format,
+                        "num_qubits": getattr(application.program, "num_qubits", None),
+                        "metadata": application.metadata},
+        "status": str(job.status),
+        "reason": None if outcome is None else outcome.reason,
+        "fidelity": {"target": target, "assessed": outcome is not None and outcome.fidelity_passed is not None,
+                     "passed": None if outcome is None else outcome.fidelity_passed,
+                     "assessment": None if outcome is None else outcome.fidelity_assessment},
+        "final_artifact": final,
+        "provenance": provenance,
+        "tasks": [{
+            "task_id": task.task_id, "stage": task.stage, "technique": task.technique,
+            "type": f"{task.task_type.resource}/{task.task_type.interface}",
+            "bound_backend_id": task.backend_id, "continuation_id": task.continuation_id,
+            "state": str(job.task_states[task.task_id]), "configuration": task.configuration,
+            "layout": task.layout,
+            "result": None if (r := result_by_task.get(task.task_id)) is None else {
+                "result_id": r.result_id, "status": str(r.status), "backend_id": r.backend_id,
+                "error": r.error, "execution_calibration_snapshot_id": r.execution_calibration_snapshot_id,
+                "timing": _timing(r.timing), "usage": _usage(r.usage), "metadata": r.metadata},
+        } for task in sorted(tasks.values(), key=lambda t: t.created_at)],
+        "continuation_runs": [{
+            "continuation_id": run.continuation_id, "stage": job.continuations[run.continuation_id].stage,
+            "status": str(run.status), "error": run.error,
+            "published_artifact_ids": list(run.published_artifact_ids),
+            "timing": _timing(run.timing), "usage": _usage(run.usage), "metadata": run.metadata,
+        } for run in sorted(runs.values(), key=lambda r: r.created_at)],
+        "budgets": {name: {"state": str(a.state), "limit": a.limit, "observed": a.observed,
+                           "estimated": a.estimated, "reserved": a.reserved, "missing": a.missing}
+                    for name, a in job.budget_assessments().items()},
+    }

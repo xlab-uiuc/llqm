@@ -6,12 +6,10 @@ TaskResult → Artifact → terminal continuation → JobOutcome.
 """
 
 import json
-from pathlib import Path
-import subprocess
-import sys
 import threading
 import time
 from functools import partial
+from pathlib import Path
 
 import pytest
 
@@ -21,14 +19,20 @@ from llqm.backends.ibm.aer import AerAdapter
 from llqm.backends.local import LocalAdapter
 from llqm.common.measurement import MeasurementStatus
 from llqm.core import (
-    Constraints, ContinuationState, Hints, JobContext, JobStatus, TaskResultStatus, TaskState,
+    Constraints,
+    ContinuationState,
+    Hints,
+    JobContext,
+    JobStatus,
+    TaskResultStatus,
+    TaskState,
 )
+from llqm.core.job import describe_job
 from llqm.frontends.openqasm import OpenQASMFrontend
-from llqm.interface import describe_job, main
 from llqm.master import LLQMMaster
-from llqm.techniques.registry import TechniqueRegistry
 from llqm.orchestration.postprocessor import PostProcessor
 from llqm.techniques.base import TechniqueContext
+from llqm.techniques.registry import TechniqueRegistry
 from llqm.techniques.unmitigated import UnmitigatedSampling, measurement_register_name
 
 pytestmark = pytest.mark.aer
@@ -346,17 +350,3 @@ def test_shutdown_cancels_unfinished_jobs_and_still_accounts_late_results():
     (result,) = (r for r in job.results.values() if r.task_id == sample.task_id)
     assert result.usage.shots.value == 100
     assert any(key == f"result:{result.result_id}" for key in job.usage_entries)
-
-
-def test_documented_command_runs_from_the_repository_root(tmp_path):
-    output = tmp_path / "summary.json"
-    completed = subprocess.run(
-        [sys.executable, "-m", "llqm", "run", "qem_profiler/experiments/vqe_n4.qasm",
-         "--shots", "1000", "--seed", "7", "--output", str(output)],
-        cwd=ROOT, capture_output=True, text=True, timeout=TIMEOUT,
-    )
-    assert completed.returncode == 0, completed.stderr
-    summary = json.loads(output.read_text())
-    assert summary["status"] == "completed"
-    assert sum(summary["final_artifact"]["data"].values()) == 1000
-    assert main(["run", str(VQE_N4), "--shots", "10", "--shot-budget", "5"]) == 1
