@@ -19,10 +19,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from llqm.applications.classifier import BaseClassifier
 from llqm.applications.workloads import average_z_observable, mirror_application, with_exact_references
 from llqm.common.types import JSONObject
 from llqm.config import load_config
-from llqm.core.application import BaseClassifier, Constraints, Hints
+from llqm.core.application import Constraints, Hints
 from llqm.core.job import JobContext, JobStatus
 from llqm.experiments.runner import run_experiment
 from llqm.frontends.openqasm import OpenQASMFrontend
