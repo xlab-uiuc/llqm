@@ -8,7 +8,11 @@ derived seed; nothing is aggregated inside a job. The runner writes:
   with the run's request;
 - ``summary.csv`` and ``summary.json``: one row per job with values,
   references, scores, shots, QPU tasks, quantum and classical time, and the
-  execution time of every stage (for phase breakdowns);
+  execution time of every stage (for phase breakdowns). A run entry that
+  fails (an unreadable workload, an unbuildable backend) is logged and
+  recorded as a row with status ``error`` with the exception as its reason.
+  The summary is written even if the
+  experiment is interrupted;
 - ``observations.jsonl``: every Profiler observation;
 - ``models/<name>.json``: configuration models built by ``model`` runs;
 - ``telemetry.csv`` and ``telemetry.json`` when telemetry is enabled.
@@ -42,29 +46,37 @@ run's device backend while the job runs. A ``model`` run measures its grid
 runs the configuration it selects.
 """
 
-from collections.abc import Mapping, Sequence
 import csv
-from dataclasses import replace
-from datetime import UTC, datetime
 import itertools
 import json
-from pathlib import Path
+import logging
 import threading
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from llqm.applications.workloads import (
-    mirror_application, qasm_benchmark, trotter_application, with_exact_references,
+    mirror_application,
+    qasm_benchmark,
+    trotter_application,
+    with_exact_references,
 )
 from llqm.config import RuntimeConfig
 from llqm.core.application import Application, Constraints, Hints
-from llqm.core.job import JobContext
-from llqm.interface import describe_job
+from llqm.core.job import JobContext, describe_job
 from llqm.master import LLQMMaster
 from llqm.profiler.models import (
-    build_configuration_model, calibration_key, circuit_fingerprint, job_costs,
+    build_configuration_model,
+    calibration_key,
+    circuit_fingerprint,
+    job_costs,
 )
 
 __all__ = ["run_experiment", "load_spec", "build_workload", "expand_grid", "summary_row"]
+
+_LOG = logging.getLogger(__name__)
 
 SUMMARY_FIELDS = ("workload", "run", "configuration", "repetition", "seed", "job_id", "status", "reason",
                   "candidate_kind", "value", "std_error", "raw_value", "reference", "score", "fidelity_passed",
@@ -108,7 +120,7 @@ def expand_grid(options: Mapping[str, Any], grid: Mapping[str, Sequence[Any]] | 
     if not grid:
         return [dict(options)]
     keys = list(grid)
-    return [{**options, **dict(zip(keys, values))} for values in itertools.product(*(grid[k] for k in keys))]
+    return [{**options, **dict(zip(keys, values, strict=False))} for values in itertools.product(*(grid[k] for k in keys))]
 
 
 def _workload_name(spec: Mapping[str, Any]) -> str:
@@ -181,20 +193,40 @@ def run_experiment(spec: Mapping[str, Any], *, output_dir: str | Path | None = N
         telemetry.start()
     try:
         for run in spec["runs"]:
-            master = LLQMMaster.from_config(config, max_refreshes=run.get("max_refreshes", 1))
-            with master:
-                for workload in spec["workloads"]:
-                    rows += _run_entry(master, run, workload, repetitions, base_seed, out, timeout)
-            with open(out / "observations.jsonl", "a") as handle:
-                for observation in master.profiler.observations():
-                    handle.write(json.dumps(observation) + "\n")
+            try:
+                master = LLQMMaster.from_config(config, max_refreshes=run.get("max_refreshes", 1))
+            except Exception as error:
+                rows += [_error_row(workload, run, error) for workload in spec["workloads"]]
+                continue
+            try:
+                with master:
+                    for workload in spec["workloads"]:
+                        try:
+                            _run_entry(master, run, workload, repetitions, base_seed, out, timeout, rows)
+                        except Exception as error:
+                            rows.append(_error_row(workload, run, error))
+            finally:
+                with open(out / "observations.jsonl", "a") as handle:
+                    for observation in master.profiler.observations():
+                        handle.write(json.dumps(observation) + "\n")
     finally:
         if telemetry is not None:
             telemetry.stop()
             telemetry.write_csv(out / "telemetry.csv")
             (out / "telemetry.json").write_text(json.dumps(telemetry.describe()))
-    _write_summary(out, rows)
+        _write_summary(out, rows)
     return rows
+
+
+def _error_row(workload: Mapping[str, Any], run: Mapping[str, Any], error: Exception) -> dict[str, Any]:
+    """Return the summary row of a run entry that resulted in an error."""
+    _LOG.exception("run %r on workload %r failed", run.get("label", run.get("technique")), workload)
+    try:
+        name = _workload_name(workload)
+    except (KeyError, TypeError):
+        name = json.dumps(workload, default=str)
+    return {"workload": name, "run": run.get("label", run.get("technique")), "status": "error",
+            "reason": f"{type(error).__name__}: {error}"}
 
 
 def _seed(base: int | None, *keys: int) -> int | None:
@@ -204,14 +236,17 @@ def _seed(base: int | None, *keys: int) -> int | None:
 
 
 def _run_entry(master: LLQMMaster, run: Mapping[str, Any], workload: Mapping[str, Any], repetitions: int,
-               base_seed: int | None, out: Path, timeout: float | None) -> list[dict[str, Any]]:
-    """Run one run entry (sweep, model, or single configuration) on one workload."""
+               base_seed: int | None, out: Path, timeout: float | None, rows: list[dict[str, Any]]) -> None:
+    """Run one run entry (sweep, model, or single configuration) on one workload.
+
+    Each finished job's row is appended to ``rows`` when it finished,
+    including jobs that failed to build or run.
+    """
     name = _workload_name(workload)
     label = run.get("label", run["technique"])
     layouts = (run["layout"],) if run.get("layout") else ()
     app = build_workload(workload, technique=run["technique"], backend=run["backend"], layouts=layouts)
     request = {"layout_options": run.get("layout_options")}
-    rows = []
     if "model" in run:
         model_spec = run["model"]
         runs = []
@@ -242,7 +277,6 @@ def _run_entry(master: LLQMMaster, run: Mapping[str, Any], workload: Mapping[str
             job, row = _submit(master, app, options, request, name, label, index, rep, base_seed, out, timeout,
                                recalibrator)
             rows.append(row)
-    return rows
 
 
 def _submit(master, app, options, request, workload, label, index, rep, base_seed, out, timeout, recalibrator=None):
