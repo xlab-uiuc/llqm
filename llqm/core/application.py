@@ -14,6 +14,7 @@ classical compute budgets, a memory ceiling, and a total shot cap.
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -235,3 +236,18 @@ class Application:
         ):
             raise TypeError("classification must be a Classification instance")
         validate_json_object(self.metadata, "metadata")
+
+
+@abstractmethod
+class BaseClassifier(ABC):
+    """
+    Base class for all classifiers.
+
+    Classifiers should at least implement the classify method,
+    which will take an Application and return a Classification.
+    """
+
+    @abstractmethod
+    def classify(self, application: Application) -> Classification:
+        """Return a classification for the given application."""
+        raise NotImplementedError
