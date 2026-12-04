@@ -41,3 +41,14 @@ This will require a pretty large rewrite.
 Currently, it seems like it is very IBM oriented. This is fine for now,
 but I think at some point we should have a more generic entrypoint,
 or have an interface specifically for using IBM backends.
+
+## Classifiers
+
+We need to implement classifiers, and we need to have the interface (or whatever is submitting jobs) to use these.
+
+## Database integration
+
+We have LOTS of data that is laying around in different classes.
+Maybe it would be useful to support storing this data in a non-volatile database of some kind
+instead of in-memory?
+This should be an optional feature.
