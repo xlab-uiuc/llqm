@@ -45,6 +45,9 @@ class ArtifactKind(StrEnum):
     # A layout for a particular backend
     BACKEND_LAYOUT = "backend_layout"
 
+    # The backend and layout pair chosen for execution
+    PLACEMENT = "placement"
+
     # For custom artifacts that don't fit into any of the above categories
     UNKNOWN = "unknown" 
 
