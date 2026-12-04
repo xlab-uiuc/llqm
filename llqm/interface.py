@@ -22,7 +22,7 @@ from typing import Literal
 from llqm.applications.workloads import average_z_observable, mirror_application, with_exact_references
 from llqm.common.types import JSONObject
 from llqm.config import load_config
-from llqm.core.application import Constraints, Hints
+from llqm.core.application import BaseClassifier, Constraints, Hints
 from llqm.core.job import JobContext, JobStatus
 from llqm.experiments.runner import run_experiment
 from llqm.frontends.openqasm import OpenQASMFrontend
@@ -67,7 +67,7 @@ def run_program(source: str | Path, *, technique: str = "unmitigated", backend: 
                 technique_options: dict | None = None, observables: tuple[str, ...] = (), mirror: bool = False,
                 references: str | None = None, constraints: Constraints | None = None, device: str | None = None,
                 config: str | Path | None = None, layout: str | None = None, layout_options: dict | None = None,
-                timeout: float | None = None, observations_path: str | Path | None = None) -> JobContext:
+                timeout: float | None = None, observations_path: str | Path | None = None, classifier: BaseClassifier | None = None) -> JobContext:
     """Run a QASM program with any technique on a configured or default runtime; return the ended job.
 
     ``observables`` are Pauli labels or ``average_z``; ``mirror`` applies
@@ -82,6 +82,13 @@ def run_program(source: str | Path, *, technique: str = "unmitigated", backend: 
     hints = Hints(techniques=(technique,), backends=(backend,), layouts=(layout,) if layout else ())
     application = OpenQASMFrontend().convert(source, hints=hints, constraints=constraints)
     n = application.program.num_qubits
+
+    # Do we need to preform classification?
+
+    if classifier is not None:
+
+        application = application.with_classification(classifier.classify(application))
+
     if observables:
         application = replace(application, observables=tuple(
             average_z_observable(n) if o == "average_z" else to_sparse_pauli_op(o, n) for o in observables))
