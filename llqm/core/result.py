@@ -63,8 +63,7 @@ class TaskTiming:
             value = getattr(self, name)
             if value is not None:
                 validate_aware_datetime(value, f"timing.{name}")
-        if self.started_at is not None and self.finished_at is not None:
-            if self.finished_at.astimezone(UTC) < self.started_at.astimezone(UTC):
+        if (self.started_at is not None and self.finished_at is not None) and self.finished_at.astimezone(UTC) < self.started_at.astimezone(UTC):
                 raise ValueError("timing.finished_at must not precede started_at")
 
 
