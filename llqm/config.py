@@ -96,7 +96,7 @@ class RuntimeConfig:
 
     # Preferred backend IDs to utilize, will only choose backends in this list
     # if empty, then all backends are considered
-    preferred_backend: Sequence[int] = field(default_factory=list)
+    preferred_backend: Sequence[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         backends = tuple(self.backends)
