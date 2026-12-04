@@ -190,8 +190,6 @@ class Application:
 
     def with_classification(self, classification: Classification) -> Application:
         """Return a copy of this application carrying ``classification``."""
-        if not isinstance(classification, Classification):
-            raise TypeError("classification must be a Classification")
         return replace(self, classification=classification)
 
     def _validate(self) -> None:
