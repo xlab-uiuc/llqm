@@ -35,6 +35,8 @@ from math import sqrt
 from typing import Any
 
 import numpy as np
+from mitiq.zne.inference import ExpFactory, LinearFactory, PolyFactory, RichardsonFactory
+from mitiq.zne.scaling import fold_gates_at_random, fold_global
 
 from llqm.backends.base import PYTHON_CPU, BackendDescription
 from llqm.common.types import JSONObject, JSONValue
@@ -44,7 +46,13 @@ from llqm.core.artifact import Artifact
 from llqm.core.continuation import ContinuationInputs
 from llqm.core.job import JobContext, TaskReservation
 from llqm.techniques.base import (
-    COMMON_OPTIONS, Technique, TechniqueContext, circuit_problems, cpu_resources, new_id, parse_common_options,
+    COMMON_OPTIONS,
+    Technique,
+    TechniqueContext,
+    circuit_problems,
+    cpu_resources,
+    new_id,
+    parse_common_options,
 )
 from llqm.techniques.estimation import estimate, measurement_plan, prepare_measured_circuits
 from llqm.techniques.unmitigated import estimate_artifact_data
@@ -70,7 +78,6 @@ def fold_and_prepare(program: Any, plan: Any, *, method: str, scale_factor: floa
     level 0 so its inverse pairs survive. The description records the
     folded and compiled gate counts and the achieved two-qubit scaling.
     """
-    from mitiq.zne.scaling import fold_gates_at_random, fold_global
 
     circuit = program.copy()
     if circuit.parameters:
@@ -103,7 +110,6 @@ def extrapolate(name: str, scale_factors: Sequence[float], values: Sequence[floa
     their weights, which are obtained by extrapolating unit vectors. The
     exponential fit is nonlinear, so its error is None.
     """
-    from mitiq.zne.inference import ExpFactory, LinearFactory, PolyFactory, RichardsonFactory
 
     functions = {
         "linear": LinearFactory.extrapolate,
@@ -118,7 +124,7 @@ def extrapolate(name: str, scale_factors: Sequence[float], values: Sequence[floa
     if name == "exponential" or any(e is None for e in std_errors):
         return value, None
     weights = [float(function(list(scale_factors), list(np.eye(len(values))[i]))) for i in range(len(values))]
-    return value, sqrt(sum((w * e) ** 2 for w, e in zip(weights, std_errors)))
+    return value, sqrt(sum((w * e) ** 2 for w, e in zip(weights, std_errors, strict=False)))
 
 
 class ZNE(Technique):
@@ -219,7 +225,7 @@ class ZNE(Technique):
             dispatch_cids.append(dispatch_cid)
         continuations, reservations = [], []
         if self.options["mode"] == "pipelined":
-            for index, (task, dispatch_cid) in enumerate(zip(fold_tasks, dispatch_cids)):
+            for index, (task, dispatch_cid) in enumerate(zip(fold_tasks, dispatch_cids, strict=False)):
                 continuations.append(self._continuation(
                     job, continuation_id=dispatch_cid, plan_version=plan_version, stage=STAGE_DISPATCH,
                     handler=partial(self._dispatch, job, dispatch_cid, plan_version, context,
@@ -277,7 +283,7 @@ class ZNE(Technique):
             """Return trial-averaged values and errors per scale factor for each observable."""
             values, errors = [], []
             for s in scales:
-                group = [e for (m, f, _), e in zip(circuits, per_circuit) if m == method and f == s]
+                group = [e for (m, f, _), e in zip(circuits, per_circuit, strict=False) if m == method and f == s]
                 values.append(np.mean([e.values for e in group], axis=0))
                 errors.append(np.sqrt(np.sum([np.square(e.std_errors) for e in group], axis=0)) / len(group))
             return np.array(values), np.array(errors)
