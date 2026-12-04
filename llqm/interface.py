@@ -1,10 +1,12 @@
 """Accepting application requests and returning job outcomes.
 
 ``run_openqasm`` runs one OpenQASM program end to end on a fresh runtime
-and returns its job, whose records stay inspectable. ``describe_job``
-summarizes a job as JSON: outcome, final artifact, the artifact provenance
-chain, and every task and continuation run with labelled usage. ``main``
-is the ``llqm`` command-line entry point; see docs/running-llqm.md.
+and returns its job, whose records stay inspectable; ``run_program`` does
+the same with any technique, observables, and runtime configuration.
+``llqm.core.job.describe_job`` summarizes a job as JSON. ``main`` is the
+``llqm`` command-line entry point, with ``run`` (one program, one
+technique, one backend) and ``batch`` (every combination of several); its
+arguments mirror qem_profiler's motivational_exp.py.
 """
 
 import argparse
@@ -12,17 +14,22 @@ import json
 import logging
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
-from llqm.common.measurement import Measurement
+from llqm.applications.workloads import average_z_observable, mirror_application, with_exact_references
 from llqm.common.types import JSONObject
+from llqm.config import load_config
 from llqm.core.application import Constraints, Hints
 from llqm.core.job import JobContext, JobStatus
-from llqm.core.result import ResourceUsage, TaskTiming
+from llqm.experiments.runner import run_experiment
 from llqm.frontends.openqasm import OpenQASMFrontend
+from llqm.frontends.qiskit import to_sparse_pauli_op
 from llqm.master import LLQMMaster, default_backends
 
-__all__ = ["describe_job", "main", "run_openqasm", "run_program"]
+__all__ = ["main", "run_openqasm", "run_program"]
 
 
 def run_openqasm(source: str | Path, *, shots: int = 1024, seed: int | None = None,
@@ -56,94 +63,6 @@ def run_openqasm(source: str | Path, *, shots: int = 1024, seed: int | None = No
     return job
 
 
-def _measurement(value: Measurement) -> JSONObject:
-    return {"value": value.value, "status": str(value.status)}
-
-
-def _timing(timing: TaskTiming) -> JSONObject:
-    return {name: _measurement(getattr(timing, name))
-            for name in ("llqm_queue_wait_s", "backend_queue_wait_s", "execution_time_s")}
-
-
-def _usage(usage: ResourceUsage) -> JSONObject:
-    return {name: _measurement(getattr(usage, name))
-            for name in ("quantum_time_s", "shots", "cpu_time_s", "gpu_time_s",
-                         "peak_memory_bytes", "peak_gpu_memory_bytes")}
-
-
-def describe_job(job: JobContext) -> JSONObject:
-    """Return a JSON summary of a job's outcome, final artifact, provenance, and usage."""
-    outcome, application = job.outcome, job.application
-    tasks, artifacts, results, runs = job.tasks, job.artifacts, job.results, job.continuation_runs
-    result_by_task = {r.task_id: r for r in results.values()}
-    run_by_continuation = {r.continuation_id: r for r in runs.values()}
-
-    # Walk the final artifact's dependencies breadth first, back to the program's preparation.
-    candidate = None if outcome is None else outcome.candidate_artifact_id
-    provenance, pending = [], [] if candidate is None else [candidate]
-    while pending:
-        artifact = artifacts[pending.pop(0)]
-        entry = {"artifact_id": artifact.artifact_id, "kind": artifact.kind,
-                 "output_name": artifact.output_name, "backend_id": artifact.backend_id,
-                 "plan_version": artifact.plan_version, "dependency_ids": list(artifact.dependency_ids),
-                 "calibration_snapshot_ids": list(artifact.calibration_snapshot_ids)}
-        if artifact.producer_task_id is not None:
-            task = tasks[artifact.producer_task_id]
-            entry["producer"] = {"task_id": task.task_id, "stage": task.stage,
-                                 "result_id": artifact.metadata.get("result_id")}
-        else:
-            continuation = job.continuations[artifact.producer_continuation_id]
-            run = run_by_continuation.get(continuation.continuation_id)
-            entry["producer"] = {"continuation_id": continuation.continuation_id,
-                                 "stage": continuation.stage,
-                                 "run_id": None if run is None else run.run_id}
-        provenance.append(entry)
-        pending.extend(artifact.dependency_ids)
-
-    final = None
-    if candidate is not None:
-        artifact = artifacts[candidate]
-        data = artifact.data
-        final = {"artifact_id": artifact.artifact_id, "kind": artifact.kind,
-                 "metadata": artifact.metadata, "configuration": artifact.configuration,
-                 "data": dict(sorted(data.items())) if isinstance(data, dict) else repr(data)}
-
-    target = application.constraints.fidelity_target
-    return {
-        "job_id": job.job_id,
-        "application": {"name": application.name, "source_format": application.source_format,
-                        "num_qubits": getattr(application.program, "num_qubits", None),
-                        "metadata": application.metadata},
-        "status": str(job.status),
-        "reason": None if outcome is None else outcome.reason,
-        "fidelity": {"target": target, "assessed": outcome is not None and outcome.fidelity_passed is not None,
-                     "passed": None if outcome is None else outcome.fidelity_passed,
-                     "assessment": None if outcome is None else outcome.fidelity_assessment},
-        "final_artifact": final,
-        "provenance": provenance,
-        "tasks": [{
-            "task_id": task.task_id, "stage": task.stage, "technique": task.technique,
-            "type": f"{task.task_type.resource}/{task.task_type.interface}",
-            "bound_backend_id": task.backend_id, "continuation_id": task.continuation_id,
-            "state": str(job.task_states[task.task_id]), "configuration": task.configuration,
-            "layout": task.layout,
-            "result": None if (r := result_by_task.get(task.task_id)) is None else {
-                "result_id": r.result_id, "status": str(r.status), "backend_id": r.backend_id,
-                "error": r.error, "execution_calibration_snapshot_id": r.execution_calibration_snapshot_id,
-                "timing": _timing(r.timing), "usage": _usage(r.usage), "metadata": r.metadata},
-        } for task in sorted(tasks.values(), key=lambda t: t.created_at)],
-        "continuation_runs": [{
-            "continuation_id": run.continuation_id, "stage": job.continuations[run.continuation_id].stage,
-            "status": str(run.status), "error": run.error,
-            "published_artifact_ids": list(run.published_artifact_ids),
-            "timing": _timing(run.timing), "usage": _usage(run.usage), "metadata": run.metadata,
-        } for run in sorted(runs.values(), key=lambda r: r.created_at)],
-        "budgets": {name: {"state": str(a.state), "limit": a.limit, "observed": a.observed,
-                           "estimated": a.estimated, "reserved": a.reserved, "missing": a.missing}
-                    for name, a in job.budget_assessments().items()},
-    }
-
-
 def run_program(source: str | Path, *, technique: str = "unmitigated", backend: str = "aer",
                 technique_options: dict | None = None, observables: tuple[str, ...] = (), mirror: bool = False,
                 references: str | None = None, constraints: Constraints | None = None, device: str | None = None,
@@ -156,12 +75,7 @@ def run_program(source: str | Path, *, technique: str = "unmitigated", backend: 
     attaches exact references; ``device`` adds a fake-device Aer backend
     named ``device``; ``config`` loads a runtime configuration instead.
     """
-    from dataclasses import replace
-
-    from llqm.applications.workloads import average_z_observable, mirror_application, with_exact_references
-    from llqm.config import load_config
-    from llqm.frontends.qiskit import to_sparse_pauli_op
-
+    
     if constraints is None:
         constraints = Constraints()
 
@@ -195,122 +109,287 @@ def run_program(source: str | Path, *, technique: str = "unmitigated", backend: 
     return job
 
 
+# Teqniques to run, defines the QEM method and backend
+TECHNIQUES = ("unmitigated", "measurement-mitigated", "zne", "zne-optimized", "zne-ibm", "pec",
+              "pec-optimized", "pec-ibm", "pna", "pna-optimized", "pna-post", "sqd")
+
+# IBM Runtime mitigation (including TREX) needs a cloud session.
+HARDWARE_ONLY_TECHNIQUES = frozenset({"measurement-mitigated", "zne-ibm", "pec-ibm"})
+
+# LLQM's ZNE compiles folds at level 0; a higher level can cancel them.
+LEVEL_ZERO_TECHNIQUES = frozenset({"zne", "zne-optimized"})
+
+# Default IBM backends to run on
+DEFAULT_BACKENDS = ("ibm_kingston", "ibm_fez", "ibm_marrakesh")
+
+# Default API key file
+DEFAULT_API_FILE = Path(__file__).resolve().parents[1] / "apikey.json"
+
+# Default output directory for results
+DEFAULT_OUTPUT_DIR = Path.home() / "data" / "motivational_experiments"
+
+# Legacy ProblemConfig default; LLQM's own default is 1024.
+SHOTS = 4096
+
+# Worker count of the legacy optimized PEC. PEC sampling is CPU-bound Python, so
+# it runs in worker processes: threads would contend for the GIL and inflate
+# every task's measured time.
+PROCESS_WORKERS = 32
+
+# PEC always draws max_num_samples, as legacy runs did (the precision is never
+# reachable), and samples in worker processes.
+_PEC = {"noise_model": "local_depolarizing", "mode": "barrier", "precision": 1e-6, "process_isolation": True}
+_ZNE = {"scale_factors": [1, 3, 5, 7], "extrapolators": ["linear", "polynomial", "exponential", "richardson"]}
+_PNA = {"max_err_terms": 10_000, "max_obs_terms": 10_000}
+
+# Each technique name and the LLQM technique and options it runs, taken from
+# the legacy script's unprofiled branch. Legacy sequential runs use barrier mode.
+TECHNIQUE_PRESETS: dict[str, tuple[str, JSONObject]] = {
+    "unmitigated": ("unmitigated", {}),
+    "measurement-mitigated": ("ibm_estimator", {"mitigation": "trex"}),
+    "zne": ("zne", {**_ZNE, "folding_methods": ["global", "random"], "mode": "barrier"}),
+    "zne-optimized": ("zne", {**_ZNE, "folding_methods": ["global"], "mode": "pipelined"}),
+    "zne-ibm": ("ibm_estimator", {"mitigation": "zne", "zne": {
+        "noise_factors": [1, 3, 5, 7],
+        "extrapolator": ["linear", "polynomial_degree_2", "exponential", "double_exponential"]}}),
+    "pec": ("pec", {**_PEC, "max_num_samples": 100}),
+    "pec-optimized": ("pec", {**_PEC, "max_num_samples": 32}),
+    "pec-ibm": ("ibm_estimator", {"mitigation": "pec", "pec": {"max_overhead": 100.0}}),
+    "pna": ("pna", {**_PNA, "num_terms_to_measure": 500}),
+    "pna-optimized": ("pna", {**_PNA, "num_terms_to_measure": 500, "precision_tier_fractions": [0.7, 0.2, 0.07],
+                              "num_processes": 16}),
+    "pna-post": ("pna", {**_PNA, "variant": "post"}),
+    "sqd": ("sqd", {}),
+}
+
+
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"must be positive, got {value}")
+    return value
+
+
+def _add_common_arguments(parser: argparse.ArgumentParser, *, batch: bool) -> None:
+    """Arguments that are shared between run and batch."""
+    many = {"nargs": "+"} if batch else {}
+    parser.add_argument("--technique", required=True, choices=TECHNIQUES, metavar="TECHNIQUE", **many,
+                        help=("techniques to run (several allowed)" if batch else "technique to run")
+                             + f": {', '.join(TECHNIQUES)}")
+    if batch:
+        parser.add_argument("--backend-name", nargs="+", default=None,
+                            help=f"IBM backends to run on (default: {' '.join(DEFAULT_BACKENDS)}; "
+                                 "without --real, those with no fake snapshot are skipped)")
+    else:
+        parser.add_argument("--backend-name", required=True, help="IBM backend to run on (e.g. ibm_fez)")
+    parser.add_argument("--real", action="store_true",
+                        help="run on the real QPU instead of a simulator with the backend's noise")
+    parser.add_argument("--api-file", type=Path, default=DEFAULT_API_FILE,
+                        help="JSON file holding the IBM Quantum API key (default: apikey.json at the repo root)")
+    parser.add_argument("--api-key", default=None,
+                        help='name of the key under "_all_keys" in --api-file (default: its "apikey")')
+    parser.add_argument("--optimization", action="store_true",
+                        help="transpile at optimization level 3 instead of 0")
+    parser.add_argument("--profile", action="store_true", help="record resource usage while each run executes")
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR,
+                        help="results go in a timestamped directory under this one (default: %(default)s)")
+    parser.add_argument("--verbose", action="store_true", help="log at INFO instead of WARNING")
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="llqm", description="Low-Level Quantum Machine")
     commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser("run", help="run an OpenQASM program end to end",
-                              description="Run an OpenQASM 2/3 program through the LLQM task, result, "
-                                          "and continuation path and print a JSON job summary.")
+
+    run = commands.add_parser("run", help="run one program with one technique on one backend",
+                              description="Run one OpenQASM program with one technique on one backend.")
     run.add_argument("source", type=Path, help="OpenQASM file")
-    run.add_argument("--shots", type=int, default=None, help="shots per measured circuit (default 1024)")
-    run.add_argument("--seed", type=int, default=None, help="seed for transpilation and simulator sampling")
-    run.add_argument("--optimization-level", type=int, default=None, choices=range(4),
-                     help="transpiler optimization level (default 0)")
-    run.add_argument("--technique", default="unmitigated",
-                     help="technique: unmitigated, zne, pec, pna, sqd, ibm_estimator (default unmitigated)")
-    run.add_argument("--technique-options", type=json.loads, default=None, help="technique options as JSON")
-    run.add_argument("--backend", default=None, help="quantum backend ID (default aer, or device with --device)")
-    run.add_argument("--device", default=None, help="add a fake-device Aer backend named 'device' (e.g. fake_fez)")
-    run.add_argument("--config", type=Path, default=None, help="runtime configuration file (JSON or TOML)")
-    run.add_argument("--observable", action="append", default=[],
-                     help="Pauli label to estimate (repeatable), or average_z; omit for sampling")
-    run.add_argument("--mirror", action="store_true", help="run U followed by U^-1 with the average-Z reference")
-    run.add_argument("--reference", choices=["statevector"], default=None, help="attach exact references")
-    run.add_argument("--layout", default=None, help="layout decision: esp_best, esp_worst, or transpiler")
-    run.add_argument("--layout-options", type=json.loads, default=None, help="layout options as JSON")
-    run.add_argument("--shot-budget", type=int, default=None, help="maximum total shots")
-    run.add_argument("--fidelity-target", type=float, default=None,
-                     help="minimum reference agreement; needs a reference (--mirror or --reference)")
-    run.add_argument("--quantum-time-budget", type=float, default=None,
-                     help="QPU seconds (needs a backend that reports QPU time)")
-    run.add_argument("--classical-time-budget", type=float, default=None, help="CPU/GPU seconds (not enforceable yet)")
-    run.add_argument("--memory-budget", type=int, default=None, help="peak bytes (not enforceable yet)")
-    run.add_argument("--timeout", type=float, default=None,
-                     help="cancel the job if it has not ended after this many seconds "
-                          "(a running simulation still finishes before the command returns)")
-    run.add_argument("--observations", type=Path, default=None, help="write profiler observations (JSON lines)")
-    run.add_argument("--output", type=Path, default=None, help="also write the JSON summary to this file")
-    run.add_argument("--log-level", default="WARNING", help="Python logging level (default WARNING)")
-    experiment = commands.add_parser("experiment", help="run an experiment specification (JSON)")
-    experiment.add_argument("spec", type=Path)
-    experiment.add_argument("--output-dir", type=Path, default=None)
-    experiment.add_argument("--timeout", type=float, default=None, help="per-job timeout in seconds")
-    experiment.add_argument("--log-level", default="WARNING")
-    stats = commands.add_parser("telemetry-stats", help="summarize a run-level telemetry CSV")
-    stats.add_argument("csv", type=Path)
-    for name, text in (("ibm-stats", "collect IBM backend error statistics (needs credentials)"),
-                       ("ibm-usage", "show IBM Runtime instance usage (needs credentials)")):
-        command = commands.add_parser(name, help=text)
-        command.add_argument("--token-env", default=None, help="environment variable holding the token")
-        command.add_argument("--token-file", default=None, help="key file with 'apikey' or '_all_keys'")
-        command.add_argument("--token-name", default=None, help="key name within the key file")
-        command.add_argument("--output", type=Path, default=None, help="CSV output")
-        if name == "ibm-stats":
-            command.add_argument("backends", nargs="+")
+    _add_common_arguments(run, batch=False)
+
+    batch = commands.add_parser("batch", help="run every combination of programs, techniques, and backends",
+                                description="Run every program with every technique on every backend, "
+                                            "--repetitions times. The arguments are those of run, except "
+                                            "that programs, techniques, and backends may be repeated.")
+    batch.add_argument("sources", type=Path, nargs="*", metavar="source", help="OpenQASM files")
+    batch.add_argument("--qasm-path", type=Path, default=None,
+                       help="directory searched recursively for .qasm files")
+    batch.add_argument("--path-file", type=Path, default=None,
+                       help="text file of .qasm paths, one per line, relative to the file's directory")
+    batch.add_argument("--repetitions", type=_positive_int, default=1,
+                       help="times to repeat every combination (default 1)")
+    _add_common_arguments(batch, batch=True)
     return parser
 
 
-def _service(args):
-    from qiskit_ibm_runtime import QiskitRuntimeService
+def _programs(args: argparse.Namespace) -> list[Path]:
+    """Return the QASM files to run"""
+    if args.command == "run":
+        return [args.source]
+    programs = list(args.sources)
+    if args.qasm_path is not None:
+        programs += args.qasm_path.rglob("*.qasm")
+    if args.path_file is not None:
+        for line in args.path_file.read_text().splitlines():
+            if not line.strip():
+                continue
+            path = args.path_file.parent / line.strip()
+            if path.is_file() and path.suffix == ".qasm":
+                programs.append(path)
+            else:
+                logging.getLogger(__name__).warning("skipping invalid QASM path in %s: %s", args.path_file, path)
+    return list(dict.fromkeys(programs))
 
-    from llqm.config import read_token
 
-    options = {k: v for k, v in (("token_env", args.token_env), ("token_file", args.token_file),
-                                 ("token_name", args.token_name)) if v}
-    return QiskitRuntimeService(token=read_token(options))
+def _simulated_device(name: str) -> str:
+    """Return the fake snapshot that simulates IBM backend ``name`` (``ibm_fez`` -> ``fake_fez``)."""
+    return "fake_" + name.removeprefix("ibm_")
+
+
+def _requested_backends(args: argparse.Namespace) -> list[str]:
+    """Return the backend names asked for, defaults included, without duplicates."""
+    if args.command == "run":
+        return [args.backend_name]
+    return list(dict.fromkeys(args.backend_name or DEFAULT_BACKENDS))
+
+
+def _resolve_backends(parser: argparse.ArgumentParser, args: argparse.Namespace) -> list[str]:
+    """Return the backends to run on, rejecting simulated backends that have no fake snapshot.
+
+    Certain backends are incompatible with the AER simulator as they have no fake snapshot.
+    If real mode is not enabled, then we check that every backend can be simulated and reject those that cannot.
+    """
+    names = _requested_backends(args)
+    if args.real:
+        return names
+    try:
+        from llqm.backends.ibm.aer import fake_device_names
+
+        available = set(fake_device_names())
+    except ModuleNotFoundError:
+        return names  # run_experiment reports the missing dependency.
+    missing = [name for name in names if _simulated_device(name) not in available]
+    if missing and (args.command == "run" or args.backend_name is not None):
+        simulable = ", ".join(sorted("ibm_" + device.removeprefix("fake_") for device in available))
+        parser.error(f"no fake snapshot simulates {', '.join(missing)} (--backend-name takes IBM backend names, "
+                     f"simulated without --real as fake_<name>); available: {simulable}")
+    if missing:
+        logging.getLogger(__name__).warning("skipping default backends with no fake snapshot to simulate them: %s",
+                                            ", ".join(missing))
+    names = [name for name in names if name not in missing]
+    if not names:
+        parser.error("none of the default backends has a fake snapshot; name one with --backend-name")
+    return names
+
+
+def _backend_spec(name: str, args: argparse.Namespace) -> JSONObject:
+    """Return the runtime entry for one backend: the QPU itself, or its fake snapshot on Aer."""
+    if args.real:
+        spec: JSONObject = {"id": name, "kind": "ibm", "backend_name": name, "token_file": str(args.api_file)}
+        if args.api_key:
+            spec["token_name"] = args.api_key
+        return spec
+    device = _simulated_device(name)
+    return {"id": device, "kind": "aer", "device": device}
+
+
+def build_spec(args: argparse.Namespace, programs: Sequence[Path]) -> JSONObject:
+    """Return the experiment specification for parsed run or batch arguments."""
+    techniques = args.technique if args.command == "batch" else [args.technique]
+    backend_names = _requested_backends(args)
+    backends = [_backend_spec(name, args) for name in dict.fromkeys(backend_names)]
+    common = {"shots": SHOTS, "optimization_level": 3 if args.optimization else 0}
+    runs = []
+    for backend in backends:
+        for name in dict.fromkeys(techniques):
+            technique, options = TECHNIQUE_PRESETS[name]
+            runs.append({"label": f"{name}@{backend['id']}", "technique": technique, "backend": backend["id"],
+                         "options": {**common, **options}})
+    spec: JSONObject = {
+        "name": f"llqm-{args.command}",
+        "repetitions": getattr(args, "repetitions", 1),
+        "runtime": {"backends": [{"id": "local", "kind": "local"},
+                                 {"id": "process", "kind": "process", "max_workers": PROCESS_WORKERS},
+                                 *backends]},
+        "workloads": [{"qasm": str(path), "mirror": True} for path in programs],
+        "runs": runs,
+    }
+    if args.profile:
+        spec["telemetry"] = {"enabled": True, "interval_s": 1.0, "perf": True}
+    return spec
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the command line; return 0 on success and 1 otherwise."""
-    args = _parser().parse_args(argv)
-    logging.basicConfig(level=getattr(args, "log_level", "WARNING").upper(),
-                        format="%(levelname)s %(name)s: %(message)s")
-    if args.command == "experiment":
-        from llqm.experiments.runner import load_spec, run_experiment
+    """Run the command line; return 0 when every job completed, 1 otherwise, 2 on bad input."""
+    
+    parser = _parser()
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-        rows = run_experiment(load_spec(args.spec), output_dir=args.output_dir, timeout=args.timeout)
-        print(json.dumps({"runs": len(rows), "statuses": sorted({r["status"] for r in rows})}))
-        return 0 if all(r["status"] == "completed" for r in rows) else 1
-    if args.command == "telemetry-stats":
-        import csv as _csv
+    techniques = set(args.technique if args.command == "batch" else [args.technique])
 
-        from llqm.telemetry import telemetry_stats
+    ##
+    # Input validation and sanity checks
+    ##
 
-        with open(args.csv) as handle:
-            samples = [{k: (float(v) if v not in ("", None) and k != "timestamp" else (v or None))
-                        for k, v in row.items()} for row in _csv.DictReader(handle)]
-        print(json.dumps(telemetry_stats(samples), indent=2))
-        return 0
-    if args.command in ("ibm-stats", "ibm-usage"):
-        from llqm.experiments.ibm_stats import backend_error_stats, instance_usage, write_rows
+    # If the IBM backend is selected, then we need to run on real hardware
+    if not args.real and (needs_hardware := sorted(HARDWARE_ONLY_TECHNIQUES & techniques)):
+        verb: Literal['needs', 'need'] = "needs" if len(needs_hardware) == 1 else "need"
+        parser.error(f"{', '.join(needs_hardware)} {verb} --real (IBM runtime mitigation runs only on hardware)")
 
-        service = _service(args)
-        rows = backend_error_stats(service, args.backends) if args.command == "ibm-stats" else instance_usage(service)
-        if args.output:
-            write_rows(rows, args.output)
-        print(json.dumps(rows, indent=2, default=str))
-        return 0
-    if args.shots is not None and args.shots <= 0:
-        print("llqm: --shots must be positive", file=sys.stderr)
+    # If the ZNE technique is selected, then we cannot use optimization level 3
+    # It folds away the noise amplification that ZNE relies on, so it must be run at level 0
+    if args.optimization and (level_zero := sorted(LEVEL_ZERO_TECHNIQUES & techniques)):
+        parser.error(f"--optimization cannot be used with {', '.join(level_zero)}: "
+                     "ZNE folds are compiled at optimization level 0, and higher levels can cancel them")
+
+    # Ensure the API key file exists if it is provided
+    if args.real and not args.api_file.is_file():
+        parser.error(f"--real needs an API key file; {args.api_file} does not exist")
+
+    # Ensure every simulated backend has a fake snapshot; defaults without one are skipped
+    backends = _resolve_backends(parser, args)
+    if args.command == "batch":
+        args.backend_name = backends
+
+    # Batch specific tests
+    if args.command == "batch":
+
+        # Ensure that at least one program is provided and that the provided paths exist
+        if not (args.sources or args.qasm_path or args.path_file):
+            parser.error("batch needs at least one program: give sources, --qasm-path, or --path-file")
+
+        # Ensure that the provided paths exist and are of the correct type
+        if args.qasm_path is not None and not args.qasm_path.is_dir():
+            parser.error(f"--qasm-path {args.qasm_path} is not a directory")
+
+        # Ensure that the provided paths exist and are of the correct type
+        if args.path_file is not None and not args.path_file.is_file():
+            parser.error(f"--path-file {args.path_file} does not exist")
+
+    programs = _programs(args)
+
+    # If we are empty, then we did not find any programs to run
+    if not programs:
+        parser.error("no QASM programs found")
+
+    # Ensure that all provided programs exist
+    if missing := [str(p) for p in programs if not p.is_file()]:
+        parser.error(f"QASM file not found: {', '.join(missing)}")
+
+    stems = [p.stem for p in programs]
+
+    # Ensure that no two programs share a file name
+    if duplicates := {s for s in stems if stems.count(s) > 1}:
+        parser.error(f"programs share a file name, so their results would overwrite: {', '.join(duplicates)}")
+
+    output_dir = args.output_dir / datetime.now().strftime("%Y%m%d_%H%M%S")
+    try:
+        rows = run_experiment(build_spec(args, programs), output_dir=output_dir)
+    except ModuleNotFoundError as error:
+        print(f"llqm: missing dependency {error.name!r}; install LLQM with its extras: pip install 'llqm[all]'",
+              file=sys.stderr)
         return 2
-    constraints = Constraints(
-        fidelity_target=args.fidelity_target, shot_budget=args.shot_budget,
-        quantum_time_budget_s=args.quantum_time_budget, classical_time_budget_s=args.classical_time_budget,
-        memory_budget_bytes=args.memory_budget,
-    )
-    options = dict(args.technique_options or {})
-    for key, value in (("shots", args.shots), ("seed", args.seed), ("optimization_level", args.optimization_level)):
-        if value is not None:
-            options.setdefault(key, value)
-    if args.technique == "unmitigated":
-        options.setdefault("shots", 1024)
-    backend = args.backend or ("device" if args.device else "aer")
-    job = run_program(args.source, technique=args.technique, backend=backend, technique_options=options,
-                      observables=tuple(args.observable), mirror=args.mirror, references=args.reference,
-                      constraints=constraints, device=args.device, config=args.config, layout=args.layout,
-                      layout_options=args.layout_options, timeout=args.timeout, observations_path=args.observations)
-    text = json.dumps(describe_job(job), indent=2, default=str)
-    print(text)
-    if args.output is not None:
-        args.output.write_text(text + "\n")
-    return 0 if job.status is JobStatus.COMPLETED else 1
+    print(json.dumps({"output_dir": str(output_dir), "runs": len(rows),
+                      "statuses": {s: sum(r["status"] == s for r in rows) for s in sorted({r["status"] for r in rows})}},
+                     indent=2))
+    return 0 if all(r["status"] == "completed" for r in rows) else 1
