@@ -27,7 +27,7 @@ from llqm.common.types import JSONObject, ResourceType
 from llqm.common.validation import validate_json_object, validate_nonempty_string, validate_nonnegative_real
 from llqm.core._job_accounting import BudgetAssessment, BudgetState, UsageEntry, UsageLedger
 from llqm.core.application import Application, Classification, Constraints
-from llqm.core.artifact import Artifact, CalibrationSnapshot
+from llqm.core.artifact import Artifact, ArtifactKind, CalibrationSnapshot
 from llqm.core.continuation import Continuation, ContinuationInputs
 from llqm.core.result import ContinuationRun, ResourceUsage, TaskResult, TaskResultStatus, TaskTiming
 from llqm.core.task import Task, TaskType
@@ -323,7 +323,14 @@ class JobContext:
         self._plan_attempt = {0: 0}
         self._tasks: dict[str, Task] = {}
         self._continuations: dict[str, Continuation] = {}
+
+        # Maps artifact IDs to an artifact instance
         self._artifacts: dict[str, Artifact] = {}
+
+        # Maps artifact kinds to a list of the IDs of that kind
+        # Useful for getting all artifacts of a kind without having to search
+        self._artifact_types: dict[ArtifactKind, list[str]] = defaultdict(list)
+
         self._diagnostic_artifacts: dict[str, Artifact] = {}
         self._snapshots: dict[str, CalibrationSnapshot] = {}
         self._results: dict[str, TaskResult] = {}
@@ -388,8 +395,6 @@ class JobContext:
         task or continuation is registered, because the Preprocessor's
         decisions depend on it. Return the classified application.
         """
-        if not isinstance(classification, Classification):
-            raise TypeError("classification must be a Classification")
         with self._lock:
             self._active()
             if self._tasks or self._continuations:
@@ -455,6 +460,11 @@ class JobContext:
         return self._view("_artifacts")
 
     @property
+    def artifact_types(self) -> Mapping[ArtifactKind, list[str]]:
+        """Maps artifact kinds to a list of the IDs of that kind."""
+        return self._view("_artifact_types")
+
+    @property
     def diagnostic_artifacts(self) -> Mapping[str, Artifact]:
         """Unpublished handler artifacts kept for inspection."""
         return self._view("_diagnostic_artifacts")
@@ -494,6 +504,12 @@ class JobContext:
         """Counted execution contributions keyed by report kind and report ID."""
         with self._lock:
             return MappingProxyType(dict(self._ledger.entries))
+
+    def get_artifacts_by_kind(self, kind: ArtifactKind) -> list[Artifact]:
+        """Return a list of artifacts of the given kind."""
+        with self._lock:
+            artifact_ids = self._artifact_types.get(kind, [])
+            return [self._artifacts[aid] for aid in artifact_ids]
 
     def drain_events(self) -> tuple[JobEvent, ...]:
         """Atomically return queued notifications in order and clear the queue."""
@@ -904,6 +920,9 @@ class JobContext:
         claimed input artifacts as dependencies. Both require the declared
         output names and kinds, correct ownership, usable dependencies, and
         valid snapshot references. No artifacts are published here.
+
+        If this artifact does not belong to a task, then owner should be None.
+        This will skip the task-specific checks.
         """
         records = self._unique(artifacts, Artifact, "artifact_id")
         staged_ids = {a.artifact_id for stage in self._stages.values() for a in stage.artifacts}
@@ -911,6 +930,11 @@ class JobContext:
             raise ValueError("artifact ID already registered")
         if len({a.output_name for a in artifacts}) != len(artifacts):
             raise ValueError("duplicate output name")
+
+        if owner is None:
+            # just return and don't check owner
+            return records
+
         if {a.output_name: a.kind for a in artifacts} != owner.expected_outputs:
             raise ValueError("artifact outputs do not match declaration")
         for artifact in artifacts:
@@ -956,7 +980,30 @@ class JobContext:
                 raise ValueError("task outputs cannot be published")
             records = self._validate_artifacts(artifacts, task, self._artifacts, result=result)
             self._artifacts.update(records)
+
+            # We also need to update the artifact type mapping for the newly published artifacts
+
+            for artifact in artifacts:
+                self._artifact_types[artifact.kind].append(artifact.artifact_id)
+
             self._published[task_id] = tuple(records)
+
+    def publish_artifact(self, artifact: Artifact) -> None:
+        """
+        Adds a single artifact to this job,
+        and does not relate it to a task ID.
+
+        Args:
+            artifact (Artifact): Artifact to add
+        """
+
+        with self._lock:
+            self._active()
+            records = self._validate_artifacts([artifact], None, self._artifacts)
+            self._artifacts.update(records)
+
+            # We also need to update the artifact type mapping for the newly published artifact
+            self._artifact_types[artifact.kind].append(artifact.artifact_id)
 
     def _input_snapshot_ids(self, artifact_id, visited, artifacts=None):
         """Collect snapshots from an artifact and its dependencies.
@@ -1687,6 +1734,7 @@ def describe_job(job: JobContext) -> JSONObject:
                      "assessment": None if outcome is None else outcome.fidelity_assessment},
         "final_artifact": final,
         "provenance": provenance,
+        "viable_backends": [a.data for a in job.get_artifacts_by_kind(ArtifactKind.BACKEND_SELECTION)],
         "tasks": [{
             "task_id": task.task_id, "stage": task.stage, "technique": task.technique,
             "type": f"{task.task_type.resource}/{task.task_type.interface}",
