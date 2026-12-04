@@ -42,10 +42,17 @@ from llqm.core.artifact import Artifact, CalibrationSnapshot
 from llqm.core.result import ResourceUsage
 from llqm.core.task import Task
 
-__all__ = ["AerAdapter", "DeviceCalibration", "fake_device"]
+__all__ = ["AerAdapter", "DeviceCalibration", "fake_device", "fake_device_names"]
 
 # Provider options a task may set; the shot count comes only from QPUOperation.shots.
 _SUPPORTED_OPTIONS = frozenset({"seed_simulator"})
+
+
+def fake_device_names() -> list[str]:
+    """Return the names of the installed fake IBM devices (for example ``fake_fez``), sorted."""
+    from qiskit_ibm_runtime.fake_provider import FakeProviderForBackendV2
+
+    return sorted(backend.name for backend in FakeProviderForBackendV2().backends())
 
 
 def fake_device(name: str) -> Any:
@@ -55,11 +62,10 @@ def fake_device(name: str) -> Any:
     """
     from qiskit_ibm_runtime.fake_provider import FakeProviderForBackendV2
 
-    provider = FakeProviderForBackendV2()
-    names = sorted(backend.name for backend in provider.backends())
+    names = fake_device_names()
     if name not in names:
         raise ValueError(f"unknown fake device {name!r}; available: {', '.join(names)}")
-    return provider.backend(name)
+    return FakeProviderForBackendV2().backend(name)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
