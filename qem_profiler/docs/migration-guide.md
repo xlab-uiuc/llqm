@@ -41,16 +41,20 @@ Commands and code paths below assume the repository root as the working director
 
 ### `motivational_exp.py`
 
-Each `--*-runs` flag becomes a `[[runs]]` entry. `examples/experiments/offline_suite.toml` reproduces the simulation branches on a fake device:
+`llqm run` and `llqm batch` take this script's arguments (see [Commands](../../docs/running-llqm.md#commands)):
 
 ```sh
-llqm experiment examples/experiments/offline_suite.toml --output-dir out/suite
+llqm batch --path-file qem_profiler/experiments/programs.txt --technique zne pec pna --profile
 ```
 
-- `--real --backend-name ibm_fez` becomes an `ibm` backend in `[runtime]`; the IBM-only branches (`--ibm-runs`, `--measurement-mitigated`) use `ibm_estimator` and are rejected, not skipped, on a simulator.
-- `--optimization` becomes `optimization_level = 3` in a run's options (ZNE requires 0).
-- `--profiler-runs` becomes `[telemetry] enabled = true` (and `perf = true`); legacy profiled runs used barrier modes, which are `mode = "barrier"`.
-- `--qasm-path`/`--path-file` become one `[[workloads]]` entry per file.
+- The provider and profiler flags combine into technique names: `--zne-runs --mitiq-runs` is `--technique zne`, `--zne-optimized-runs` is `zne-optimized`, `--zne-runs --ibm-runs` is `zne-ibm`, `--pna-post-runs` is `pna-post`, `--measurement-mitigated` is `measurement-mitigated`, and so on. Each name runs the legacy unprofiled configuration.
+- `--profiler-runs` becomes `--profile`, which records telemetry (psutil and `perf`, not PCM) for the whole batch and no longer switches the optimized runs to their barrier configurations.
+- Without `--real`, backends are simulated from fake snapshots (`ibm_fez` → `fake_fez`), not the live device's noise, and need no API key.
+- `zne-ibm`, `pec-ibm`, and `measurement-mitigated` are rejected without `--real` instead of skipped; `--optimization` is rejected with `zne` and `zne-optimized`, which compile folds at level 0.
+- Shots stay 4096. PEC draws exactly its legacy sample count, in worker processes.
+- `--enable-pinning` (a no-op in the legacy script) is dropped. Results are LLQM job summaries and `summary.csv` rather than the legacy per-technique JSON files, and no stdout log file is written.
+
+`examples/experiments/offline_suite.toml` is a hand-written specification of the simulation branches for `run_experiment`.
 
 ### `configuration_exp.py`
 
@@ -68,11 +72,11 @@ Current runner limitations: the generated model records no concrete layout, so t
 
 | Legacy | LLQM |
 | --- | --- |
-| `plot_profiles.py` statistics | `llqm telemetry-stats telemetry.csv` (missing counters stay null) |
+| `plot_profiles.py` statistics | `llqm.telemetry.telemetry_stats(samples)` (missing counters stay null) |
 | `join_pyspy.py` | not ported (py-spy is not installed; the join relies on a start-time heuristic) |
-| `collect_ibm_qpu_stats.py` | `llqm ibm-stats ibm_fez ibm_marrakesh --token-env IBM_APIKEY --output stats.csv` |
-| `generate_plots.py` | not ported; `ibm-stats` CSV columns follow the legacy names |
-| `check_quantum_usage.py` | `llqm ibm-usage --token-file apikey.json --token-name NAME` |
+| `collect_ibm_qpu_stats.py` | `llqm.experiments.ibm_stats.backend_error_stats(service, backends)` and `write_rows` |
+| `generate_plots.py` | not ported; `backend_error_stats` columns follow the legacy names |
+| `check_quantum_usage.py` | `llqm.experiments.ibm_stats.instance_usage(service)` |
 
 ## Behavior changes
 

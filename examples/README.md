@@ -5,11 +5,11 @@ Run these from a checkout after installing LLQM. The quickstart uses only the de
 | Example | Command | Requirements | Expected result |
 | --- | --- | --- | --- |
 | Bell sampling | `python examples/quickstart.py` | Base installation; seconds on a typical laptop | Completed job, 1024 total shots, only `00`/`11` |
-| CLI sampling | `llqm run examples/circuits/bell.qasm --shots 1024 --seed 7` | Base installation | JSON summary with counts and provenance |
-| Small experiment | `llqm experiment examples/experiments/quickstart.toml --output-dir out/quickstart` | Base installation | Job summaries and observations |
-| Mitigation comparison | `llqm experiment examples/experiments/offline_suite.toml --output-dir out/suite` | `.[all]`; legacy circuit fixtures in the checkout | Multiple technique results; potentially substantial runtime |
-| Layout and configuration sweep | `llqm experiment examples/experiments/configuration_matrix.toml --output-dir out/configuration-matrix` | `.[all]`; legacy fixtures; larger memory/time budget | Good/bad-layout sweep; full-size validation remains pending |
-| Configuration/layout study | `llqm experiment examples/experiments/end_to_end.toml --output-dir out/end-to-end` | `.[all]`; legacy fixtures; larger memory/time budget | Model/layout comparison; known model-layout and drift-timer issues |
+| CLI run | `llqm run examples/circuits/bell.qasm --technique unmitigated --backend-name ibm_fez --output-dir out/cli` | `.[ibm]` (fake device snapshot) | Mirrored Bell circuit on `fake_fez`; job summary and `summary.csv` |
+| Small experiment | `python -c "from llqm.experiments.runner import load_spec, run_experiment; run_experiment(load_spec('examples/experiments/quickstart.toml'), output_dir='out/quickstart')"` | Base installation | Job summaries and observations |
+| Mitigation comparison | `python -c "from llqm.experiments.runner import load_spec, run_experiment; run_experiment(load_spec('examples/experiments/offline_suite.toml'), output_dir='out/suite')"` | `.[all]`; legacy circuit fixtures in the checkout | Multiple technique results; potentially substantial runtime |
+| Layout and configuration sweep | `python -c "from llqm.experiments.runner import load_spec, run_experiment; run_experiment(load_spec('examples/experiments/configuration_matrix.toml'), output_dir='out/configuration-matrix')"` | `.[all]`; legacy fixtures; larger memory/time budget | Good/bad-layout sweep; full-size validation remains pending |
+| Configuration/layout study | `python -c "from llqm.experiments.runner import load_spec, run_experiment; run_experiment(load_spec('examples/experiments/end_to_end.toml'), output_dir='out/end-to-end')"` | `.[all]`; legacy fixtures; larger memory/time budget | Model/layout comparison; known model-layout and drift-timer issues |
 
 The larger research experiments are not five-minute tutorials. Their exact runtime and memory depend on workload, settings, and hardware. They use fake-device simulation, not IBM hardware. See [migration notes](../qem_profiler/docs/migration-guide.md) for workflow assumptions.
 

@@ -1,5 +1,6 @@
 # Representative offline experiment suite (the motivational_exp.py workflow, run through LLQM).
-# Run with:  python -m llqm experiment examples/experiments/offline_suite.toml --output-dir out/suite
+# Run with:  python -c "from llqm.experiments.runner import load_spec, run_experiment; run_experiment(load_spec('examples/experiments/offline_suite.toml'), output_dir='out/suite')"
+# (llqm batch --technique ... runs the same workflow from the command line.)
 name = "offline_suite"
 repetitions = 1
 seed = 1234

@@ -9,19 +9,15 @@ For a small example independent of legacy fixtures, start with [the Bell quickst
 ## Quick start
 
 ```sh
-# Unmitigated sampling on the noiseless simulator (the original path).
-llqm run qem_profiler/experiments/vqe_n4.qasm --shots 4096 --seed 1234
+# One program, one technique, simulated on the fake snapshot of ibm_fez (no credentials needed).
+llqm run qem_profiler/experiments/vqe_n4.qasm --technique zne --backend-name ibm_fez
 
-# Mirror the program explicitly and estimate the average-Z observable with ZNE on a fake device,
-# asking for the mirror score to reach 0.5.
-llqm run qem_profiler/experiments/vqe_n4.qasm --mirror --technique zne --device fake_fez \
-    --shots 4000 --seed 1 --fidelity-target 0.5 --observations observations.jsonl
+# Every program listed in a path file with three techniques on two backends, three times each, profiled.
+llqm batch --path-file qem_profiler/experiments/programs.txt --technique unmitigated zne pna \
+    --backend-name ibm_fez ibm_marrakesh --repetitions 3 --profile
 
-# Estimate explicit Pauli observables with exact references.
-llqm run qem_profiler/experiments/vqe_n4.qasm --observable ZZII --observable XXXX --reference statevector
-
-# Run an experiment specification (sweeps, repetitions, models, telemetry).
-llqm experiment examples/experiments/offline_suite.toml --output-dir out/suite
+# IBM Runtime mitigation on the real QPU, with a named key from the key file.
+llqm run qem_profiler/experiments/vqe_n4.qasm --technique zne-ibm --backend-name ibm_fez --real --api-key lab
 ```
 
 From Python:
@@ -40,29 +36,37 @@ with LLQMMaster(backends=[LocalAdapter(), AerAdapter(backend_id="dev", device="f
 estimate = job.artifacts[job.outcome.candidate_artifact_id].data   # values, std_errors, raw_values, ...
 ```
 
-`llqm.interface.describe_job(job)` returns the JSON summary the command prints: outcome, fidelity assessment, final artifact, provenance, every task and handler run with labelled timing and usage, and budget assessments.
+`llqm.core.job.describe_job(job)` returns the JSON summary written for each run: outcome, fidelity assessment, final artifact, provenance, every task and handler run with labelled timing and usage, and budget assessments.
 
 ## Commands
 
-`llqm run SOURCE` options:
+The command line mirrors `qem_profiler/scripts/experiments/motivational_exp.py`. `llqm run SOURCE` runs one program with one technique on one backend; `llqm batch` runs every program with every technique on every backend. Both always mirror the program (U then U⁻¹, average-Z observable, reference 1.0), use 4096 shots, and write an experiment directory (see [Experiments](#experiments)) under a timestamped directory in `--output-dir`. They print a status count and exit 0 when every job completed, 1 otherwise, and 2 on invalid arguments.
 
-| Option                                                    | Meaning                                                                                                                  |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `--technique`                                           | `unmitigated` (default), `zne`, `pec`, `pna`, `sqd`, `ibm_estimator`                                         |
-| `--technique-options JSON`                              | technique options (see [Techniques](#techniques)); `--shots`, `--seed`, `--optimization-level` fill the common ones |
-| `--backend ID`                                          | quantum backend (default `aer`, or `device` with `--device`)                                                       |
-| `--device NAME`                                         | add a fake IBM device simulator named `device` (for example `fake_fez`); unknown names are rejected                  |
-| `--config FILE`                                         | runtime configuration (JSON or TOML, see [Configuration](#configuration)) instead of the default backends                 |
-| `--observable LABEL`                                    | Pauli label to estimate (repeatable) or `average_z`; omit for sampling                                                 |
-| `--mirror`                                              | run U then U⁻¹ with the average-Z observable and its exact reference 1.0                                               |
-| `--reference statevector`                               | attach exact noiseless references (small programs)                                                                       |
-| `--layout STRATEGY`, `--layout-options JSON`          | layout decision task: `esp_best`, `esp_worst`, `transpiler`                                                        |
-| `--fidelity-target F`                                   | minimum reference agreement; requires a reference                                                                        |
-| `--shot-budget N`, `--quantum-time-budget S`          | enforced budgets (see [Constraints](#constraints))                                                                        |
-| `--observations FILE`                                   | write profiler observations (JSON lines)                                                                                 |
-| `--timeout S`, `--output FILE`, `--log-level LEVEL` | as before                                                                                                                |
+| Option | Meaning |
+| --- | --- |
+| `--technique NAME` | one for `run`, one or more for `batch`; each name is a fixed configuration (table below) |
+| `--backend-name NAME` | IBM backend; one (required) for `run`, one or more for `batch` (default `ibm_kingston ibm_fez ibm_marrakesh`) |
+| `--real` | run on the QPU; otherwise on an Aer simulator with the backend's fake snapshot (`ibm_fez` → `fake_fez`), not its live noise. A named backend with no snapshot in the installed qiskit-ibm-runtime is rejected; a default one (currently `ibm_kingston`) is skipped with a warning |
+| `--api-file FILE`, `--api-key NAME` | key file for `--real` (default `apikey.json` at the repository root) and the key's name under `_all_keys` (default: its top-level `apikey`) |
+| `--optimization` | transpile at optimization level 3 instead of 0; rejected with `zne` and `zne-optimized` |
+| `--profile` | sample psutil and `perf` telemetry over the whole run; does not change any configuration |
+| `--output-dir DIR` | default `~/data/motivational_experiments` |
+| `--verbose` | log at INFO instead of WARNING |
+| `batch`: `SOURCE...`, `--qasm-path DIR`, `--path-file FILE` | programs: files, a directory searched recursively, and a list of paths relative to the list's directory; programs must have distinct file names |
+| `batch`: `--repetitions N` | repeat every combination N times (default 1) |
 
-Other commands: `llqm experiment SPEC [--output-dir DIR] [--timeout S]`, `llqm telemetry-stats CSV`, and, with credentials, `llqm ibm-stats BACKEND... --token-env VAR` and `llqm ibm-usage --token-file FILE [--token-name NAME]`.
+| Name | Runs |
+| --- | --- |
+| `unmitigated` | `unmitigated` |
+| `measurement-mitigated` | `ibm_estimator`, TREX (`--real` only) |
+| `zne`, `zne-optimized` | `zne`, scales 1, 3, 5, 7, four extrapolators; global and random folding in barrier mode, or global folding pipelined |
+| `zne-ibm` | `ibm_estimator` ZNE, noise factors 1, 3, 5, 7 (`--real` only) |
+| `pec`, `pec-optimized` | `pec`, local-depolarizing model, exactly 100 or 32 samples, barrier mode, sampling in 32 worker processes |
+| `pec-ibm` | `ibm_estimator` PEC, maximum overhead 100 (`--real` only) |
+| `pna`, `pna-optimized`, `pna-post` | `pna` with 10,000 error and observable terms; 500 measured terms, plus tiered shots and 16 propagation processes for `-optimized`; the `post` variant |
+| `sqd` | `sqd` |
+
+The presets are in `TECHNIQUE_PRESETS` in `llqm/interface.py`. `llqm.experiments.runner.run_experiment(spec)` runs any other specification from Python.
 
 ## Inputs
 
@@ -137,7 +141,7 @@ The Profiler (`profiler/profile.py`) records one JSON observation per task resul
 
 ## Experiments
 
-`llqm experiment SPEC` runs a specification (see `llqm/experiments/runner.py` and `examples/experiments/`): workloads (QASM files or Trotter circuits, explicit mirroring, references, targets) times runs (technique, backend, options, `grid` sweeps, `layout`, `model` building, `drift` injection, `max_refreshes`), each repeated as independent jobs with derived seeds. Outputs: per-run JSON summaries, `summary.csv`/`summary.json` (values, references, scores, shots, QPU tasks, quantum and classical time, per-stage execution time), `observations.jsonl`, configuration models, and telemetry. The [migration guide](../qem_profiler/docs/migration-guide.md) maps the legacy experiment scripts to specifications.
+`run_experiment(spec)`, which `llqm run` and `llqm batch` build a specification for, runs a specification (see `llqm/experiments/runner.py` and `examples/experiments/`): workloads (QASM files or Trotter circuits, explicit mirroring, references, targets) times runs (technique, backend, options, `grid` sweeps, `layout`, `model` building, `drift` injection, `max_refreshes`), each repeated as independent jobs with derived seeds. Outputs: per-run JSON summaries, `summary.csv`/`summary.json` (values, references, scores, shots, QPU tasks, quantum and classical time, per-stage execution time), `observations.jsonl`, configuration models, and telemetry. A run entry that raises (for example an unreadable program) becomes a row with status `error` and the exception as its reason, and the remaining entries still run; the summary is written even when the experiment is interrupted. The [migration guide](../qem_profiler/docs/migration-guide.md) maps the legacy experiment scripts to specifications.
 
 ## Tests
 
