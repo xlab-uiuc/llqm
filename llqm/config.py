@@ -32,7 +32,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from llqm.common.types import JSONObject
+from llqm.common.types import JSONObject, JSONValue
 from llqm.common.validation import (
     validate_json_object,
     validate_nonempty_string,
@@ -93,6 +93,10 @@ class RuntimeConfig:
     observations_path: str | None = None
     log_level: str = "WARNING"
     classification: bool = False
+
+    # Preferred backend IDs to utilize, will only choose backends in this list
+    # if empty, then all backends are considered
+    preferred_backend: Sequence[int] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         backends = tuple(self.backends)
@@ -172,7 +176,7 @@ def build_backends(config: RuntimeConfig) -> tuple[Any, ...]:
     """Construct the configured adapters in configuration order."""
     adapters = []
     for spec in config.backends:
-        options = dict(spec.options)
+        options: dict[str, JSONValue] = dict(spec.options)
         if spec.kind == BackendKind.LOCAL:
             from llqm.backends.local import LocalAdapter
 
