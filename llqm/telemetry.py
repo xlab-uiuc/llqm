@@ -318,6 +318,9 @@ class NvidiaSmiCollector(_Collector):
                     data[f"device.gpu{index}_{name}"] = None
         return data
 
+    def stop(self) -> str | None:
+        return None
+
 
 class RunTelemetry:
     """Sample run-level telemetry from a separate process while a run executes.
