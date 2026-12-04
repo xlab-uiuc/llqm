@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any
 from uuid import uuid4
 
@@ -24,6 +25,28 @@ from llqm.common.validation import (
 )
 
 __all__ = ["Artifact", "CalibrationSnapshot"]
+
+
+class ArtifactKind(StrEnum):
+    """The main kinds of artifacts LLQM can produce.
+
+    Each artifact MUST have one of these kinds that describe what it is.
+    We have some built in, but producers can also specify that the artifact is 'unknown'.
+    """
+
+    EXPECTATION_VALUES = "expectation_values"
+    NOISE_MODEL = "noise_model"
+    READOUT_CALIBRATION = "readout_calibration"
+
+    # Backends that have been chosen for this particular job
+    # These backends will be considered for layout selection and execution
+    BACKEND_SELECTION = "backend_selection"
+
+    # A layout for a particular backend
+    BACKEND_LAYOUT = "backend_layout"
+
+    # For custom artifacts that don't fit into any of the above categories
+    UNKNOWN = "unknown" 
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -123,7 +146,7 @@ class Artifact:
     the copied dictionaries are read-only by convention.
     """
 
-    kind: str
+    kind: ArtifactKind
     output_name: str
     data: Any = field(repr=False)
     job_id: str
