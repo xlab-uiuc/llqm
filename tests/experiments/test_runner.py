@@ -55,6 +55,34 @@ def test_experiment_runs_every_repetition_as_its_own_job(tmp_path):
     assert len(list((tmp_path / "runs").rglob("*.json"))) == len(rows)
 
 
+@pytest.mark.aer
+def test_a_failing_entry_is_recorded_and_the_experiment_continues(tmp_path):
+    broken = tmp_path / "broken.qasm"
+    broken.write_text('OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[2];\nhh q[0];\n')
+    spec = {
+        "runtime": {"backends": [{"id": "local", "kind": "local"}, {"id": "dev", "kind": "aer"}]},
+        "workloads": [{"qasm": str(broken), "mirror": True}, {"qasm": VQE_N4, "mirror": True}],
+        "runs": [{"label": "unmitigated", "technique": "unmitigated", "backend": "dev", "options": {"shots": 100}}]}
+    rows = run_experiment(spec, output_dir=tmp_path / "out")
+    assert [(r["workload"], r["status"]) for r in rows] == [("mirror_broken", "error"), ("mirror_vqe_n4", "completed")]
+    assert "OpenQASM 2 import failed" in rows[0]["reason"]
+    with open(tmp_path / "out" / "summary.csv") as handle:
+        assert [r["status"] for r in csv.DictReader(handle)] == ["error", "completed"]
+    observations = Profiler.load(tmp_path / "out" / "observations.jsonl")
+    assert {o["job_id"] for o in observations} == {rows[1]["job_id"]}
+
+
+def test_a_runtime_that_cannot_be_built_is_recorded_for_every_workload(tmp_path):
+    spec = {
+        "runtime": {"backends": [{"id": "dev", "kind": "aer", "device": "fake_nonexistent"}]},
+        "workloads": [{"qasm": VQE_N4, "mirror": True}, {"trotter": {"num_qubits": 2}}],
+        "runs": [{"label": "unmitigated", "technique": "unmitigated", "backend": "dev"}]}
+    rows = run_experiment(spec, output_dir=tmp_path)
+    assert [(r["workload"], r["status"]) for r in rows] == [("mirror_vqe_n4", "error"), ("trotter_n2", "error")]
+    assert "unknown fake device 'fake_nonexistent'" in rows[0]["reason"]
+    assert (tmp_path / "summary.csv").exists()
+
+
 def test_ibm_backend_statistics_from_recorded_properties():
     from llqm.backends.ibm.aer import fake_device
 
