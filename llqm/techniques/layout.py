@@ -22,10 +22,10 @@ These are cheap filters, not fidelity predictions; selection records every
 candidate and its scores.
 """
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 import heapq
 import math
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from statistics import median
 from typing import Any
 
