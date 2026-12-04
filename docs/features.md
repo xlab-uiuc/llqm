@@ -35,3 +35,9 @@ We can take this into account when choosing which backend to run on.
 
 We can greatly simplify the dataclasses and validators by using pydantic to automatically validate parameter values.
 This will require a pretty large rewrite.
+
+## Interface
+
+Currently, it seems like it is very IBM oriented. This is fine for now,
+but I think at some point we should have a more generic entrypoint,
+or have an interface specifically for using IBM backends.
