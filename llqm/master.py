@@ -9,8 +9,8 @@ candidates to the Post-processor for completion, and cancellation requests
 to the Executor.
 """
 
-from collections.abc import Iterable, Mapping
 import logging
+from collections.abc import Iterable, Mapping
 from threading import Event, Lock, Thread
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Self
@@ -20,6 +20,7 @@ from llqm.backends.registry import BackendRegistry
 from llqm.common.types import JSONObject, JSONValue
 from llqm.common.validation import validate_nonnegative_real
 from llqm.core.application import Application
+from llqm.core.artifact import Artifact, ArtifactKind
 from llqm.core.job import JobContext, JobEvent, JobOutcome, JobStatus
 from llqm.fidelity.checker import FidelityChecker
 from llqm.orchestration.drift import DriftGate
@@ -29,6 +30,7 @@ from llqm.orchestration.postprocessor import PostProcessor
 from llqm.orchestration.preprocessor import Preprocessor
 from llqm.orchestration.result_queue import ResultQueue
 from llqm.orchestration.task_queue import TaskQueues
+from llqm.policy.backend_select import BaseBackendSelector, SelectAllBackends
 from llqm.profiler.profile import Profiler
 from llqm.techniques.registry import TechniqueRegistry
 
@@ -63,7 +65,7 @@ class LLQMMaster:
                  fidelity_checker: FidelityChecker | None = None,
                  poll_interval_s: float = 0.05, recovery_timeout_s: float = 60,
                  profiler: Profiler | None = None, drift_gate: DriftGate | None = None,
-                 max_refreshes: int = 1) -> None:
+                 max_refreshes: int = 1, preferred_backends: Iterable[str] | None = None) -> None:
         """Wire the shared services; defaults are the local CPU and Aer backends.
 
         ``profiler`` receives every task and handler observation and each
@@ -77,6 +79,7 @@ class LLQMMaster:
         self._poll = poll_interval_s
         self._recovery_timeout = recovery_timeout_s
         self.backends = BackendRegistry(default_backends() if backends is None else backends)
+        self.preferred_backends: list[str] = [] if preferred_backends is None else list(preferred_backends)
         self.task_queues = TaskQueues()
         self.result_queue = ResultQueue()
         fidelity = fidelity_checker or FidelityChecker()
@@ -98,13 +101,21 @@ class LLQMMaster:
         self._threads: tuple[Thread, ...] = ()
         self._state = "new"
 
+        ###
+        # Policy components
+        ###
+
+        # The backend selection policy, as of now we just default to all backends
+        # TODO: Have this be configurable instead of hardcoded
+        self.back_select: BaseBackendSelector = SelectAllBackends()
+
     @classmethod
     def from_config(cls, config: "RuntimeConfig", *, techniques: TechniqueRegistry | None = None,
                     **options: Any) -> Self:
         """Build a runtime from a ``RuntimeConfig``; ``options`` pass to the constructor."""
         from llqm.config import build_backends
 
-        return cls(backends=build_backends(config), techniques=techniques,
+        return cls(backends=build_backends(config), preferred_backends=config.preferred_backend, techniques=techniques,
                    poll_interval_s=config.poll_interval_s, recovery_timeout_s=config.recovery_timeout_s,
                    profiler=Profiler(config.observations_path), **options)
 
@@ -149,6 +160,27 @@ class LLQMMaster:
                        "configuration_model": None if configuration_model is None else configuration_model.basis}
             job = JobContext(application, metadata={"request": request, **(metadata or {})},
                              recovery_timeout_s=self._recovery_timeout)
+
+            # Before we do anything, we need to figure out the viable backends for this job
+            # If any of these sets are empty, then we need to exclude it from the intersection
+
+            all_backs = set(self.backends._adapters.keys())
+
+            preferred_backs = set(self.preferred_backends) if self.preferred_backends else all_backs
+            application_backs = set(application.hints.backends) if application.hints.backends else all_backs
+            selected_backs = set(self.back_select.select(self.backends)) if self.back_select else all_backs
+
+            backs = all_backs & preferred_backs & application_backs & selected_backs
+
+            # Add the viable backends to the job data as an artifact
+            # TODO: Are these provided values correct? Need to double check
+            # Also, producer task ID may cause problems, either we hardcode an accepted ID for LLQM master,
+            # or we relax the validation to allow for a None producer task ID
+
+            jobs = Artifact(output_name="viable_backends", job_id=job.job_id, producer_task_id="LLQM_MASTER", plan_version=0, kind=ArtifactKind.BACKEND_SELECTION, data=list(backs))
+
+            job.publish_artifact(jobs)
+
             self._jobs[job.job_id] = job
             self._finished[job.job_id] = Event()
         self.preprocessor.start(job, technique_options=technique_options, layout_options=layout_options,
