@@ -48,8 +48,14 @@ class Layouts:
     Result of layout selection,
     contains all candidate layouts and the final choice.
 
-    If choice is None, then no layout was chosen and this backend
-    is unable to run this application.
+    ``choice`` None means one of two things, told apart by the candidates:
+
+    - No candidates: the selector imposed no layout (as ``TranspilerLayout``
+      does), so the technique compiles without an initial layout and the
+      transpiler chooses one. This backend can run the application.
+    - Candidates but no choice: none of them was acceptable, so this backend
+      cannot run the application. If the placement policy picks it anyway,
+      the job ends as INFEASIBLE.
     """
 
     # All the candidate layouts we considered
