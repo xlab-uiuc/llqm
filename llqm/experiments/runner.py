@@ -39,7 +39,9 @@ with ``mirror`` (explicit, default false), ``observable`` (``average_z``
 or null for sampling), ``references`` (``statevector`` to attach exact
 references), and ``fidelity_target``. A run names a technique, backend,
 options, an optional ``grid`` of option lists (a sweep), optional
-``layout`` strategy with ``layout_options``, ``max_refreshes``, and
+``layout`` (an ``EspLayout`` strategy, configured with
+``layout_options``; the run's master uses that layout policy),
+``max_refreshes``, and
 optional ``drift`` (``{"after_s", "error_scale"}``) that recalibrates the
 run's device backend while the job runs. A ``model`` run measures its grid
 (with the experiment's repetitions), builds a configuration model, and then
@@ -67,6 +69,7 @@ from llqm.config import RuntimeConfig
 from llqm.core.application import Application, Constraints, Hints
 from llqm.core.job import JobContext, describe_job
 from llqm.master import LLQMMaster
+from llqm.policy.layout import EspLayout
 from llqm.profiler.models import (
     build_configuration_model,
     calibration_key,
@@ -94,10 +97,9 @@ def load_spec(path: str | Path) -> dict[str, Any]:
     return json.loads(path.read_text())
 
 
-def build_workload(spec: Mapping[str, Any], *, technique: str, backend: str,
-                   layouts: Sequence[str] = ()) -> Application:
+def build_workload(spec: Mapping[str, Any], *, technique: str, backend: str) -> Application:
     """Build the Application for one workload entry and one run's selections."""
-    hints = Hints(techniques=(technique,), backends=(backend,), layouts=tuple(layouts))
+    hints = Hints(techniques=(technique,), backends=(backend,))
     constraints = Constraints(fidelity_target=spec.get("fidelity_target"), shot_budget=spec.get("shot_budget"))
     if "qasm" in spec:
         app = qasm_benchmark(spec["qasm"], hints=hints, constraints=constraints, observable=spec.get("observable", "average_z"))
@@ -194,7 +196,9 @@ def run_experiment(spec: Mapping[str, Any], *, output_dir: str | Path | None = N
     try:
         for run in spec["runs"]:
             try:
-                master = LLQMMaster.from_config(config, max_refreshes=run.get("max_refreshes", 1))
+                layout_policy = EspLayout(run["layout"], **run.get("layout_options", {})) if run.get("layout") else None
+                master = LLQMMaster.from_config(config, max_refreshes=run.get("max_refreshes", 1),
+                                                layout_policy=layout_policy)
             except Exception as error:
                 rows += [_error_row(workload, run, error) for workload in spec["workloads"]]
                 continue
@@ -244,9 +248,8 @@ def _run_entry(master: LLQMMaster, run: Mapping[str, Any], workload: Mapping[str
     """
     name = _workload_name(workload)
     label = run.get("label", run["technique"])
-    layouts = (run["layout"],) if run.get("layout") else ()
-    app = build_workload(workload, technique=run["technique"], backend=run["backend"], layouts=layouts)
-    request = {"layout_options": run.get("layout_options")}
+    app = build_workload(workload, technique=run["technique"], backend=run["backend"])
+    request = {}
     if "model" in run:
         model_spec = run["model"]
         runs = []
