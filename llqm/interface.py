@@ -29,6 +29,7 @@ from llqm.experiments.runner import run_experiment
 from llqm.frontends.openqasm import OpenQASMFrontend
 from llqm.frontends.qiskit import to_sparse_pauli_op
 from llqm.master import LLQMMaster, default_backends
+from llqm.policy.layout import EspLayout
 
 __all__ = ["main", "run_openqasm", "run_program"]
 
@@ -75,12 +76,17 @@ def run_program(source: str | Path, *, technique: str = "unmitigated", backend: 
     the explicit mirror transformation; ``references="statevector"``
     attaches exact references; ``device`` adds a fake-device Aer backend
     named ``device``; ``config`` loads a runtime configuration instead.
+    ``layout`` names an ``EspLayout`` strategy (``esp_best``, ``esp_worst``
+    or ``transpiler``) configured with ``layout_options``; without it the
+    transpiler chooses the layout.
     """
     
     if constraints is None:
         constraints = Constraints()
 
-    hints = Hints(techniques=(technique,), backends=(backend,), layouts=(layout,) if layout else ())
+    # Built first, so an unknown strategy or option fails before any work starts.
+    layout_policy = EspLayout(layout, **(layout_options or {})) if layout else None
+    hints = Hints(techniques=(technique,), backends=(backend,))
     application = OpenQASMFrontend().convert(source, hints=hints, constraints=constraints)
     n = application.program.num_qubits
 
@@ -98,14 +104,14 @@ def run_program(source: str | Path, *, technique: str = "unmitigated", backend: 
     elif references == "statevector" and application.observables:
         application = with_exact_references(application)
     if config is not None:
-        master = LLQMMaster.from_config(load_config(config))
+        master = LLQMMaster.from_config(load_config(config), layout_policy=layout_policy)
     else:
         from llqm.backends.ibm.aer import AerAdapter
 
         backends = list(default_backends()) + ([AerAdapter(backend_id="device", device=device)] if device else [])
-        master = LLQMMaster(backends=backends)
+        master = LLQMMaster(backends=backends, layout_policy=layout_policy)
     with master:
-        job = master.submit(application, technique_options=technique_options or {}, layout_options=layout_options)
+        job = master.submit(application, technique_options=technique_options or {})
         try:
             master.wait(job, timeout)
         except TimeoutError:
