@@ -117,7 +117,6 @@ class BackendView:
     so we provide a lightweight view of the backend. 
     """
 
-
     description: BackendDescription
 
     # Compilation target is the SDK-specific object that the adapter uses to compile a program for this backend.
