@@ -56,7 +56,9 @@ def test_observations_correlate_with_tasks_runs_and_outcome(tmp_path):
     assert outcome["status"] == "completed" and outcome["application_name"] == "bell"
     for observation in tasks:
         task = job.tasks[observation["subject_id"]]
-        assert observation["stage"] == task.stage and observation["technique"] == "unmitigated"
+        # Layout and placement decisions precede the technique, so they name none.
+        technique = None if task.stage in ("layout_selection", "placement_selection") else "unmitigated"
+        assert observation["stage"] == task.stage and observation["technique"] == technique
         assert observation["configuration"] == task.configuration
         if observation["task_type"] == "qpu/qiskit.sampler":
             assert observation["requested_shots"] == 500 and observation["circuit"]["num_qubits"] >= 2

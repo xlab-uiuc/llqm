@@ -53,6 +53,20 @@ def run(app=None, *, backends=None, shots=2048, seed=11):
                           timeout=TIMEOUT)
 
 
+DECISION_STAGES = ("layout_selection", "placement_selection")
+
+
+def start_decided(master, app, **options):
+    """Start a job by hand and run its layout and placement decisions, one CPU task each."""
+    job = JobContext(app)
+    master.publish_viable_backends(job)
+    assert master.preprocessor.start(job, **options)
+    for _ in DECISION_STAGES:
+        assert master.planner.dispatch_ready() == 1
+        assert master.postprocessor.process_next(TIMEOUT)
+    return job
+
+
 def by_stage(job, stage):
     (task,) = [t for t in job.tasks.values() if t.stage == stage]
     return task
@@ -111,17 +125,17 @@ def test_counts_follow_the_ideal_distribution_and_seed_reproduces_them():
 
 
 def test_qpu_task_is_created_by_the_preparation_continuation():
-    # Step the components by hand: only the CPU preparation task exists until
-    # its continuation runs, which then registers the QPU task bound to Aer.
+    # Step the components by hand: after the layout decisions, only the CPU
+    # preparation task exists until its continuation runs, which then
+    # registers the QPU task bound to Aer.
     master = LLQMMaster()
-    job = JobContext(application())
-    assert master.preprocessor.start(job, technique_options={"shots": 256, "seed": 3})
-    (prepare,) = job.tasks.values()
+    job = start_decided(master, application(), technique_options={"shots": 256, "seed": 3})
+    (prepare,) = [t for t in job.tasks.values() if t.stage not in DECISION_STAGES]
     assert prepare.task_type.resource == "cpu" and prepare.backend_id is None
 
     assert master.planner.dispatch_ready() == 1
     assert master.postprocessor.process_next(TIMEOUT)
-    (prepare_run,) = job.continuation_runs.values()
+    (prepare_run,) = [r for r in job.continuation_runs.values() if r.continuation_id == prepare.continuation_id]
     assert job.continuation_states[prepare.continuation_id] is ContinuationState.SUCCEEDED
     sample = by_stage(job, "sample")
     assert sample.continuation_id != prepare.continuation_id
@@ -146,6 +160,8 @@ class RejectingAer(AerAdapter):
 
 class FailingLocal(LocalAdapter):
     def _execute(self, task, inputs):
+        if task.stage in DECISION_STAGES:  # Fail the technique's preparation, not the layout decisions.
+            return super()._execute(task, inputs)
         raise MemoryError("preparation ran out of memory")
 
 

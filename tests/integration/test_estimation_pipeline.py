@@ -92,7 +92,9 @@ def test_fake_device_layout_snapshot_and_reproducibility(runtime):
     (snapshot,) = first.snapshots.values()
     assert snapshot.metadata["device"] == "fake_manila" and snapshot.captured_at is not None
     for task in first.tasks.values():
-        assert task.calibration_snapshot_ids == (snapshot.snapshot_id,)
+        # The placement task inherits its calibration through its input layouts instead.
+        expected = () if task.stage == "placement_selection" else (snapshot.snapshot_id,)
+        assert task.calibration_snapshot_ids == expected
     for result in first.results.values():
         if result.backend_id == "manila":
             assert result.execution_calibration_snapshot_id == snapshot.snapshot_id

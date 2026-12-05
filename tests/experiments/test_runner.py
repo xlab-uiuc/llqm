@@ -44,6 +44,14 @@ def test_experiment_runs_every_repetition_as_its_own_job(tmp_path):
     assert len(set(seeds)) == 2  # Independent repetitions have their own seeds.
     zne = [r for r in rows if r["run"] == "zne"]
     assert all(r["score"] is not None and "zne_fold" in r["stage_times"] for r in zne)
+    # Simulated execution time splits into the simulator's own time and the overhead around it.
+    for r in zne:
+        stages = r["stage_times"]
+        assert stages["zne_execute:simulation"] + stages["zne_execute:overhead"] == pytest.approx(
+            stages["zne_execute"], rel=1e-6)
+        assert r["simulation_time_s"] == pytest.approx(stages["zne_execute:simulation"])
+        assert r["simulation_overhead_s"] == pytest.approx(stages["zne_execute:overhead"])
+    assert all("zne_fold:simulation" not in r["stage_times"] for r in zne)  # CPU stages are not split.
     with open(tmp_path / "summary.csv") as handle:
         assert len(list(csv.DictReader(handle))) == len(rows)
     model = json.loads((tmp_path / "models" / "mirror_vqe_n4_model.json").read_text())

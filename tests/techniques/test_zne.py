@@ -93,7 +93,11 @@ def stepped(device, mode):
     """Run fold tasks one at a time, returning the job after the first fold's continuation."""
     master = LLQMMaster(backends=[LocalAdapter(max_concurrency=1), device])
     job = JobContext(mirrored())
+    master.publish_viable_backends(job)
     assert master.preprocessor.start(job, technique_options={"shots": 100, "seed": 1, "mode": mode})
+    for _ in ("layout_selection", "placement_selection"):  # The decisions run one CPU task each first.
+        assert master.planner.dispatch_ready() == 1
+        assert master.postprocessor.process_next(60)
     assert master.planner.dispatch_ready() == 1
     assert master.postprocessor.process_next(60)
     return master, job

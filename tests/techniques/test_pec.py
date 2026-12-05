@@ -90,9 +90,13 @@ def test_pipelined_sampling_streams_into_execution(truth, monkeypatch, baseline_
     monkeypatch.setattr(pec_module, "sample_pec_circuits", held_sample)
     master = LLQMMaster(backends=[LocalAdapter(max_concurrency=1), truth])
     job = JobContext(application())
+    master.publish_viable_backends(job)
     try:
-        master.preprocessor.start(job, technique_options={"shots": 100, "seed": 1, "max_num_samples": 4,
-                                                          "fallback_2q_error": FALLBACK_2Q})
+        assert master.preprocessor.start(job, technique_options={"shots": 100, "seed": 1, "max_num_samples": 4,
+                                                                 "fallback_2q_error": FALLBACK_2Q})
+        for _ in ("layout_selection", "placement_selection"):  # The decisions run one CPU task each first.
+            assert master.planner.dispatch_ready() == 1
+            assert master.postprocessor.process_next(60)
         # Finish the noise model, which creates the sampling tasks and baseline.
         assert master.planner.dispatch_ready() >= 1
         assert master.postprocessor.process_next(60)

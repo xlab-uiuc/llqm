@@ -46,6 +46,7 @@ def test_sqd_pipeline_and_failure_paths():
         counts = next(a for a in job.artifacts.values() if a.kind == "counts").data
         assert final.kind == "sqd_energies"
         assert final.data["energy"] == pytest.approx(reference(counts, H)[0], abs=1e-9)
-        assert {t.stage for t in job.tasks.values()} == {"sqd_prepare", "sqd_sample", "sqd_solve"}
+        assert {t.stage for t in job.tasks.values()} == {"layout_selection", "placement_selection",
+                                                         "sqd_prepare", "sqd_sample", "sqd_solve"}
         two = QiskitFrontend().convert(qc, observables=[H, H], hints=Hints(techniques=("sqd",), backends=("aer",)))
         assert "exactly one observable" in master.run(two, timeout=60).outcome.reason
