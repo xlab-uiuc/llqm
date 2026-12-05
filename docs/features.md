@@ -52,3 +52,9 @@ We have LOTS of data that is laying around in different classes.
 Maybe it would be useful to support storing this data in a non-volatile database of some kind
 instead of in-memory?
 This should be an optional feature.
+
+## QEM Selection Policy
+
+Do we need a user policy for choosing the QEM method/parameters?
+Should this go before or after the layout/backend selection?
+Personally I think it must go after (so we have a good understanding of the errors present).
