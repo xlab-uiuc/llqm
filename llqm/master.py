@@ -31,6 +31,8 @@ from llqm.orchestration.preprocessor import Preprocessor
 from llqm.orchestration.result_queue import ResultQueue
 from llqm.orchestration.task_queue import TaskQueues
 from llqm.policy.backend_select import BaseBackendSelector, SelectAllBackends
+from llqm.policy.layout import BaseLayoutSelector, TranspilerLayout
+from llqm.policy.placement import BasePlacementSelector, BestPlacement
 from llqm.profiler.profile import Profiler
 from llqm.techniques.registry import TechniqueRegistry
 
@@ -65,14 +67,18 @@ class LLQMMaster:
                  fidelity_checker: FidelityChecker | None = None,
                  poll_interval_s: float = 0.05, recovery_timeout_s: float = 60,
                  profiler: Profiler | None = None, drift_gate: DriftGate | None = None,
-                 max_refreshes: int = 1, preferred_backends: Iterable[str] | None = None) -> None:
+                 max_refreshes: int = 1, preferred_backends: Iterable[str] | None = None,
+                 layout_policy: BaseLayoutSelector | None = None,
+                 placement_policy: BasePlacementSelector | None = None) -> None:
         """Wire the shared services; defaults are the local CPU and Aer backends.
 
         ``profiler`` receives every task and handler observation and each
         job's outcome; a fresh in-memory Profiler is used when omitted.
         ``drift_gate`` checks calibration before QPU dispatch (a default
         gate when omitted); ``max_refreshes`` bounds calibration refreshes
-        per job.
+        per job. ``layout_policy`` chooses a layout on each viable backend
+        (default: ``TranspilerLayout``, which leaves it to the transpiler) and ``placement_policy``
+        chooses the backend and layout to run on (default: best ``log_esp``).
         """
         validate_nonnegative_real(poll_interval_s, "poll_interval_s")
         validate_nonnegative_real(recovery_timeout_s, "recovery_timeout_s")
@@ -85,8 +91,9 @@ class LLQMMaster:
         fidelity = fidelity_checker or FidelityChecker()
         self.executor = Executor(self.result_queue, on_capacity=self.task_queues.notify)
         self.techniques = techniques or TechniqueRegistry()
-        self.preprocessor = Preprocessor(self.backends, self.techniques,
-                                         self.task_queues, fidelity, max_refreshes=max_refreshes)
+        self.preprocessor = Preprocessor(self.backends, self.techniques, self.task_queues, fidelity,
+                                         layout_policy or TranspilerLayout(), placement_policy or BestPlacement(),
+                                         max_refreshes=max_refreshes)
         self.drift_gate = drift_gate if drift_gate is not None else DriftGate()
         self.planner = Planner(self.task_queues, self.backends, self.executor,
                                on_job_changed=self.job_changed, drift_gate=self.drift_gate)
@@ -144,7 +151,7 @@ class LLQMMaster:
         return self
 
     def submit(self, application: Application, *, technique_options: Mapping[str, JSONValue] | None = None,
-               metadata: JSONObject | None = None, layout_options: Mapping[str, JSONValue] | None = None,
+               metadata: JSONObject | None = None,
                configuration_model: "ConfigurationModel | None" = None) -> JobContext:
         """Create a job for ``application``, admit it, and start its technique.
 
@@ -156,37 +163,42 @@ class LLQMMaster:
             if self._state != "running":
                 raise RuntimeError("runtime is not running")
             request = {"technique_options": dict(technique_options or {}),
-                       "layout_options": dict(layout_options or {}),
                        "configuration_model": None if configuration_model is None else configuration_model.basis}
             job = JobContext(application, metadata={"request": request, **(metadata or {})},
                              recovery_timeout_s=self._recovery_timeout)
 
             # Before we do anything, we need to figure out the viable backends for this job
-            # If any of these sets are empty, then we need to exclude it from the intersection
-
-            all_backs = set(self.backends._adapters.keys())
-
-            preferred_backs = set(self.preferred_backends) if self.preferred_backends else all_backs
-            application_backs = set(application.hints.backends) if application.hints.backends else all_backs
-            selected_backs = set(self.back_select.select(self.backends)) if self.back_select else all_backs
-
-            backs = all_backs & preferred_backs & application_backs & selected_backs
-
-            # Add the viable backends to the job data as an artifact
-            # TODO: Are these provided values correct? Need to double check
-            # Also, producer task ID may cause problems, either we hardcode an accepted ID for LLQM master,
-            # or we relax the validation to allow for a None producer task ID
-
-            jobs = Artifact(output_name="viable_backends", job_id=job.job_id, producer_task_id="LLQM_MASTER", plan_version=0, kind=ArtifactKind.BACKEND_SELECTION, data=list(backs))
-
-            job.publish_artifact(jobs)
+            self.publish_viable_backends(job)
 
             self._jobs[job.job_id] = job
             self._finished[job.job_id] = Event()
-        self.preprocessor.start(job, technique_options=technique_options, layout_options=layout_options,
-                                configuration_model=configuration_model)
+        self.preprocessor.start(job, technique_options=technique_options, configuration_model=configuration_model)
         self.job_changed(job)
         return job
+
+    def publish_viable_backends(self, job: JobContext) -> None:
+        """Publish the job's viable backends as its ``BACKEND_SELECTION`` artifact.
+
+        The Preprocessor chooses among these, so a job started without
+        ``submit`` needs this first.
+        """
+        # If any of these sets are empty, then we need to exclude it from the intersection
+        all_backs = set(self.backends._adapters.keys())
+
+        preferred_backs = set(self.preferred_backends) if self.preferred_backends else all_backs
+        application_backs = set(job.application.hints.backends) if job.application.hints.backends else all_backs
+        selected_backs = set(self.back_select.select(self.backends)) if self.back_select else all_backs
+
+        backs = all_backs & preferred_backs & application_backs & selected_backs
+
+        # Add the viable backends to the job data as an artifact
+        # TODO: Are these provided values correct? Need to double check
+        # Also, producer task ID may cause problems, either we hardcode an accepted ID for LLQM master,
+        # or we relax the validation to allow for a None producer task ID
+
+        jobs = Artifact(output_name="viable_backends", job_id=job.job_id, producer_task_id="LLQM_MASTER", plan_version=0, kind=ArtifactKind.BACKEND_SELECTION, data=list(backs))
+
+        job.publish_artifact(jobs)
 
     def wait(self, job: JobContext, timeout: float | None = None) -> JobOutcome:
         """Block until ``job`` ends and return its outcome.
@@ -211,7 +223,7 @@ class LLQMMaster:
 
     def run(self, application: Application, *, technique_options: Mapping[str, JSONValue] | None = None,
             timeout: float | None = None, **request: Any) -> JobContext:
-        """Submit ``application`` (``request`` passes layout options or a model) and wait for it to end."""
+        """Submit ``application`` (``request`` passes a configuration model) and wait for it to end."""
         job = self.submit(application, technique_options=technique_options, **request)
         self.wait(job, timeout)
         return job
