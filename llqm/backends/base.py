@@ -9,9 +9,8 @@ their own methods.
 from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
-from llqm.backends.adapter import BackendAdapter
 from llqm.common.types import JSONObject, ResourceType
 from llqm.common.validation import (
     validate_identifier_sequence,
@@ -22,6 +21,9 @@ from llqm.common.validation import (
 )
 from llqm.core.artifact import CalibrationSnapshot
 from llqm.core.task import Task, TaskType
+
+if TYPE_CHECKING:
+    from llqm.backends.adapter import BackendAdapter
 
 __all__ = ["BackendCapability", "BackendDescription", "PYTHON_CPU", "QISKIT_SAMPLER"]
 
@@ -130,6 +132,6 @@ class BackendView:
         return self.description.backend_id
 
     @classmethod
-    def of(cls, adapter: BackendAdapter) -> Self:
+    def of(cls, adapter: "BackendAdapter") -> Self:
         """Capture ``adapter``'s current description, target, and calibration."""
         return cls(adapter.description, adapter.compilation_target(), adapter.calibration_snapshot())
