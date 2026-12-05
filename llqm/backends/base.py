@@ -9,7 +9,9 @@ their own methods.
 from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
+from typing import Any, Self
 
+from llqm.backends.adapter import BackendAdapter
 from llqm.common.types import JSONObject, ResourceType
 from llqm.common.validation import (
     validate_identifier_sequence,
@@ -18,6 +20,7 @@ from llqm.common.validation import (
     validate_positive_integer,
     validate_sequence,
 )
+from llqm.core.artifact import CalibrationSnapshot
 from llqm.core.task import Task, TaskType
 
 __all__ = ["BackendCapability", "BackendDescription", "PYTHON_CPU", "QISKIT_SAMPLER"]
@@ -101,3 +104,33 @@ class BackendDescription:
             return False
         return (task.task_type in self.task_types
                 and set(task.resources.capabilities) <= set(self.capabilities))
+
+
+@dataclass(frozen=True, slots=True)
+class BackendView:
+    """
+    ALl the info a policy needs to know about a backend.
+
+    Policies run inside CPU tasks, which a process-isolated backend executes
+    in another process. 
+    This may require pickling, and sending the full registry over can be complicated,
+    so we provide a lightweight view of the backend. 
+    """
+
+
+    description: BackendDescription
+
+    # Compilation target is the SDK-specific object that the adapter uses to compile a program for this backend.
+    compilation_target: Any = field(repr=False)
+
+    # Snapshot of the backend's calibration at the time of planning.
+    calibration: CalibrationSnapshot | None = field(repr=False)
+
+    @property
+    def backend_id(self) -> str:
+        return self.description.backend_id
+
+    @classmethod
+    def of(cls, adapter: BackendAdapter) -> Self:
+        """Capture ``adapter``'s current description, target, and calibration."""
+        return cls(adapter.description, adapter.compilation_target(), adapter.calibration_snapshot())
