@@ -1,20 +1,20 @@
 """Initial decisions, admission, technique startup, and recovery decisions.
 
-With classification disabled, the technique is selected explicitly from the
-application's hints (the first entry). The candidate quantum backends are
-the job's viable backends, chosen by the master and published as its
-``BACKEND_SELECTION`` artifact. Admission keeps the candidates on which some
-plan can run: it drops backends that cannot execute quantum work, that the
-technique cannot run the program on, whose budgets cannot be enforced, or
-that the layout policy rejects. If none is left, the job ends as INFEASIBLE
-with every reason.
+The candidate quantum backends are the job's viable backends, chosen by the
+master and published as its ``BACKEND_SELECTION`` artifact. Admission keeps
+the candidates on which some plan can run: it drops backends that cannot
+execute quantum work, whose budgets cannot be enforced, or that the layout
+policy rejects. If none is left, the job ends as INFEASIBLE with every reason.
 
 Decisions: every admitted backend gets a CPU task running the user's layout
 policy, which chooses a layout for that backend. Their outputs fan in to one
 continuation that registers a single CPU task running the user's placement
-policy over all of them; its continuation starts the technique on the chosen
-backend and layout. A configuration model, when supplied, then selects the
-technique options if its basis matches the job.
+policy over all of them. Its continuation registers a CPU task running the
+user's QEM policy, which chooses and configures the technique. The chosen
+technique is then admitted on the placed backend (it must run the program
+there and fit the shot budget, otherwise the job is INFEASIBLE) and started,
+exactly as the policy configured it, on the chosen backend and layout. The
+submitted technique options and configuration model are handed to the policy.
 
 When a continuation is blocked, the owning technique may register
 replacement work. Stale calibration (expired by the Drift Gate, or a known
@@ -45,9 +45,9 @@ from llqm.orchestration.drift import DRIFT_REASON
 from llqm.orchestration.task_queue import TaskQueues
 from llqm.policy.layout import BackendView, BaseLayoutSelector
 from llqm.policy.placement import BasePlacementSelector
-from llqm.profiler.models import ConfigurationModel, calibration_key, circuit_fingerprint, select_configuration
+from llqm.policy.qem import QEMContext, QEMPolicy
+from llqm.profiler.models import ConfigurationModel
 from llqm.techniques.base import Technique, TechniqueContext
-from llqm.techniques.registry import TechniqueRegistry
 
 __all__ = ["Preprocessor"]
 
@@ -55,12 +55,14 @@ logger = logging.getLogger(__name__)
 
 STAGE_LAYOUT = "layout_selection"
 STAGE_PLACEMENT = "placement_selection"
+STAGE_QEM = "qem_selection"
 NO_LAYOUT = "no acceptable layout"
 NO_BACKEND = "no viable quantum backend"
 MODEL_MISMATCH = "configuration model basis does not match"
+TECHNIQUE_NOT_ADMISSIBLE = "chosen technique is not admissible"
 # Decision failures that mean no admissible plan exists.
 INFEASIBLE_MARKERS = (NO_LAYOUT, MODEL_MISMATCH, "configuration model has no assessed",
-                      "selected configuration is not admissible")
+                      "selected configuration is not admissible", TECHNIQUE_NOT_ADMISSIBLE)
 # Blocks caused by stale or disagreeing calibration, which a refresh can resolve.
 REFRESH_MARKERS = (DRIFT_REASON, "known calibration disagreement")
 
@@ -101,28 +103,51 @@ def _run_placement_policy(policy: BasePlacementSelector, app: Application, backe
     return {"placement": chosen}
 
 
+def _run_qem_policy(policy: QEMPolicy, app: Application, options: Mapping[str, JSONValue],
+                    model: ConfigurationModel | None, backends: Mapping[str, BackendView], placement: Layouts,
+                    **candidates: Layouts) -> dict[str, Technique]:
+    """
+    Runs the QEM policy.
+
+    This is where the QEM technique is chosen and configured,
+    and this function is called by the task created by the preprocessor.
+    ``placement`` and ``candidates`` are the data of the placement and layout artifacts, the task's inputs.
+    """
+
+    ordered = [candidates[name] for name in sorted(candidates, key=lambda name: int(name.rsplit("_", 1)[1]))]
+    context = QEMContext(application=app, placement=placement, backend=backends[placement.backend_id],
+                         candidates=tuple(ordered), backends=dict(backends), technique_options=dict(options),
+                         configuration_model=model)
+    technique = policy.choose_technique(context)
+    if not isinstance(technique, Technique):
+        raise TypeError(f"QEM policy returned {type(technique).__name__}, expected a Technique")
+    return {"technique": technique}
+
+
 class Preprocessor:
     """Select, admit, and start each job's technique, and decide recovery."""
 
-    def __init__(self, backends: BackendRegistry, techniques: TechniqueRegistry, task_queues: TaskQueues,
+    def __init__(self, backends: BackendRegistry, task_queues: TaskQueues,
                  fidelity_checker: FidelityChecker, layout_policy: BaseLayoutSelector,
-                 placement_policy: BasePlacementSelector, *, max_refreshes: int = 1) -> None:
+                 placement_policy: BasePlacementSelector, qem_policy: QEMPolicy, *,
+                 max_refreshes: int = 1) -> None:
         """Create a preprocessor; ``max_refreshes`` bounds calibration refreshes per job.
 
-        ``layout_policy`` chooses a layout on each viable backend and
-        ``placement_policy`` chooses the backend and layout pair to run on.
+        ``layout_policy`` chooses a layout on each viable backend,
+        ``placement_policy`` chooses the backend and layout pair to run on, and
+        ``qem_policy`` chooses and configures the technique to run there.
         """
         self._max_refreshes = max_refreshes
         self._requests: dict[str, tuple] = {}
         self._refreshes: dict[str, int] = {}
         self.decisions: dict[str, list] = {}
         self._backends = backends
-        self._techniques = techniques
         self._queues = task_queues
         self._fidelity = fidelity_checker
         self._started: dict[str, Technique] = {}
         self._layout_policy = layout_policy
         self._placement_policy = placement_policy
+        self._qem_policy = qem_policy
 
     def start(self, job: JobContext, *, technique_options: Mapping[str, JSONValue] | None = None,
               configuration_model: ConfigurationModel | None = None) -> bool:
@@ -133,19 +158,16 @@ class Preprocessor:
         policy to select a layout on that backend, since this can be expensive.
 
         Once these layouts are generated, a CPU task runs the user's placement policy over all of them to
-        select the backend and layout pair for execution, and the technique starts on that pair.
+        select the backend and layout pair for execution. A CPU task then runs the user's QEM policy to
+        choose the technique, which runs on that pair.
 
         How each policy uses the application, its hints included, is up to the policy.
-
-        TODO: Need to preform some kind of technique selection here, but for now we will just use the first technique in the hints.
-
-        A ``configuration_model`` selects technique options when its basis
-        matches the job.
+        ``technique_options`` and ``configuration_model`` are handed to the QEM policy,
+        which decides how to use them; its technique is started exactly as configured.
         """
         self._requests[job.job_id] = (dict(technique_options or {}), configuration_model)
         try:
-            technique = self._technique(job.application, technique_options)
-            views, problems = self._admissible_backends(job, technique)
+            views, problems = self._admissible_backends(job)
         except (TypeError, ValueError) as exc:
             job.terminate(JobStatus.FAILED, reason=f"invalid request: {exc}")
             return False
@@ -153,12 +175,11 @@ class Preprocessor:
             job.terminate(JobStatus.INFEASIBLE, reason="; ".join(problems) or NO_BACKEND)
             return False
         try:
-            self._launch(job, technique, views)
+            self._launch(job, views)
         except Exception as exc:
             if job.status is JobStatus.ACTIVE:
-                logger.exception("Decisions for technique %s failed to start", technique.name)
-                job.terminate(JobStatus.FAILED,
-                              reason=f"technique {technique.name} failed to start: {type(exc).__name__}: {exc}")
+                logger.exception("Decisions failed to start")
+                job.terminate(JobStatus.FAILED, reason=f"decisions failed to start: {type(exc).__name__}: {exc}")
             return False
         # Queued only once its first work exists, so no listener sees an empty job.
         self._queues.add_job(job)
@@ -172,12 +193,13 @@ class Preprocessor:
             raise ValueError("the job has no backend selection artifact")
         return selections[0].data
 
-    def _admissible_backends(self, job: JobContext,
-                             technique: Technique) -> tuple[tuple[BackendView, ...], tuple[str, ...]]:
+    def _admissible_backends(self, job: JobContext) -> tuple[tuple[BackendView, ...], tuple[str, ...]]:
         """
         Returns views of all the viable backends for this given context.
 
         We also provide a list of problems that caused some backends to be removed from the viable list.
+        The technique is not chosen yet, so only its independent checks apply here;
+        the chosen technique is admitted on the placed backend once the QEM policy runs.
         """
         app = job.application
         problems = [f"unknown backend: {b}" for b in app.hints.backends if b not in self._backends]
@@ -190,7 +212,7 @@ class Preprocessor:
                     problems.append(f"backend {backend_id} does not execute quantum tasks")
                 continue
             view = BackendView.of(adapter)
-            found = (*self.admission_problems(app, technique, view.description),
+            found = (*self._backend_problems(app, view.description),
                      *self._layout_policy.admission_problems(app, view))
             if found:
                 problems.extend(found)
@@ -198,15 +220,14 @@ class Preprocessor:
                 admitted.append(view)
         return tuple(admitted), tuple(dict.fromkeys(problems))
 
-    def _launch(self, job: JobContext, technique: Technique, views: Sequence[BackendView]) -> None:
+    def _launch(self, job: JobContext, views: Sequence[BackendView]) -> None:
         """
-        Register the layout and placement tasks for the job.
+        Register the layout tasks for the job.
 
-        We create a layout task for each backend,
-        and a placement task that takes the outputs of all the layout tasks as inputs.
+        We create a layout task for each backend; their continuation registers
+        a placement task that takes the outputs of all the layout tasks as inputs.
         """
 
-        self._started[job.job_id] = technique
         app, plan, cid = job.application, job.plan_version, str(uuid4())
         tasks = []
         for view in views:
@@ -224,12 +245,11 @@ class Preprocessor:
         task_ids = tuple(t.task_id for t in tasks)
         job.register(tasks=tasks, continuations=(Continuation(
             continuation_id=cid, job_id=job.job_id, plan_version=plan, stage=STAGE_LAYOUT,
-            handler=partial(self._on_layouts, job, cid, plan, technique, task_ids,
-                            {v.backend_id: v for v in views}),
+            handler=partial(self._on_layouts, job, cid, plan, task_ids, {v.backend_id: v for v in views}),
             required_task_ids=task_ids,
             requires_common_snapshot=False),))
 
-    def _on_layouts(self, job: JobContext, cid: str, plan: int, technique: Technique, task_ids: tuple[str, ...],
+    def _on_layouts(self, job: JobContext, cid: str, plan: int, task_ids: tuple[str, ...],
                     views: Mapping[str, BackendView], inputs: ContinuationInputs) -> None:
         """Register the placement task over every backend's layouts (the layout fan-in continuation)."""
         # Name inputs by the layout tasks' order, so the placement policy sees the candidates in backend order.
@@ -241,41 +261,58 @@ class Preprocessor:
                     expected_outputs={"placement": ArtifactKind.PLACEMENT})
         job.stage_continuation(cid, tasks=(task,), continuations=(Continuation(
             continuation_id=next_cid, job_id=job.job_id, plan_version=plan, stage=STAGE_PLACEMENT,
-            handler=partial(self._on_placement, job, next_cid, technique), required_task_ids=(task.task_id,),
+            handler=partial(self._on_placement, job, next_cid, plan, refs, views), required_task_ids=(task.task_id,),
             requires_common_snapshot=False),))
 
-    def _on_placement(self, job: JobContext, cid: str, technique: Technique, inputs: ContinuationInputs) -> None:
-        """Start the technique on the chosen backend and layout (the placement continuation)."""
+    def _on_placement(self, job: JobContext, cid: str, plan: int, layout_refs: Mapping[str, str],
+                      views: Mapping[str, BackendView], inputs: ContinuationInputs) -> None:
+        """Register the QEM policy task for the chosen backend and layout (the placement continuation).
+
+        The task takes the placement and every backend's layouts as inputs, so the
+        policy receives their data and the technique records them as its provenance.
+        """
         (artifact,), = inputs.values()
         placement: Layouts = artifact.data
         if not placement.usable:
             raise ValueError(f"{NO_LAYOUT}: none of {len(placement.candidate_layouts)} candidates on backend "
                              f"{placement.backend_id} was acceptable")
+        options, model = self._requests[job.job_id]
+        next_cid = str(uuid4())
+        task = Task(job_id=job.job_id, application_id=job.application.application_id, plan_version=plan,
+                    task_type=PYTHON_CPU, stage=STAGE_QEM, continuation_id=next_cid,
+                    input_refs={"placement": artifact.artifact_id, **layout_refs},
+                    operation=partial(_run_qem_policy, self._qem_policy, job.application, dict(options), model,
+                                      views),
+                    expected_outputs={"technique": ArtifactKind.QEM_TECHNIQUE},
+                    configuration=self._qem_policy.configuration,
+                    # The policy decides for the placed backend, so it plans against that calibration.
+                    calibration_snapshot_ids=() if placement.calibration_snapshot_id is None
+                    else (placement.calibration_snapshot_id,),
+                    metadata={"placed_backend": placement.backend_id})
+        job.stage_continuation(cid, tasks=(task,), continuations=(Continuation(
+            continuation_id=next_cid, job_id=job.job_id, plan_version=plan, stage=STAGE_QEM,
+            handler=partial(self._on_qem, job, next_cid, placement), required_task_ids=(task.task_id,),
+            requires_common_snapshot=False),))
+
+    def _on_qem(self, job: JobContext, cid: str, placement: Layouts, inputs: ContinuationInputs) -> None:
+        """Admit the policy's technique and start it, as configured, on the chosen backend and layout.
+
+        This is the QEM continuation.
+        """
+        (artifact,), = inputs.values()
+        technique: Technique = artifact.data
         adapter = self._backends.get(placement.backend_id)
+        problems = self.admission_problems(job.application, technique, adapter.description)
+        if problems:
+            raise ValueError(f"{TECHNIQUE_NOT_ADMISSIBLE}: {technique.name} on backend {placement.backend_id}: "
+                             f"{'; '.join(problems)}")
+        self.decisions.setdefault(job.job_id, []).append({"qem": {
+            "policy": self._qem_policy.configuration, "technique": technique.name,
+            "implementation": technique.implementation, "configuration": technique.configuration}})
+        self._started[job.job_id] = technique
         selected = placement.selected
         layout = None if selected is None else tuple(selected.layout)
-        technique = self._configured(job, technique, adapter, layout)
         technique.start(_StagingJob(job, cid), self.technique_context(job, adapter, initial_layout=layout))
-
-    def _configured(self, job: JobContext, technique: Technique, adapter: BackendAdapter,
-                    layout: tuple[int, ...] | None) -> Technique:
-        """Apply a configuration model's selection, if one was supplied and matches this job."""
-        options, model = self._requests[job.job_id]
-        if model is None:
-            return technique
-        app = job.application
-        basis = {"circuit_sha256": circuit_fingerprint(app.program), "backend_id": adapter.backend_id,
-                 "technique": technique.name, "implementation": technique.implementation,
-                 "layout": None if layout is None else list(layout),
-                 "calibration": calibration_key(adapter.calibration_snapshot())}
-        selected, decision = select_configuration(model, basis)
-        configured = self._techniques.create(technique.name, {**options, **selected})
-        problems = configured.admission_problems(app, adapter.description)
-        if problems:
-            raise ValueError(f"selected configuration is not admissible: {'; '.join(problems)}")
-        self.decisions.setdefault(job.job_id, []).append({"configuration": decision})
-        self._started[job.job_id] = configured
-        return configured
 
     @staticmethod
     def technique_context(job: JobContext, adapter: BackendAdapter, *,
@@ -288,21 +325,29 @@ class Preprocessor:
                                 calibration_snapshot_id=None if snapshot is None else snapshot.snapshot_id,
                                 initial_layout=initial_layout)
 
-    def _technique(self, application: Application, options: Mapping[str, JSONValue] | None) -> Technique:
-        """Return the explicitly selected technique."""
-        if not application.hints.techniques:
-            raise ValueError("select a technique explicitly; classification is disabled")
-        return self._techniques.create(application.hints.techniques[0], options)
-
     def admission_problems(self, application: Application, technique: Technique,
                            backend: BackendDescription) -> tuple[str, ...]:
-        """Return every reason the request cannot be admitted on ``backend``.
+        """Return every reason the request cannot be admitted on ``backend`` with ``technique``.
 
         Budgets are admitted only where evidence and enforcement exist: a
         shot budget must cover the technique's planned shots, a quantum time
         budget needs a backend that reports physical QPU time, and classical
         time and memory budgets are not enforceable yet.
         """
+        problems = list(self._backend_problems(application, backend))
+        constraints = application.constraints
+        if constraints.shot_budget is not None:
+            shots = technique.planned_shots(application)
+            if shots is None:
+                problems.append(f"technique {technique.name} cannot bound its shots under shot_budget")
+            elif shots > constraints.shot_budget:
+                problems.append(f"technique {technique.name} requests {shots} shots, exceeding "
+                                f"shot_budget={constraints.shot_budget}")
+        problems.extend(technique.admission_problems(application, backend))
+        return tuple(problems)
+
+    def _backend_problems(self, application: Application, backend: BackendDescription) -> list[str]:
+        """Return the reasons the request cannot be admitted on ``backend``, whatever the technique."""
         problems = list(self._fidelity.admission_problems(application))
         constraints = application.constraints
         if (constraints.quantum_time_budget_s is not None
@@ -316,15 +361,7 @@ class Preprocessor:
                             "handlers, and simulation is not attributed yet")
         if constraints.memory_budget_bytes is not None:
             problems.append("memory_budget_bytes cannot be enforced: no job memory telemetry is collected")
-        if constraints.shot_budget is not None:
-            shots = technique.planned_shots(application)
-            if shots is None:
-                problems.append(f"technique {technique.name} cannot bound its shots under shot_budget")
-            elif shots > constraints.shot_budget:
-                problems.append(f"technique {technique.name} requests {shots} shots, exceeding "
-                                f"shot_budget={constraints.shot_budget}")
-        problems.extend(technique.admission_problems(application, backend))
-        return tuple(problems)
+        return problems
 
     def recover(self, job: JobContext, event: JobEvent) -> bool:
         """Respond to a blocked continuation, ending the job if no recovery is chosen.
@@ -366,17 +403,16 @@ class Preprocessor:
         return False
 
     def _refresh(self, job: JobContext, reason: str) -> bool:
-        """End the attempt and replan it, layout and placement included, against the current calibration."""
-        options, _ = self._requests[job.job_id]
-        technique = self._technique(job.application, options)
+        """End the attempt and replan it, layout, placement and QEM included, against the current calibration."""
         job.end_attempt(reason=f"refresh: {reason}")
         job.start_attempt()
+        self._started.pop(job.job_id, None)
         self.decisions.setdefault(job.job_id, []).append({"refresh": reason, "attempt": job.attempt_id})
         try:
-            views, problems = self._admissible_backends(job, technique)
+            views, problems = self._admissible_backends(job)
             if not views:
                 raise ValueError("; ".join(problems) or NO_BACKEND)
-            self._launch(job, technique, views)
+            self._launch(job, views)
         except Exception as exc:
             job.terminate(JobStatus.FAILED, reason=f"refresh failed: {type(exc).__name__}: {exc}")
             return False
