@@ -33,6 +33,7 @@ from llqm.orchestration.task_queue import TaskQueues
 from llqm.policy.backend_select import BaseBackendSelector, SelectAllBackends
 from llqm.policy.layout import BaseLayoutSelector, TranspilerLayout
 from llqm.policy.placement import BasePlacementSelector, BestPlacement
+from llqm.policy.qem import HintedQEM, QEMPolicy
 from llqm.profiler.profile import Profiler
 from llqm.techniques.registry import TechniqueRegistry
 
@@ -69,7 +70,8 @@ class LLQMMaster:
                  profiler: Profiler | None = None, drift_gate: DriftGate | None = None,
                  max_refreshes: int = 1, preferred_backends: Iterable[str] | None = None,
                  layout_policy: BaseLayoutSelector | None = None,
-                 placement_policy: BasePlacementSelector | None = None) -> None:
+                 placement_policy: BasePlacementSelector | None = None,
+                 qem_policy: QEMPolicy | None = None) -> None:
         """Wire the shared services; defaults are the local CPU and Aer backends.
 
         ``profiler`` receives every task and handler observation and each
@@ -78,7 +80,9 @@ class LLQMMaster:
         gate when omitted); ``max_refreshes`` bounds calibration refreshes
         per job. ``layout_policy`` chooses a layout on each viable backend
         (default: ``TranspilerLayout``, which leaves it to the transpiler) and ``placement_policy``
-        chooses the backend and layout to run on (default: best ``log_esp``).
+        chooses the backend and layout to run on (default: best ``log_esp``). ``qem_policy`` chooses
+        and configures the technique (default: ``HintedQEM``, the first technique hint with the
+        submitted options, created from ``techniques``).
         """
         validate_nonnegative_real(poll_interval_s, "poll_interval_s")
         validate_nonnegative_real(recovery_timeout_s, "recovery_timeout_s")
@@ -91,8 +95,9 @@ class LLQMMaster:
         fidelity = fidelity_checker or FidelityChecker()
         self.executor = Executor(self.result_queue, on_capacity=self.task_queues.notify)
         self.techniques = techniques or TechniqueRegistry()
-        self.preprocessor = Preprocessor(self.backends, self.techniques, self.task_queues, fidelity,
+        self.preprocessor = Preprocessor(self.backends, self.task_queues, fidelity,
                                          layout_policy or TranspilerLayout(), placement_policy or BestPlacement(),
+                                         qem_policy or HintedQEM(self.techniques),
                                          max_refreshes=max_refreshes)
         self.drift_gate = drift_gate if drift_gate is not None else DriftGate()
         self.planner = Planner(self.task_queues, self.backends, self.executor,
