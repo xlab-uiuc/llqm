@@ -48,6 +48,9 @@ class ArtifactKind(StrEnum):
     # The backend and layout pair chosen for execution
     PLACEMENT = "placement"
 
+    # The QEM technique chosen by the QEM policy
+    QEM_TECHNIQUE = "qem_technique"
+
     # For custom artifacts that don't fit into any of the above categories
     UNKNOWN = "unknown" 
 
