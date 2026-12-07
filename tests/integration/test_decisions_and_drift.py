@@ -145,8 +145,10 @@ def test_configuration_model_selects_only_on_a_matching_basis():
         assert {row["repetitions"] for row in model.rows} == {2}
         job = master.run(app, timeout=300, configuration_model=model)
         assert job.status is JobStatus.COMPLETED, job.outcome.reason
+        # The default QEM policy (HintedQEM) applies the model's selection to the technique it starts.
         (decision,) = master.preprocessor.decisions.get(job.job_id, [{}]) or [{}]
-        assert decision["configuration"]["selected"] in ([r["options"] for r in model.rows])
+        configuration = decision["qem"]["configuration"]
+        assert {k: configuration[k] for k in ("shots", "initial_layout")} in [r["options"] for r in model.rows]
         other = replace(model, basis={**basis, "layout": [5, 6, 7]})
         mismatch = master.run(app, timeout=60, configuration_model=other)
         assert mismatch.status is JobStatus.INFEASIBLE and "basis does not match" in mismatch.outcome.reason

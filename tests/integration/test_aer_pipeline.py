@@ -53,11 +53,11 @@ def run(app=None, *, backends=None, shots=2048, seed=11):
                           timeout=TIMEOUT)
 
 
-DECISION_STAGES = ("layout_selection", "placement_selection")
+DECISION_STAGES = ("layout_selection", "placement_selection", "qem_selection")
 
 
 def start_decided(master, app, **options):
-    """Start a job by hand and run its layout and placement decisions, one CPU task each."""
+    """Start a job by hand and run its layout, placement and QEM decisions, one CPU task each."""
     job = JobContext(app)
     master.publish_viable_backends(job)
     assert master.preprocessor.start(job, **options)
@@ -296,8 +296,10 @@ def test_shot_budget_admits_exact_usage_and_rejects_overruns():
 
     rejected = run(application(shot_budget=999), shots=1000)
     assert rejected.status is JobStatus.INFEASIBLE
-    assert rejected.outcome.reason == "technique unmitigated requests 1000 shots, exceeding shot_budget=999"
-    assert not rejected.tasks and not rejected.usage_entries
+    # The technique is chosen by the QEM decision, so it is admitted once the decisions have run.
+    assert "technique unmitigated requests 1000 shots, exceeding shot_budget=999" in rejected.outcome.reason
+    assert {t.stage for t in rejected.tasks.values()} == set(DECISION_STAGES)
+    assert not any(t.task_type.resource == "qpu" for t in rejected.tasks.values())
 
 
 def test_dispatch_refuses_a_qpu_task_the_shot_budget_cannot_cover():
@@ -340,7 +342,8 @@ def test_programs_with_measurements_and_unknown_selections_are_rejected():
         hints=Hints(techniques=("unmitigated",), backends=("aer",)))
     assert "must be unitary without classical bits" in run(measured).outcome.reason
     unknown = OpenQASMFrontend().convert(VQE_N4, hints=Hints(techniques=("nonexistent",), backends=("aer",)))
-    assert run(unknown).outcome.reason == "invalid request: unknown technique: nonexistent"
+    rejected = run(unknown)
+    assert rejected.status is JobStatus.FAILED and "unknown technique: nonexistent" in rejected.outcome.reason
     implicit = OpenQASMFrontend().convert(VQE_N4)
     assert "select a technique explicitly" in run(implicit).outcome.reason
 

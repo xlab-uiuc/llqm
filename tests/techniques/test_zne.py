@@ -95,7 +95,7 @@ def stepped(device, mode):
     job = JobContext(mirrored())
     master.publish_viable_backends(job)
     assert master.preprocessor.start(job, technique_options={"shots": 100, "seed": 1, "mode": mode})
-    for _ in ("layout_selection", "placement_selection"):  # The decisions run one CPU task each first.
+    for _ in ("layout_selection", "placement_selection", "qem_selection"):  # The decisions run one CPU task each first.
         assert master.planner.dispatch_ready() == 1
         assert master.postprocessor.process_next(60)
     assert master.planner.dispatch_ready() == 1
