@@ -84,7 +84,7 @@ _LOG = logging.getLogger(__name__)
 SUMMARY_FIELDS = ("workload", "run", "configuration", "repetition", "seed", "job_id", "status", "reason",
                   "candidate_kind", "value", "std_error", "raw_value", "reference", "score", "fidelity_passed",
                   "executed_shots", "qpu_tasks", "quantum_time_s", "classical_task_wall_s", "handler_wall_s",
-                  "attempts", "stage_times")
+                  "simulation_time_s", "simulation_overhead_s", "attempts", "stage_times")
 
 
 def load_spec(path: str | Path) -> dict[str, Any]:
@@ -144,9 +144,24 @@ def summary_row(job: JobContext, **fields: Any) -> dict[str, Any]:
     reference = job.application.ideal_expectation_values[0] if job.application.ideal_expectation_values else None
     assessment = None if outcome is None else outcome.fidelity_assessment
     stages: dict[str, float] = {}
+    simulation = overhead = None
     for result in job.results.values():
         stage = job.tasks[result.task_id].stage
-        stages[stage] = stages.get(stage, 0.0) + (result.timing.execution_time_s.value or 0.0)
+        wall = result.timing.execution_time_s.value or 0.0
+        stages[stage] = stages.get(stage, 0.0) + wall
+        # Determine if we have ran on a simulator
+        sim_s = result.metadata.get("simulator_time_taken_execute_s")
+        if sim_s is not None:
+
+            # The simulator provides these values, so we should pass them through
+            # TODO: Seems a bit too coded for a particular simulator, 
+            # maybe we can find something more generic?
+
+            sim_s = min(float(sim_s), wall)
+            stages[f"{stage}:simulation"] = stages.get(f"{stage}:simulation", 0.0) + sim_s
+            stages[f"{stage}:overhead"] = stages.get(f"{stage}:overhead", 0.0) + (wall - sim_s)
+            simulation = (simulation or 0.0) + sim_s
+            overhead = (overhead or 0.0) + (wall - sim_s)
     for run in job.continuation_runs.values():
         stage = job.continuations[run.continuation_id].stage
         stages[f"{stage}:handler"] = stages.get(f"{stage}:handler", 0.0) + (run.timing.execution_time_s.value or 0.0)
@@ -158,6 +173,7 @@ def summary_row(job: JobContext, **fields: Any) -> dict[str, Any]:
             "executed_shots": costs["executed_shots"], "qpu_tasks": costs["qpu_tasks"],
             "quantum_time_s": costs["quantum_time_s"] if costs["complete"]["quantum_time_s"] else None,
             "classical_task_wall_s": costs["classical_task_wall_s"], "handler_wall_s": costs["handler_wall_s"],
+            "simulation_time_s": simulation, "simulation_overhead_s": overhead,
             "attempts": len(job.attempts), "stage_times": stages}
 
 
