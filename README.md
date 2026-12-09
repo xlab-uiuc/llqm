@@ -21,9 +21,9 @@
   </a>
 </p>
 
-**LLQM** (*Low-Level Quantum Machine*) is an open-source observability framework for the quantum-classical stack. It continuously profiles executions across every layer (input circuits, transpilation, error mitigation, classical compute, and live QPU state) to build layer-specific metrics that drive optimization policies.
+**LLQM** (*Low-Level Quantum Machine*) is an open-source observability framework for the quantum-classical stack. It continuously profiles executions across every layer (application, middleware, orchestration and compute) to build layer-specific metrics that drive optimization policies.
 
-By surfacing useful **cross-layer data and metrics** across stack boundaries, such as exposing hardware calibration data to the application layer to improve input circuits, result fidelity, and resource usage, LLQM turns raw telemetry into clean **information abstractions**. This decouples application and algorithm development from low-level hardware expertise, aiming to:
+By providing useful **cross-layer data and metrics** across stack boundaries, such as exposing hardware calibration data to the application layer to improve input circuits, result fidelity, and resource usage, LLQM turns raw telemetry into clean **information abstractions**. This decouples application and algorithm development from low-level hardware expertise, aiming to:
 
 - **Improve understandability** of where fidelity and compute resources go across the quantum stack.
 - **Provide metrics and abstractions** for application developers, algorithm researchers, and policy authors.
@@ -31,11 +31,11 @@ By surfacing useful **cross-layer data and metrics** across stack boundaries, su
 
 ## Why LLQM?
 
-Quantum applications run as multi-stage quantum-classical pipelines, not standalone circuits. Treating them as black boxes hides three core problems:
+Quantum applications run as multi-stage quantum-classical pipelines. Treating them as black boxes hides three core problems:
 
 - **Cross-layer coupling:** Local choices (like qubit layout or mitigation settings) reshape downstream fidelity and cost.
-- **Heterogeneous workloads:** QPU, CPU, and GPU phases have very different compute and memory footprints that job-level averages hide.
-- **Drifting hardware:** QPU noise drifts on the scale of minutes, turning static layouts and noise models stale before execution.
+- **Heterogeneous workloads:** Algorithmic phases have very different compute and memory footprints that job-level averages hide.
+- **Drifting hardware:** QPU noise continuously drifts, turning static layouts and noise models stale before execution.
 
 LLQM decomposes jobs into fine-grained typed tasks (`QPU`, `CPU`, `GPU`), profiles each task against the live calibration snapshot, and exposes pluggable interfaces for layout, configuration, scheduling, and drift-handling policies.
 
@@ -91,8 +91,6 @@ llqm run examples/circuits/bell.qasm --technique unmitigated --backend-name ibm_
 - [Examples](examples/README.md): quickstarts and experiment suites
 - [Architecture](docs/architecture.md) & [JobContext Design](docs/job-context-design.md): internals and extension points
 - [Tutorial](docs/documentation-example.md) | [Release Process](docs/releasing.md) | [Contributing](CONTRIBUTING.md)
-
-> LLQM is under active pre-1.0 development; interfaces may evolve. `qem_profiler/` holds the legacy reference implementation.
 
 ## License
 
