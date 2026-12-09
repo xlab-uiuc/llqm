@@ -194,7 +194,15 @@ class LLQMMaster:
         application_backs = set(job.application.hints.backends) if job.application.hints.backends else all_backs
         selected_backs = set(self.back_select.select(self.backends)) if self.back_select else all_backs
 
-        backs = all_backs & preferred_backs & application_backs & selected_backs
+        # All backends that are allowed
+
+        allowed = all_backs & preferred_backs & application_backs & selected_backs
+
+        # Keep a deterministic order as set insertion can vary between runs.
+        # This makes the backend ordering deterministic
+        # By default we choose the backend hints order, but if not present then we use the order of the backends in the registry
+        order = job.application.hints.backends or tuple(self.backends._adapters.keys())
+        backs = [b for b in dict.fromkeys(order) if b in allowed]
 
         # Add the viable backends to the job data as an artifact
         # TODO: Are these provided values correct? Need to double check
