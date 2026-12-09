@@ -1,9 +1,13 @@
 <p align="center">
-  <img src="assets/llqm-logo.svg#gh-light-mode-only" alt="LLQM — Continuous Profiling & Optimization" width="400">
-  <img src="assets/llqm-logo-dark.svg#gh-dark-mode-only" alt="LLQM — Continuous Profiling & Optimization" width="400">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/llqm-logo-dark.svg">
+    <img alt="LLQM — The Quantum Observability Stack" src="assets/llqm-logo.svg" width="260">
+  </picture>
 </p>
 
-<h1 align="center">The Quantum Observability Stack</h1>
+<h2 align="center">
+  The Quantum Observability Stack
+</h2>
 
 <p align="center">
   <a href="https://github.com/xlab-uiuc/llqm/actions/workflows/ci.yml">
@@ -12,52 +16,97 @@
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License: Apache 2.0">
   </a>
-</p>
-
-## Overview
-
-LLQM is a profiling-guided framework for continuously optimizing QCSC workflows and quantum-classical pipelines. It uses task-level execution feedback within and across runs to efficiently select qubit layouts, algorithmic implementations and configurations, and resource estimates. Guided by user-defined quality targets and resource budgets, LLQM adapts hardware-dependent computation to changing conditions and reduces manual tuning. LLQM has demonstrated optimal result computation while reducing classical and quantum resource usage significantly.
-
-LLQM is built for researchers and developers building workflows that combine quantum execution with classical preparation and analysis and
-building algorithms without the need to understand the underlying workflows and software optimizations.
-
-Since LLQM connects each execution to its inputs, outputs, configuration, backends, and resource evidence, it supports comparing diverse algorithmic implementations and studying how qubit layouts, configurations, and calibrations affect quality and cost.
-
-<details>
-<summary>LLQM features:</summary>
-
-- **Frontend-agnostic interface:** Input circuits with fidelity and resource constraints, technique and hardware preferences; [OpenQASM](https://openqasm.com/) and [Qiskit](https://www.ibm.com/quantum/qiskit) adapters; and application circuit generation.
-- **Classification:** Workload classification and optimization decision filters.
-- **Profiling:** Per-pipeline and per-algorithmic-phase CPU/GPU/QPU and memory telemetry correlated with QPU calibration data, task and continuation observations, and resource evidence labels. Resource-cost and result-fidelity models are created and refined from profiles collected over time.
-- **Pre-processing:** Efficient qubit-layout scoring and selection, and QEM algorithm, implementation, and configuration selection using explicit preferences and measured configuration models. Task decomposition creates hardware-aware, dynamic directed acyclic graphs of typed tasks, with resource estimation and provisioning.
-- **Scheduling and execution:** Typed CPU/GPU/QPU task queues, configurable planner scheduling policies, and a drift/staleness gate that refreshes hardware-dependent work to maintain the validity and quality of qubit layouts, dependent computations, and artifacts.
-- **Backend- and orchestrator-agnostic execution:** Tasks sent to arbitrary backends and orchestrators, including [IBM Quantum](https://www.ibm.com/quantum), HPC backends, [QFw](https://github.com/openQSE/QFw), local and process-isolated CPU execution, and noiseless or noisy [Aer](https://qiskit.github.io/qiskit-aer/) simulation.
-- **Result post-processing:** Result aggregation, fidelity estimation, reference-based quality metrics, and re-execution with pipeline optimization when fidelity constraints are not met.
-- **Algorithms and applications:** Unmitigated sampling and observable estimation; quantum error mitigation (QEM) with [ZNE](https://arxiv.org/abs/1612.02058), [PEC](https://arxiv.org/abs/2201.09866), and [PNA](https://arxiv.org/abs/2606.20441) pre- and post-processing variants; and sample-based quantum diagonalization ([SQD](https://arxiv.org/abs/2405.05068)).
-- **Experiments:** Configuration sweeps, independent repetitions, result exports, and telemetry summaries.
-
-</details>
-
-### Architecture
-
-<p align="center">
-  <a href="assets/llqm-main-figure.jpg">
-    <img src="assets/llqm-main-figure.jpg" alt="LLQM architecture showing workload classification, profiling, pre-processing, task queues, execution, post-processing, and optimization feedback loops" width="900">
+  <a href="pyproject.toml">
+    <img src="https://img.shields.io/badge/python-3.12%2B-blue.svg" alt="Python 3.12+">
   </a>
 </p>
 
-The [architecture guide](docs/architecture.md) explains the framework's structure and internal responsibilities.
+**LLQM** (*Low-Level Quantum Machine*) is an open-source observability framework for quantum-classical stacks. It continuously profiles executions across every layer—from input circuits and transpilation to error mitigation, classical HPC stages, and live QPU hardware state—to produce structured, layer-specific metrics that drive optimization policies.
 
-## Five-minute local example
+Beyond collecting telemetry, LLQM identifies and exposes the **cross-layer data and metrics** that matter across stack boundaries. For example, surfacing live hardware calibration metrics up to the application layer improves circuit mapping and configuration directly, increasing result fidelity while reducing both quantum and classical resource usage. By turning low-level system telemetry into clean **metrics and information abstractions**, LLQM decouples quantum application and algorithm development from hardware-specific tuning and systems expertise.
 
-From the repository root:
+LLQM's goal is to make the quantum stack **understandable**, give application developers and algorithm researchers actionable **metrics and abstractions**, and make quantum-classical executions **reproducible**. In end-to-end evaluations on 156-qubit IBM Heron processors, simple policies built on LLQM metrics cut QPU time by up to **8.4×** and measurement shots by up to **231×** at matched or higher fidelity.
+
+## Why LLQM?
+
+A modern quantum workload is not a standalone circuit—it is a multi-stage quantum-classical pipeline spanning circuit generation, transpilation, qubit mapping, quantum execution, error mitigation, and classical post-processing. Existing workflow tools orchestrate jobs as black boxes, hiding where fidelity and compute budgets are actually lost:
+
+- **Cross-layer coupling:** A decision in one layer reshapes outcomes across the entire pipeline. A poor physical qubit layout can collapse Zero-Noise Extrapolation (ZNE) fidelity to near zero or inflate Probabilistic Error Cancellation (PEC) QPU time by **1.8×**. Without profiling, **23.9%** of mitigated runs in our benchmarks yielded *lower* fidelity than running unmitigated while consuming up to **127×** more QPU time.
+- **Heterogeneous quantum–classical bottlenecks:** Techniques and phases within the same workflow have drastically different resource footprints—QPU time can range from a few seconds to hundreds of seconds while classical mitigation consumes tens of thousands of CPU-seconds and gigabytes of DRAM bandwidth. Coarse job-level averages erase these bottlenecks.
+- **Drifting hardware:** QPU noise profiles drift on timescales of minutes. Static qubit layouts and learned noise models often go stale while jobs wait in queues.
+- **Reproducibility & expertise barrier:** Without linking results to exact configurations, calibration snapshots, and per-phase telemetry, runs are hard to reproduce—and getting good results requires deep expertise across hardware, mitigation, and HPC systems.
+
+LLQM addresses this by decomposing workflows into fine-grained, typed tasks (`CPU`, `GPU`, `QPU`), profiling every task against the live device calibration snapshot, and exposing clean cross-layer metrics and pluggable policy interfaces so optimization adapts continuously instead of relying on static guesswork.
+
+## Architecture
+
+<p align="center">
+  <a href="assets/llqm-architecture.png">
+    <img src="assets/llqm-architecture.png" alt="LLQM observability and optimization architecture: workload classification, pre-processor, typed queues and drift gate, pre-schedule planner, executors, post-processor, and continuous profiler feedback loops" width="100%">
+  </a>
+</p>
+
+LLQM turns each quantum-classical job into a measurable, adaptive five-stage pipeline:
+
+1. **Workload Classifier** — ingests frontend-agnostic circuits along with user constraints (target fidelity, shot budgets, time budgets) and identifies workload properties and candidate techniques.
+2. **Pre-Processor** — uses live calibration snapshots and profiler cost models to drive pluggable policies for hardware-aware **qubit layout selection** (ranked by Expected Success Probability and Circuit-Weighted Average error), **algorithm & configuration selection**, and **task decomposition** into typed CPU/GPU/QPU tasks with resource predictions.
+3. **Typed Queues, Drift Gate & Pre-Schedule Planner** — stages ready work in resource-specific queues. Before QPU dispatch, the **Drift Gate** checks calibration freshness and triggers selective refreshes if hardware has drifted, while the planner coordinates cross-job dispatch.
+4. **Executors** — dispatches tasks through a unified backend abstraction to local CPUs, isolated worker processes, noiseless or noisy Aer simulators, IBM Quantum QPUs, or external orchestrators and HPC backends.
+5. **Post-Processor & Continuous Profiler** — aggregates results, checks fidelity constraints, triggers intra-job adaptation when targets are not met, and records structured per-phase telemetry in the **LLQM Profiler** to improve future cost models and policy decisions.
+
+See the [architecture guide](docs/architecture.md) and [JobContext design](docs/job-context-design.md) for internal contracts and extension points.
+
+## Key Capabilities
+
+- **Continuous phase-level observability:** Records structured JSON telemetry (`observations.jsonl`, job summaries, and CSV/JSON exports) linking circuit features, technique and implementation, qubit layout, planned vs. execution calibration snapshots, queue wait vs. execution time, CPU/GPU/QPU usage (`psutil`, `perf`, `nvidia-smi`), and fidelity verdicts—explicitly labeling observed, estimated, and unavailable metrics.
+- **Cross-layer metrics & pluggable policies:** Exposes hardware and runtime abstractions—including Expected Success Probability (`ESP`), Circuit-Weighted Average (`CWA`) error, and calibration freshness—through swappable layout (`EspLayout`, `TranspilerLayout`), placement (`BestPlacement`), configuration (`ConfigurationModel`), and drift-refresh policies.
+- **Frontend- & backend-agnostic execution:** Accepts [OpenQASM 2/3](https://openqasm.com/) and [Qiskit](https://www.ibm.com/quantum/qiskit) circuits; runs across local CPUs, process-isolated workers, noiseless and fake-device [Qiskit Aer](https://qiskit.github.io/qiskit-aer/) simulators, and [IBM Quantum](https://www.ibm.com/quantum) hardware, with abstractions designed to compose with orchestrators such as [QFw](https://github.com/openQSE/QFw) and HPC schedulers.
+- **Built-in mitigation & hybrid workflows:** Includes unmitigated sampling and observable estimation; Quantum Error Mitigation via [ZNE](https://arxiv.org/abs/1612.02058), [PEC](https://arxiv.org/abs/2201.09866), [PNA](https://arxiv.org/abs/2606.20441) (pre- and post-processing variants), and IBM Runtime mitigation (`TREX`, `ZNE`, `PEC`); and Sample-Based Quantum Diagonalization ([SQD](https://arxiv.org/abs/2405.05068)).
+- **Reproducible benchmarking & sweeps:** Declarative experiment specifications support multi-backend configuration sweeps, independent repetitions with derived seeds, drift injection, and full provenance export.
+
+## Installation
+
+LLQM targets **Python 3.12+** on Linux:
 
 ```sh
-llqm run examples/circuits/bell.qasm --shots 1024 --seed 7
-python examples/quickstart.py
+git clone https://github.com/xlab-uiuc/llqm.git
+cd llqm
+python3.12 -m venv .venv
+source .venv/bin/activate
+
+# Core install (local CPU + Qiskit Aer simulation)
+python -m pip install -e .
+
+# Full install (adds Mitiq, PNA, SQD, IBM Runtime, twirling, telemetry, OpenQASM 3)
+python -m pip install -e '.[all]'
 ```
 
-The CLI prints a JSON job summary. The Python example prints a compact summary resembling:
+Individual optional extras (`mitiq`, `pna`, `sqd`, `ibm`, `twirling`, `telemetry`, `qasm3`) are declared in [`pyproject.toml`](pyproject.toml).
+
+## Quick Start
+
+### Python API (no credentials required)
+
+Run a Bell circuit locally on Aer and inspect its execution summary and telemetry:
+
+```python
+from llqm.core.job import describe_job
+from llqm.interface import run_openqasm
+
+job = run_openqasm("examples/circuits/bell.qasm", shots=1024, seed=7)
+counts = job.artifacts[job.outcome.candidate_artifact_id].data
+summary = describe_job(job)
+
+print("Status:", job.outcome.status)
+print("Counts:", dict(sorted(counts.items())))
+print("Tasks recorded:", len(summary["tasks"]))
+```
+
+Or run the bundled quickstart script from the repository root:
+
+```sh
+python examples/quickstart.py
+```
 
 ```text
 Status: completed
@@ -65,37 +114,36 @@ Counts: {'00': ..., '11': ...}
 Total shots: 1024
 ```
 
-The counts should add to 1024; individual counts fluctuate. This uses a noiseless local simulator and needs no credentials. Completion without a quality target does not claim measured fidelity.
+### Command-Line Interface
 
-## Installation
-
-Use Python 3.12 on Linux for the initially validated development setup. Broader platform support has not yet been established.
+Run a single profiled experiment against a simulated IBM device snapshot (requires `.[ibm]`, no credentials needed):
 
 ```sh
-git clone https://github.com/xlab-uiuc/llqm.git
-cd llqm
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
+llqm run examples/circuits/bell.qasm --technique unmitigated --backend-name ibm_fez --output-dir out/cli
 ```
 
-This installs LLQM from the checkout along with the dependencies listed in `requirements.txt`, making the `llqm` command available.
+Compare multiple techniques across backends with system telemetry enabled (`--profile`):
+
+```sh
+llqm batch examples/circuits/bell.qasm --technique unmitigated zne pna \
+  --backend-name ibm_fez ibm_marrakesh --repetitions 3 --profile --output-dir out/batch
+```
+
+See [Running LLQM](docs/running-llqm.md) for real IBM Quantum execution (`--real`), configuration files, layout policies, and experiment specifications.
 
 ## Documentation
 
-- [Documentation outline and sample tutorial](docs/documentation-example.md)
-- [Running LLQM](docs/running-llqm.md)
-- [Examples](examples/README.md)
-- [Architecture](docs/architecture.md) and [JobContext design](docs/job-context-design.md)
-- [Release process](docs/releasing.md)
+- [Running LLQM](docs/running-llqm.md) — CLI, Python API, techniques, backends, constraints, and profiling telemetry
+- [Examples](examples/README.md) — local quickstarts and reproducible experiment suites
+- [Architecture](docs/architecture.md) and [JobContext Design](docs/job-context-design.md) — system structure, ownership, and lifecycle contracts
+- [Documentation Outline & Sample Tutorial](docs/documentation-example.md) — guided walkthrough
+- [Release Process](docs/releasing.md) — packaging and versioning
 
-## Development and contributing
+## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks, and extension expectations. Architecture changes should be discussed in an issue before broad implementation.
+We welcome contributions of new backend adapters, mitigation and hybrid algorithms, telemetry collectors, and optimization policies. See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, test suites (`pytest`, `ruff`, `scripts/check_docs.py`), and pull request guidelines.
 
-## Project status and roadmap
-
-LLQM is research software under active development; interfaces may change before 1.0. The `qem_profiler` directory is the legacy implementation and comparison reference.
+> **Status:** LLQM is under active pre-1.0 development and interfaces may evolve. The `qem_profiler/` directory retains the legacy prototype and comparison reference.
 
 ## License
 
