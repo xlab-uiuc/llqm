@@ -44,7 +44,7 @@ jobs:
       - run: python -m pip check
       # IBM tests use mocks; no service credentials are supplied to CI.
       - run: python -m pytest -q
-      - run: llqm experiment examples/experiments/quickstart.toml --output-dir out/quickstart
+      - run: llqm run --technique unmitigated --backend-name ibm_fez --output-dir out/quickstart examples/circuits/bell.qasm
 
   distributions:
     runs-on: ubuntu-latest
