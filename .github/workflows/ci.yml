@@ -32,7 +32,7 @@ jobs:
     timeout-minutes: 30
     env:
       QISKIT_PARALLEL: 'FALSE'
-      OMP_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '4'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
