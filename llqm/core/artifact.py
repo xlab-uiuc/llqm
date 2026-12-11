@@ -35,6 +35,8 @@ class ArtifactKind(StrEnum):
     """
 
     EXPECTATION_VALUES = "expectation_values"
+    SAMPLING_COUNTS = "sampling_counts"
+    SQD_ENERGIES = "sqd_energies"
     NOISE_MODEL = "noise_model"
     READOUT_CALIBRATION = "readout_calibration"
 
