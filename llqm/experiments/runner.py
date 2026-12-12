@@ -157,7 +157,7 @@ def summary_row(job: JobContext, **fields: Any) -> dict[str, Any]:
             # TODO: Seems a bit too coded for a particular simulator, 
             # maybe we can find something more generic?
 
-            sim_s = min(float(sim_s), wall)
+            sim_s = min(float(sim_s), wall)  # pyright: ignore[reportArgumentType]  (untyped result metadata)
             stages[f"{stage}:simulation"] = stages.get(f"{stage}:simulation", 0.0) + sim_s
             stages[f"{stage}:overhead"] = stages.get(f"{stage}:overhead", 0.0) + (wall - sim_s)
             simulation = (simulation or 0.0) + sim_s

@@ -121,8 +121,8 @@ class RuntimeConfig:
             raise ValueError(f"unknown configuration keys: {sorted(unknown)}")
         specs = []
         for entry in data.pop("backends", None) or [dict(id=b.backend_id, kind=b.kind) for b in _default_backends()]:
-            entry = dict(entry)
-            specs.append(BackendSpec(backend_id=entry.pop("id"), kind=BackendKind(entry.pop("kind")), options=entry))
+            options: dict[str, Any] = dict(entry)
+            specs.append(BackendSpec(backend_id=options.pop("id"), kind=BackendKind(options.pop("kind")), options=options))
         return cls(backends=tuple(specs), **data)
 
     def to_dict(self) -> JSONObject:

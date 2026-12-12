@@ -11,8 +11,8 @@ connected service object, so they run only when explicitly requested with
 credentials, and are tested with recorded responses.
 """
 
-from collections.abc import Iterable, Sequence
 import csv
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
