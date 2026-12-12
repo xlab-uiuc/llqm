@@ -25,14 +25,14 @@ Tasks are routed here by requesting the ``process.isolated`` capability in
 when this is the first compatible backend registered.
 """
 
-from collections.abc import Mapping
-from concurrent.futures import ProcessPoolExecutor
-from concurrent.futures.process import BrokenProcessPool
-from datetime import UTC, datetime
 import multiprocessing
 import os
 import pickle
 import resource
+from collections.abc import Mapping
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from datetime import UTC, datetime
 from time import perf_counter
 from typing import Any
 

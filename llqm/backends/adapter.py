@@ -154,7 +154,7 @@ class BackendAdapter(ABC):
         """
         return False
 
-    def shutdown(self, *, wait: bool = True, cancel_pending: bool = False) -> None:
+    def shutdown(self, *, wait: bool = True, cancel_pending: bool = False) -> None:  # noqa: B027  (optional no-op hook)
         """Release adapter resources; optionally cancel work not yet started."""
 
 

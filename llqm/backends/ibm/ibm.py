@@ -291,7 +291,7 @@ class IBMAdapter(PooledAdapter):
         if task.task_type == QISKIT_SAMPLER:
             pub = result[0]
             outputs, consumed = {}, set()
-            for name in pub.data.keys():
+            for name in pub.data.keys():  # noqa: SIM118  (DataBin is not typed as iterable)
                 bits = pub.data[name]
                 outputs[name] = {key: int(value) for key, value in bits.get_counts().items()}
                 consumed.add(int(bits.num_shots))

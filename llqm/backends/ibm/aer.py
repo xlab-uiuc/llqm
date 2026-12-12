@@ -249,7 +249,7 @@ class AerAdapter(PooledAdapter):
         finished_at = datetime.now(UTC)
 
         outputs, consumed = {}, set()
-        for name in pub_result.data.keys():
+        for name in pub_result.data.keys():  # noqa: SIM118  (DataBin is not typed as iterable)
             bits = pub_result.data[name]
             outputs[name] = {key: int(value) for key, value in bits.get_counts().items()}
             consumed.add(int(bits.num_shots))

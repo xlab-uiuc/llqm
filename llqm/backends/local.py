@@ -6,9 +6,9 @@ from output names to raw payloads. The task's ``expected_outputs`` declares
 which names it must return; JobContext rejects a mismatch.
 """
 
+import os
 from collections.abc import Mapping
 from datetime import UTC, datetime
-import os
 from time import perf_counter, thread_time
 
 from llqm.backends.adapter import ExecutionReport, PooledAdapter
