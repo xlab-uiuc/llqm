@@ -8,8 +8,8 @@ reserves the task's expected usage through JobContext, so concurrent work
 cannot spend the same remaining budget.
 """
 
-from collections.abc import Callable
 import logging
+from collections.abc import Callable
 
 from llqm.backends.registry import BackendRegistry
 from llqm.common.measurement import Measurement, MeasurementStatus

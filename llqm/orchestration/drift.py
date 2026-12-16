@@ -23,9 +23,10 @@ with no recalibration), no fresher plan is possible and the job ends as
 infeasible.
 """
 
+import contextlib
+import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
-import logging
 
 from llqm.backends.adapter import BackendAdapter
 from llqm.common.types import ResourceType
@@ -87,18 +88,14 @@ class DriftGate:
             reason = f"{stale[0][1]}, and backend {adapter.backend_id} reports no newer calibration"
             self.expirations.append({"job_id": job.job_id, "task_id": task.task_id,
                                      "snapshot_id": stale[0][0].snapshot_id, "reason": reason})
-            try:
+            with contextlib.suppress(ValueError):
                 job.terminate(JobStatus.INFEASIBLE, reason=reason)
-            except ValueError:
-                pass
             return False
         job.register_snapshot(current)
         for snapshot, reason in stale:
             logger.info("Job %s: %s", job.job_id, reason)
             self.expirations.append({"job_id": job.job_id, "task_id": task.task_id, "snapshot_id": snapshot.snapshot_id,
                                      "reason": reason})
-            try:
+            with contextlib.suppress(ValueError):  # The job ended concurrently.
                 job.expire_snapshot(snapshot.snapshot_id, reason=reason)
-            except ValueError:
-                pass  # The job ended concurrently.
         return False

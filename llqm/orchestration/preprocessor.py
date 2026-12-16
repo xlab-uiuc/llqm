@@ -24,6 +24,7 @@ other causes are deferred, so the default is to end the job as FAILED with
 the blocking reason.
 """
 
+import contextlib
 import logging
 from collections.abc import Mapping, Sequence
 from functools import partial
@@ -395,11 +396,9 @@ class Preprocessor:
             self._refreshes[job.job_id] = self._refreshes.get(job.job_id, 0) + 1
             return self._refresh(job, event.reason)
         stage = continuation.stage
-        try:
+        with contextlib.suppress(ValueError):  # Ended concurrently.
             job.terminate(JobStatus.FAILED, reason=f"{stage} blocked with no recovery "
                                                    f"(automatic retries are deferred): {event.reason}")
-        except ValueError:
-            pass  # Ended concurrently.
         return False
 
     def _refresh(self, job: JobContext, reason: str) -> bool:

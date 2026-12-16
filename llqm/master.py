@@ -9,6 +9,7 @@ candidates to the Post-processor for completion, and cancellation requests
 to the Executor.
 """
 
+import contextlib
 import logging
 from collections.abc import Iterable, Mapping
 from threading import Event, Lock, Thread
@@ -285,10 +286,8 @@ class LLQMMaster:
     def _end(job: JobContext, reason: str) -> None:
         """Fail a job unless it has already ended."""
         if job.status is JobStatus.ACTIVE:
-            try:
+            with contextlib.suppress(ValueError):  # Ended concurrently.
                 job.terminate(JobStatus.FAILED, reason=reason)
-            except ValueError:
-                pass  # Ended concurrently.
 
     def _job_finished(self, job: JobContext) -> None:
         """Stop serving a finished job and wake its waiters."""
@@ -343,10 +342,8 @@ class LLQMMaster:
             return
         for job in self.jobs.values():
             if job.status is JobStatus.ACTIVE:
-                try:
+                with contextlib.suppress(ValueError):  # Ended concurrently.
                     job.terminate(JobStatus.CANCELLED, reason="runtime shutdown")
-                except ValueError:
-                    pass  # Ended concurrently.
                 self.job_changed(job)
         self._stop_planning.set()
         self.task_queues.notify()

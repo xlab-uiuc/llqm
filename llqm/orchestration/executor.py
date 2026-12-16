@@ -8,10 +8,10 @@ threads, so waiting on one backend never blocks dispatch or post-processing.
 Each task is one submission; tasks are never packed together.
 """
 
+import logging
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import Future
-import logging
 from threading import Lock
 
 from llqm.backends.adapter import BackendAdapter, ExecutionCancelled, ExecutionReport

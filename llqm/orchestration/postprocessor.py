@@ -11,22 +11,29 @@ and invokes that replacement without waiting for a new result. The
 Post-processor never interprets technique phases or output payloads.
 """
 
+import contextlib
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
-import logging
 from time import monotonic, perf_counter, thread_time
 
 from llqm.common.measurement import Measurement, MeasurementStatus
 from llqm.core.artifact import Artifact
 from llqm.core.job import (
-    BudgetAdmissionError, BudgetState, ContinuationClaim, ContinuationState, JobContext, JobStatus, ReportDisposition,
+    BudgetAdmissionError,
+    BudgetState,
+    ContinuationClaim,
+    ContinuationState,
+    JobContext,
+    JobStatus,
+    ReportDisposition,
 )
 from llqm.core.result import ContinuationRun, ResourceUsage, TaskResult, TaskResultStatus, TaskTiming
 from llqm.core.task import Task
 from llqm.fidelity.checker import FidelityChecker
-from llqm.profiler.profile import Profiler
 from llqm.orchestration.result_queue import ResultQueue
 from llqm.orchestration.task_queue import TaskQueues
+from llqm.profiler.profile import Profiler
 
 __all__ = ["PostProcessor", "task_artifacts", "budget_refusal"]
 
@@ -52,7 +59,8 @@ def task_artifacts(task: Task, result: TaskResult) -> tuple[Artifact, ...]:
     if result.execution_calibration_snapshot_id is not None:
         snapshots.append(result.execution_calibration_snapshot_id)
     return tuple(Artifact(
-        kind=kind, output_name=name, data=result.outputs[name], job_id=task.job_id,
+        # Task.expected_outputs is still dict[str, str], so this kind is a plain string.
+        kind=kind, output_name=name, data=result.outputs[name], job_id=task.job_id,  # pyright: ignore[reportArgumentType]
         plan_version=task.plan_version, producer_task_id=task.task_id,
         dependency_ids=tuple(dict.fromkeys(task.input_refs.values())), backend_id=result.backend_id,
         layout=task.layout, configuration=task.configuration,
@@ -213,7 +221,5 @@ class PostProcessor:
     def _end(job: JobContext, reason: str, status: JobStatus = JobStatus.FAILED) -> None:
         """End a job unless it has already ended."""
         if job.status is JobStatus.ACTIVE:
-            try:
+            with contextlib.suppress(ValueError):  # Ended concurrently.
                 job.terminate(status, reason=reason)
-            except ValueError:
-                pass  # Ended concurrently.

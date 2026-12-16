@@ -61,7 +61,7 @@ class FidelityVerdict:
 def reference_agreement(values, std_errors, references) -> JSONObject:
     """Return the bounded relative agreement of estimates with nonzero references."""
     per = []
-    for value, error, ref in zip(values, std_errors, references):
+    for value, error, ref in zip(values, std_errors, references, strict=False):
         raw = 1 - abs(value - ref) / abs(ref)
         per.append({"value": value, "reference": ref, "error": value - ref, "unbounded_score": raw,
                     "score": max(0.0, raw),
