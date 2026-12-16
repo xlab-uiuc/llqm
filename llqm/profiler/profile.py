@@ -14,9 +14,9 @@ which are built from them with an explicit basis. Observations can be
 appended to a JSON-lines file as they arrive and exported later.
 """
 
+import json
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
-import json
 from pathlib import Path
 from threading import Lock
 from typing import Any

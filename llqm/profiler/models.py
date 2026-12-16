@@ -10,11 +10,11 @@ the job it would configure: a model built for another layout or
 calibration never drives selection silently.
 """
 
+import hashlib
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-import hashlib
-import json
 from pathlib import Path
 from statistics import mean, stdev
 from typing import Any
@@ -110,7 +110,7 @@ def build_configuration_model(basis: JSONObject, runs: Sequence[tuple[JSONObject
     for options, job in runs:
         groups.setdefault(json.dumps(options, sort_keys=True), []).append((options, job))
     rows = []
-    for key, members in groups.items():
+    for _key, members in groups.items():
         scores = [job.outcome.fidelity_assessment["score"] for _, job in members
                   if job.outcome is not None and job.outcome.fidelity_assessment is not None]
         costs = [job_costs(job) for _, job in members]

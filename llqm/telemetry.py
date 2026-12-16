@@ -24,6 +24,7 @@ interval ending at its timestamp.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import logging
 import math
@@ -103,10 +104,8 @@ def _sampler(collectors: list[_Collector], pid: int, interval: float, started: f
     while not connection.poll(interval):
         record = {"timestamp": datetime.now(UTC).isoformat(), "elapsed_s": monotonic() - started}
         for collector in active:
-            try:
+            with contextlib.suppress(Exception):
                 record.update(collector.sample())
-            except Exception:
-                pass
         samples.append(record)
     for collector in active:
         reason = collector.stop()
@@ -252,10 +251,8 @@ class PerfCollector(_Collector):
                 self._latest[f"process_tree.perf_{event}"] = count
                 self._counted |= count is not None
                 if running:
-                    try:
+                    with contextlib.suppress(ValueError):
                         self._latest[f"process_tree.perf_{event}_running_pct"] = float(running)
-                    except ValueError:
-                        pass
 
     def sample(self) -> dict[str, float | None]:
         with self._lock:
