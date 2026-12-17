@@ -22,12 +22,17 @@ from typing import Any
 from llqm.backends.base import PYTHON_CPU, BackendDescription
 from llqm.common.types import JSONObject, JSONValue
 from llqm.core.application import Application
-from llqm.core.artifact import Artifact
+from llqm.core.artifact import Artifact, ArtifactKind
 from llqm.core.continuation import ContinuationInputs
 from llqm.core.job import JobContext
 from llqm.core.task import QPUOperation
 from llqm.techniques.base import (
-    Technique, TechniqueContext, circuit_problems, cpu_resources, new_id, parse_common_options,
+    Technique,
+    TechniqueContext,
+    circuit_problems,
+    cpu_resources,
+    new_id,
+    parse_common_options,
 )
 from llqm.techniques.unmitigated import estimate_artifact_data
 
@@ -174,7 +179,7 @@ class ProviderEstimator(Technique):
             index = list(factors).index(1)
             raw = [row[index] if isinstance(row, list) else row for row in estimate["evs_noise_factors"]]
         final = Artifact(
-            kind="expectation_values", output_name="estimate", job_id=job.job_id, plan_version=plan,
+            kind=ArtifactKind.EXPECTATION_VALUES, output_name="estimate", job_id=job.job_id, plan_version=plan,
             data=estimate_artifact_data(job.application, estimate["values"], estimate["std_errors"], raw_values=raw,
                                         provider_metadata=estimate.get("provider_metadata", {}),
                                         evs_noise_factors=estimate.get("evs_noise_factors"),

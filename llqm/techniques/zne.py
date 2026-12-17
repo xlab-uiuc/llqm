@@ -42,7 +42,7 @@ from llqm.backends.base import PYTHON_CPU, BackendDescription
 from llqm.common.types import JSONObject, JSONValue
 from llqm.common.validation import validate_positive_integer
 from llqm.core.application import Application
-from llqm.core.artifact import Artifact
+from llqm.core.artifact import Artifact, ArtifactKind
 from llqm.core.continuation import ContinuationInputs
 from llqm.core.job import JobContext, TaskReservation
 from llqm.techniques.base import (
@@ -306,7 +306,7 @@ class ZNE(Technique):
         baseline = next(i for i, (m, f, _) in enumerate(circuits) if f == 1.0 and m in ("none", self.options["folding_methods"][0]))
         sources = [a for tid in qpu_ids.values() for a in inputs[tid]]
         final = Artifact(
-            kind="expectation_values", output_name="estimate", job_id=job.job_id, plan_version=plan,
+            kind=ArtifactKind.EXPECTATION_VALUES, output_name="estimate", job_id=job.job_id, plan_version=plan,
             data=estimate_artifact_data(
                 app, results[primary]["values"], results[primary]["std_errors"], primary=primary,
                 raw_values=list(per_circuit[baseline].values), raw_std_errors=list(per_circuit[baseline].std_errors),

@@ -23,11 +23,11 @@ Models built here take a compilation target and a compiled circuit; they do
 not hold live backend handles.
 """
 
+import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import product
-import math
 from typing import Any
 
 import numpy as np
@@ -70,7 +70,7 @@ def generator_rate_to_gate_error(rate: float, num_qubits: int) -> float:
 
 def canonical_generator(label: str, qubits: Sequence[int]) -> GeneratorKey | None:
     """Return a generator in ascending qubit order without identity factors, or None."""
-    pairs = sorted((int(q), c) for c, q in zip(label, qubits) if c != "I")
+    pairs = sorted((int(q), c) for c, q in zip(label, qubits, strict=False) if c != "I")
     if not pairs:
         return None
     return "".join(c for _, c in pairs), tuple(q for q, _ in pairs)
@@ -233,9 +233,9 @@ class PauliLindbladNoiseModel:
                 continue
             labels, etas = local_quasi_probabilities(dict(rates), key.qubits)
             noisy, coeffs = [], []
-            for label, eta in zip(labels, etas):
+            for label, eta in zip(labels, etas, strict=False):
                 circuit = base.copy()
-                for char, qubit in zip(label, key.qubits):
+                for char, qubit in zip(label, key.qubits, strict=False):
                     if char != "I":
                         circuit.append(paulis[char], [qubit])
                 noisy.append(NoisyOperation(circuit))
@@ -269,7 +269,7 @@ def _to_aer_error(rates: Mapping[GeneratorKey, float], qubits: Sequence[int]) ->
     labels, values = [], []
     for (label, gen_qubits), rate in sorted(rates.items(), key=lambda kv: (kv[0][1], kv[0][0])):
         dense = ["I"] * len(qubits)
-        for char, qubit in zip(label, gen_qubits):
+        for char, qubit in zip(label, gen_qubits, strict=False):
             dense[position[qubit]] = char
         labels.append("".join(reversed(dense)))
         values.append(rate)
@@ -291,7 +291,7 @@ def pauli_fidelities(rates: Mapping[GeneratorKey, float],
     generators, values = [], []
     for (label, gen_qubits), rate in rates.items():
         dense = ["I"] * len(qubits)
-        for char, qubit in zip(label, gen_qubits):
+        for char, qubit in zip(label, gen_qubits, strict=False):
             dense[position[qubit]] = char
         generators.append(dense)
         values.append(rate)
@@ -442,7 +442,7 @@ def build_pauli_lindblad_model(target: Any, circuit: Any, *, source: str = "cali
     metadata: dict[str, Any] = {}
     if source == "calibration":
         missing: list[str] = []
-        for layer, raw in zip(layers, raw_layers):
+        for layer, raw in zip(layers, raw_layers, strict=False):
             _calibration_rates(layer, raw, target, fallback_1q_error, fallback_2q_error, missing)
         metadata.update(fallback_gate_errors=len(missing), fallback_examples=missing[:10],
                         fallback_1q_error=fallback_1q_error, fallback_2q_error=fallback_2q_error)
@@ -452,7 +452,7 @@ def build_pauli_lindblad_model(target: Any, circuit: Any, *, source: str = "cali
         metadata["unmatched_layers"] = apply_learned_rates(layers, raw_layers, learned)
     else:
         raise ValueError(f"unknown rate source {source!r}; expected 'calibration' or 'learned'")
-    for layer, raw in zip(layers, raw_layers):
+    for layer, raw in zip(layers, raw_layers, strict=False):
         _attribute_to_gates(layer, raw)
     return PauliLindbladNoiseModel(circuit.num_qubits, layers, source, metadata)
 
@@ -471,7 +471,7 @@ def apply_learned_rates(layers: Sequence[LayerNoiseModel], raw_layers: Sequence[
                 edges.add(tuple(sorted(qubits[i] for i in local) if reduced else sorted(local)))
         by_edges[frozenset(edges)] = layer_error
     unmatched = []
-    for layer, raw in zip(layers, raw_layers):
+    for layer, raw in zip(layers, raw_layers, strict=False):
         if not raw.two_qubit:
             continue
         layer_error = by_edges.get(frozenset(tuple(sorted(e)) for e in raw.edges))
@@ -479,7 +479,7 @@ def apply_learned_rates(layers: Sequence[LayerNoiseModel], raw_layers: Sequence[
             unmatched.append(layer.index)
             continue
         physical = list(layer_error.qubits)
-        for generator, rate in zip(layer_error.error.generators, layer_error.error.rates):
+        for generator, rate in zip(layer_error.error.generators, layer_error.error.rates, strict=False):
             label = (generator.to_label() if hasattr(generator, "to_label") else str(generator)).lstrip("+-i")[::-1]
             layer.add_rate(label, physical[:len(label)], float(rate))
     return unmatched

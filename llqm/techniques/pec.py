@@ -26,10 +26,10 @@ Sampling tasks can run in isolated worker processes (``process_isolation``),
 since Mitiq sampling is pure Python and does not scale on threads.
 """
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
-import math
 from typing import Any
 
 import numpy as np
@@ -38,11 +38,17 @@ from llqm.backends.base import PYTHON_CPU, BackendDescription
 from llqm.common.types import JSONObject, JSONValue
 from llqm.common.validation import validate_positive_integer
 from llqm.core.application import Application
-from llqm.core.artifact import Artifact
+from llqm.core.artifact import Artifact, ArtifactKind
 from llqm.core.continuation import ContinuationInputs
 from llqm.core.job import JobContext, JobStatus, TaskReservation
 from llqm.techniques.base import (
-    COMMON_OPTIONS, ArtifactView, Technique, TechniqueContext, circuit_problems, cpu_resources, new_id,
+    COMMON_OPTIONS,
+    ArtifactView,
+    Technique,
+    TechniqueContext,
+    circuit_problems,
+    cpu_resources,
+    new_id,
     parse_common_options,
 )
 from llqm.techniques.estimation import estimate, measurement_plan, prepare_measured_circuits
@@ -133,7 +139,7 @@ def sample_pec_circuits(model: PECModel, plan: Any, *, indices: Sequence[int], s
     from mitiq import pec
 
     samples = []
-    for index, seed in zip(indices, seeds):
+    for index, seed in zip(indices, seeds, strict=False):
         state = np.random.RandomState(np.random.MT19937(np.random.SeedSequence(seed)))
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
@@ -312,7 +318,7 @@ class PEC(Technique):
         tasks = []
         for task_id in sampling_ids:
             (artifact,) = inputs[task_id]
-            for index, sign, norm, prepared in artifact.data:
+            for index, sign, _norm, prepared in artifact.data:
                 tasks += [task for task, _, _ in self._measurement_tasks(
                     job, plan_version=plan, prepared=ArtifactView(artifact, prepared), shots=[self.options["shots"]],
                     backend_id=context.backend.backend_id, continuation_id=estimate_cid, stage=STAGE_MEASURE,
@@ -348,7 +354,7 @@ class PEC(Technique):
         sources = [a for tid in (*sample_ids.values(), *baseline_ids) for a in inputs[tid]]
         expected = model.gamma / math.sqrt(num_samples)
         final = Artifact(
-            kind="expectation_values", output_name="estimate", job_id=job.job_id, plan_version=plan,
+            kind=ArtifactKind.EXPECTATION_VALUES, output_name="estimate", job_id=job.job_id, plan_version=plan,
             data=estimate_artifact_data(
                 app, values, errors, raw_values=list(raw.values), raw_std_errors=list(raw.std_errors),
                 gamma=model.gamma if math.isfinite(model.gamma) else None,

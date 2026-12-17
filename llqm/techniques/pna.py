@@ -34,10 +34,10 @@ configuration of this technique; batches above 1 change the propagated
 observable and are recorded as approximate.
 """
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
-import math
 from typing import Any
 
 import numpy as np
@@ -46,16 +46,28 @@ from llqm.backends.base import PYTHON_CPU, BackendDescription
 from llqm.common.types import JSONObject, JSONValue
 from llqm.common.validation import validate_nonnegative_integer, validate_positive_integer
 from llqm.core.application import Application
-from llqm.core.artifact import Artifact
+from llqm.core.artifact import Artifact, ArtifactKind
 from llqm.core.continuation import ContinuationInputs
 from llqm.core.job import JobContext, JobStatus
 from llqm.core.task import ResourceRequirements
 from llqm.techniques.base import (
-    COMMON_OPTIONS, ArtifactView, Technique, TechniqueContext, circuit_problems, cpu_resources, new_id,
+    COMMON_OPTIONS,
+    ArtifactView,
+    Technique,
+    TechniqueContext,
+    circuit_problems,
+    cpu_resources,
+    new_id,
     parse_common_options,
 )
 from llqm.techniques.estimation import (
-    MeasurementPlan, PreparedCircuits, estimate, final_layout, measure_in_basis, measurement_plan, split_shots,
+    MeasurementPlan,
+    PreparedCircuits,
+    estimate,
+    final_layout,
+    measure_in_basis,
+    measurement_plan,
+    split_shots,
 )
 from llqm.techniques.unmitigated import estimate_artifact_data
 
@@ -205,7 +217,7 @@ def partition_tiers(observable: Any, fractions: Sequence[float], base_precision:
     scale = float(np.sqrt(np.sum(norms ** 2) / np.sum((norms * shape) ** 2))) if match_uniform_variance else 1.0
     precisions = np.clip(base_precision * scale * shape, base_precision / max_precision_ratio,
                          base_precision * max_precision_ratio)
-    return [(tier, float(eps)) for tier, eps in zip(tiers, precisions)]
+    return [(tier, float(eps)) for tier, eps in zip(tiers, precisions, strict=False)]
 
 
 def pna_propagate(problem: PNAProblem, noise_model: Any, *, max_err_terms: int, max_obs_terms: int, search_step: int,
@@ -520,7 +532,7 @@ class PNA(Technique):
         sources = [a for tid in inputs for a in inputs[tid]]
         qpu = [a for a in sources if a.kind == "counts"]
         final = Artifact(
-            kind="expectation_values", output_name="estimate", job_id=job.job_id, plan_version=plan,
+            kind=ArtifactKind.EXPECTATION_VALUES, output_name="estimate", job_id=job.job_id, plan_version=plan,
             data=estimate_artifact_data(
                 job.application, values, errors, raw_values=list(raw.values), raw_std_errors=list(raw.std_errors),
                 variant=self.options["variant"], mitigating=evidence, shots=sum(sum(a.data.values()) for a in qpu),

@@ -38,16 +38,24 @@ from typing import Any
 from llqm.backends.base import PYTHON_CPU, QISKIT_SAMPLER, BackendDescription
 from llqm.common.types import JSONObject, JSONValue
 from llqm.core.application import Application
-from llqm.core.artifact import Artifact
+from llqm.core.artifact import Artifact, ArtifactKind
 from llqm.core.continuation import ContinuationInputs
 from llqm.core.job import JobContext
 from llqm.core.task import QPUOperation
 from llqm.techniques.base import (
-    COMMON_OPTIONS, Technique, TechniqueContext, circuit_problems, cpu_resources, new_id,
+    COMMON_OPTIONS,
+    Technique,
+    TechniqueContext,
+    circuit_problems,
+    cpu_resources,
+    new_id,
     parse_common_options,
 )
 from llqm.techniques.estimation import (
-    estimate, measurement_plan, prepare_measured_circuits, split_shots,
+    estimate,
+    measurement_plan,
+    prepare_measured_circuits,
+    split_shots,
 )
 
 __all__ = ["UnmitigatedSampling", "prepare_sampling_circuit", "measurement_register_name",
@@ -220,7 +228,7 @@ class UnmitigatedSampling(Technique):
         if any(len(key) != num_bits or set(key) - {"0", "1"} for key in counts):
             raise ValueError(f"count keys must be {num_bits}-bit bitstrings")
         final = Artifact(
-            kind="sampling_counts", output_name="counts", data=dict(counts), job_id=job.job_id,
+            kind=ArtifactKind.SAMPLING_COUNTS, output_name="counts", data=dict(counts), job_id=job.job_id,
             plan_version=plan, producer_continuation_id=cid, dependency_ids=(source.artifact_id,),
             backend_id=source.backend_id, layout=source.layout, configuration=self.configuration,
             calibration_snapshot_ids=source.calibration_snapshot_ids,
@@ -280,7 +288,7 @@ class UnmitigatedSampling(Technique):
         sources = [a for tid in indices for a in inputs[tid]]
         snapshots = tuple(dict.fromkeys(s for a in sources for s in a.calibration_snapshot_ids))
         final = Artifact(
-            kind="expectation_values", output_name="estimate", job_id=job.job_id, plan_version=plan,
+            kind=ArtifactKind.EXPECTATION_VALUES, output_name="estimate", job_id=job.job_id, plan_version=plan,
             data=estimate_artifact_data(job.application, result.values, result.std_errors, shots=result.shots,
                                         num_bases=data.plan.num_bases, num_randomizations=len(data.circuits),
                                         uncovered_one_norm=list(result.uncovered_one_norm)),

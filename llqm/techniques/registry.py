@@ -40,11 +40,11 @@ class TechniqueRegistry:
 
 def builtin() -> dict[str, TechniqueFactory]:
     """Return the factories of the techniques shipped with LLQM, keyed by name."""
-    from llqm.techniques.unmitigated import UnmitigatedSampling
     from llqm.techniques.pec import PEC
     from llqm.techniques.pna import PNA
     from llqm.techniques.provider import ProviderEstimator
     from llqm.techniques.sqd import SQD
+    from llqm.techniques.unmitigated import UnmitigatedSampling
     from llqm.techniques.zne import ZNE
 
     return {cls.name: cls for cls in (UnmitigatedSampling, ZNE, PEC, PNA, ProviderEstimator, SQD)}

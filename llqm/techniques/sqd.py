@@ -20,12 +20,18 @@ from llqm.backends.base import PYTHON_CPU, QISKIT_SAMPLER, BackendDescription
 from llqm.common.types import JSONObject, JSONValue
 from llqm.common.validation import validate_positive_integer
 from llqm.core.application import Application
-from llqm.core.artifact import Artifact
+from llqm.core.artifact import Artifact, ArtifactKind
 from llqm.core.continuation import ContinuationInputs
 from llqm.core.job import JobContext
 from llqm.core.task import QPUOperation
 from llqm.techniques.base import (
-    COMMON_OPTIONS, Technique, TechniqueContext, circuit_problems, cpu_resources, new_id, parse_common_options,
+    COMMON_OPTIONS,
+    Technique,
+    TechniqueContext,
+    circuit_problems,
+    cpu_resources,
+    new_id,
+    parse_common_options,
 )
 from llqm.techniques.unmitigated import prepare_sampling_circuit
 
@@ -166,7 +172,7 @@ class SQD(Technique):
     def _on_solved(self, job, cid, plan, task_id, inputs: ContinuationInputs) -> None:
         """Submit the computed energies as the candidate."""
         (source,) = inputs[task_id]
-        final = Artifact(kind="sqd_energies", output_name="solution", data=dict(source.data), job_id=job.job_id,
+        final = Artifact(kind=ArtifactKind.SQD_ENERGIES, output_name="solution", data=dict(source.data), job_id=job.job_id,
                          plan_version=plan, producer_continuation_id=cid, dependency_ids=(source.artifact_id,),
                          backend_id=source.backend_id, configuration=self.configuration,
                          metadata={"mitigation": None, "energy": source.data["energy"]})
