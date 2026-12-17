@@ -1,14 +1,14 @@
 """IBM adapter and provider-managed techniques against mocked Runtime primitives (no credentials)."""
 
-from datetime import datetime
 import threading
+from datetime import datetime
 
 import pytest
+from ibm_responses import NEVER_SETTLED, NO_USAGE, PENDING_THEN_SETTLED
 from qiskit import QuantumCircuit
 from qiskit_aer.primitives import EstimatorV2 as AerEstimator
 from qiskit_aer.primitives import SamplerV2 as AerSampler
 
-from ibm_responses import NEVER_SETTLED, NO_USAGE, PENDING_THEN_SETTLED
 from llqm.backends.ibm.aer import fake_device
 from llqm.backends.ibm.ibm import IBMAdapter
 from llqm.backends.local import LocalAdapter
@@ -196,8 +196,8 @@ def test_option_mapping():
         estimator_options("zne", zne={"scale": 3})
     hw = adapter()
     with pytest.raises(ValueError, match="shots come from"):
-        from llqm.core import QPUOperation, Task
         from llqm.backends.base import QISKIT_SAMPLER
+        from llqm.core import QPUOperation, Task
         qc = QuantumCircuit(1, 1)
         qc.measure(0, 0)
         hw.submit(Task(job_id="j", application_id="a", plan_version=0, task_type=QISKIT_SAMPLER, stage="s",
@@ -207,9 +207,10 @@ def test_option_mapping():
 
 
 def test_noise_learner_and_estimator_interfaces():
+    from qiskit.quantum_info import SparsePauliOp
+
     from llqm.backends.ibm.ibm import NOISE_LEARNER, QISKIT_ESTIMATOR
     from llqm.core import QPUOperation, Task
-    from qiskit.quantum_info import SparsePauliOp
 
     learned = ["layer-error-a", "layer-error-b"]
 

@@ -1,8 +1,8 @@
 """Process-isolated CPU tasks report attributable CPU time and peak memory."""
 
-from functools import partial
 import subprocess
 import sys
+from functools import partial
 
 from llqm.backends.base import PYTHON_CPU
 from llqm.backends.process import PROCESS_ISOLATED, ProcessAdapter

@@ -4,6 +4,7 @@ import pytest
 
 from llqm.common.measurement import Measurement, MeasurementStatus
 
+
 def test_constructors_set_value_and_status():
     assert Measurement.observed(0) == Measurement(value=0, status=MeasurementStatus.OBSERVED)
     assert Measurement.estimated(-0.5).status is MeasurementStatus.ESTIMATED  # negatives are allowed

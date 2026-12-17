@@ -23,7 +23,7 @@ def make_task(**kwargs) -> Task:
 def test_python_task_retains_callable_without_executing_it():
     # Recording a task does not execute work or choose a classical backend.
     calls = []
-    operation = lambda: calls.append("executed")
+    operation = lambda: calls.append("executed")  # noqa: E731
     task = make_task(operation=operation)
 
     assert task.operation is operation

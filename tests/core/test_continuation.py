@@ -20,7 +20,7 @@ def test_continuation_records_work_without_running_handler():
     # Construction does not fetch outputs, establish readiness, or invoke the
     # downstream callback; a fresh continuation supersedes nothing.
     calls = []
-    handler = lambda inputs: calls.append(inputs)
+    handler = lambda inputs: calls.append(inputs)  # noqa: E731
     continuation = make_continuation(handler=handler)
 
     assert continuation.handler is handler

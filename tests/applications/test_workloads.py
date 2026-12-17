@@ -6,7 +6,11 @@ import pytest
 from qiskit.quantum_info import Statevector
 
 from llqm.applications.workloads import (
-    average_z_observable, exact_expectation_values, mirror_application, qasm_benchmark, trotter_circuit,
+    average_z_observable,
+    exact_expectation_values,
+    mirror_application,
+    qasm_benchmark,
+    trotter_circuit,
     with_exact_references,
 )
 

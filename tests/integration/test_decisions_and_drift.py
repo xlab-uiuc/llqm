@@ -52,7 +52,7 @@ def test_layout_decision_task_selects_and_is_accounted():
         # The decisions' cost is the job's: their task results and observations exist.
         for task in (layout_task, placement_task):
             assert any(r.task_id == task.task_id for r in job.results.values())
-        stages = {o.get("stage") for o in master.profiler.observations(job_id=job.job_id)}
+        stages = {o.get("stage") for o in master.profiler.observations(job_id=job.job_id)}  # pyright: ignore[reportUnhashable]
         assert {"layout_selection", "placement_selection"} <= stages
     with LLQMMaster(backends=[LocalAdapter(), device()], layout_policy=EspLayout(max_log10_gamma=1e-9)) as master:
         none = master.run(mirrored(), timeout=300)
@@ -65,6 +65,7 @@ def test_builtin_policies_ignore_layout_hints():
     # A layout hint means nothing to the default TranspilerLayout: no layout is imposed.
     with LLQMMaster(backends=[LocalAdapter(), device()]) as master:
         job = master.run(mirrored(layouts=("esp_worst",)), technique_options={"shots": 500, "seed": 1}, timeout=300)
+        assert job.outcome is not None
         assert job.status is JobStatus.COMPLETED, job.outcome.reason
         (placement,) = [a for a in job.artifacts.values() if a.kind == ArtifactKind.PLACEMENT]
         assert placement.data.candidate_layouts == [] and placement.data.selected is None
@@ -98,20 +99,23 @@ def test_placement_chooses_among_every_admitted_backend():
     devices = lambda: [LocalAdapter(), device(), AerAdapter(backend_id="other", device="fake_manila")]  # noqa: E731
     with LLQMMaster(backends=devices(), layout_policy=policy) as master:
         job = master.run(app, **options)
+        assert job.outcome is not None
         assert job.status is JobStatus.COMPLETED, job.outcome.reason
         layout_tasks = [t for t in job.tasks.values() if t.stage == "layout_selection"]
-        assert {t.metadata["candidate_backend"] for t in layout_tasks} == {"dev", "other"}
+        assert {t.metadata["candidate_backend"] for t in layout_tasks} == {"dev", "other"}  # pyright: ignore[reportUnhashable]
         layouts = [a for a in job.artifacts.values() if a.kind == ArtifactKind.BACKEND_LAYOUT]
         (placement,) = [a for a in job.artifacts.values() if a.kind == ArtifactKind.PLACEMENT]
         assert set(placement.dependency_ids) == {a.artifact_id for a in layouts}
         # The default placement takes the backend whose chosen layout has the best log ESP.
         best = max((a.data for a in layouts), key=lambda c: c.selected.metrics["log_esp"])
         assert placement.data.backend_id == best.backend_id
+        assert job.outcome.candidate_artifact_id is not None
         final = job.artifacts[job.outcome.candidate_artifact_id]
         assert final.layout["initial_layout"] == best.selected.layout
         assert any(r.backend_id == best.backend_id for r in job.results.values())
     with LLQMMaster(backends=devices(), layout_policy=policy, placement_policy=LastCandidate()) as master:
         job = master.run(app, **options)
+        assert job.outcome is not None
         assert job.status is JobStatus.COMPLETED, job.outcome.reason
         (placement,) = [a for a in job.artifacts.values() if a.kind == ArtifactKind.PLACEMENT]
         assert placement.data.backend_id == "other"  # Candidates follow the backend hint order.
@@ -122,6 +126,7 @@ def test_custom_policy_falls_back_on_builtins():
     # EspLayout alone would drop the uncalibrated noiseless simulator; the custom policy keeps it.
     with LLQMMaster(backends=[LocalAdapter(), device(), AerAdapter()], layout_policy=CalibratedOrTranspiler()) as master:
         job = master.run(mirrored(backends=("dev", "aer")), technique_options={"shots": 500, "seed": 1}, timeout=300)
+        assert job.outcome is not None
         assert job.status is JobStatus.COMPLETED, job.outcome.reason
         by_backend = {a.data.backend_id: a.data for a in job.artifacts.values() if a.kind == ArtifactKind.BACKEND_LAYOUT}
         assert by_backend["aer"].candidate_layouts == [] and by_backend["dev"].selected is not None

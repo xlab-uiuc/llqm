@@ -296,6 +296,7 @@ def test_shot_budget_admits_exact_usage_and_rejects_overruns():
 
     rejected = run(application(shot_budget=999), shots=1000)
     assert rejected.status is JobStatus.INFEASIBLE
+    assert rejected.outcome is not None
     # The technique is chosen by the QEM decision, so it is admitted once the decisions have run.
     assert "technique unmitigated requests 1000 shots, exceeding shot_budget=999" in rejected.outcome.reason
     assert {t.stage for t in rejected.tasks.values()} == set(DECISION_STAGES)
@@ -343,6 +344,7 @@ def test_programs_with_measurements_and_unknown_selections_are_rejected():
     assert "must be unitary without classical bits" in run(measured).outcome.reason
     unknown = OpenQASMFrontend().convert(VQE_N4, hints=Hints(techniques=("nonexistent",), backends=("aer",)))
     rejected = run(unknown)
+    assert rejected.outcome is not None
     assert rejected.status is JobStatus.FAILED and "unknown technique: nonexistent" in rejected.outcome.reason
     implicit = OpenQASMFrontend().convert(VQE_N4)
     assert "select a technique explicitly" in run(implicit).outcome.reason

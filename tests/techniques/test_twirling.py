@@ -34,6 +34,6 @@ def test_randomizations_prepare_the_same_state_and_are_seeded():
         overlap = abs(Statevector(reduced(circuit, active)).inner(ideal))
         assert overlap == pytest.approx(1.0, abs=1e-6)
     again, _ = twirl(compiled, num_twirls=4, seed=7)
-    assert [c == d for c, d in zip(circuits, again)] == [True] * 4
+    assert [c == d for c, d in zip(circuits, again, strict=False)] == [True] * 4
     with pytest.raises(ValueError):
         twirl(compiled, num_twirls=0)

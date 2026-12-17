@@ -77,7 +77,7 @@ def test_a_failing_entry_is_recorded_and_the_experiment_continues(tmp_path):
     with open(tmp_path / "out" / "summary.csv") as handle:
         assert [r["status"] for r in csv.DictReader(handle)] == ["error", "completed"]
     observations = Profiler.load(tmp_path / "out" / "observations.jsonl")
-    assert {o["job_id"] for o in observations} == {rows[1]["job_id"]}
+    assert {o["job_id"] for o in observations} == {rows[1]["job_id"]}  # pyright: ignore[reportUnhashable]
 
 
 def test_a_runtime_that_cannot_be_built_is_recorded_for_every_workload(tmp_path):

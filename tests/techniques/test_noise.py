@@ -8,8 +8,13 @@ from qiskit import QuantumCircuit
 
 from llqm.backends.ibm.aer import fake_device
 from llqm.techniques.noise import (
-    build_pauli_lindblad_model, depolarizing_generator_rate, generator_rate_to_gate_error,
-    local_depolarizing_representations, local_quasi_probabilities, pauli_fidelities, pna_log_scale_factor,
+    build_pauli_lindblad_model,
+    depolarizing_generator_rate,
+    generator_rate_to_gate_error,
+    local_depolarizing_representations,
+    local_quasi_probabilities,
+    pauli_fidelities,
+    pna_log_scale_factor,
 )
 
 
@@ -25,7 +30,7 @@ def test_depolarizing_rate_round_trip_and_fidelities():
         for b in "IXYZ":
             if a + b != "II":
                 key = (a + b).replace("I", "")
-                qubits = tuple(q for q, c in zip((0, 1), a + b) if c != "I")
+                qubits = tuple(q for q, c in zip((0, 1), a + b, strict=False) if c != "I")
                 rates[(key, qubits)] = rate
     labels, fidelities = pauli_fidelities(rates, (0, 1))
     assert fidelities[0] == 1 and np.allclose(fidelities[1:], fidelities[1])

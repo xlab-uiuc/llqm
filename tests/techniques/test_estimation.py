@@ -6,7 +6,12 @@ from qiskit.quantum_info import SparsePauliOp, Statevector
 from qiskit_aer import AerSimulator
 
 from llqm.techniques.estimation import (
-    derive_seed, estimate, measure_in_basis, measurement_plan, prepare_measured_circuits, split_shots,
+    derive_seed,
+    estimate,
+    measure_in_basis,
+    measurement_plan,
+    prepare_measured_circuits,
+    split_shots,
 )
 
 
@@ -27,13 +32,13 @@ OBSERVABLES = (SparsePauliOp("ZZI"), SparsePauliOp(["XXX", "IYZ", "III"], [0.5, 
 def test_plan_groups_qubitwise_commuting_terms_and_covers_everything():
     plan = measurement_plan(OBSERVABLES)
     assert plan.num_qubits == 3 and plan.uncovered_one_norm == (0.0, 0.0, 0.0)
-    for op, assignment in zip(OBSERVABLES, plan.assignment):
-        for label, basis_index in zip(op.paulis.to_labels(), assignment):
+    for op, assignment in zip(OBSERVABLES, plan.assignment, strict=False):
+        for label, basis_index in zip(op.paulis.to_labels(), assignment, strict=False):
             if set(label) == {"I"}:
                 assert basis_index == -1
                 continue
             basis = plan.bases[basis_index]
-            assert all(p in ("I", b) for p, b in zip(label, basis))
+            assert all(p in ("I", b) for p, b in zip(label, basis, strict=False))
 
 
 def test_explicit_bases_report_uncovered_terms():
@@ -53,7 +58,7 @@ def test_estimates_match_exact_values_on_a_permuted_layout():
     counts = [[simulator.run(c, shots=40_000).result().get_counts() for c in prepared.circuits[0]]]
     result = estimate(OBSERVABLES, plan, counts)
     exact = [Statevector(circuit()).expectation_value(op).real for op in OBSERVABLES]
-    for value, error, ref in zip(result.values, result.std_errors, exact):
+    for value, error, ref in zip(result.values, result.std_errors, exact, strict=False):
         assert 0 < error < 0.01
         assert abs(value - ref) < 5 * error + 1e-9
     assert result.shots == 40_000 * plan.num_bases
@@ -67,7 +72,7 @@ def test_estimates_match_exact_values_on_a_permuted_layout():
     assert list(out["prepared"].layout) == layout
     counts = [[simulator.run(c, shots=40_000).result().get_counts() for c in out["prepared"].circuits[0]]]
     permuted = estimate(OBSERVABLES, plan, counts)
-    for value, error, ref in zip(permuted.values, permuted.std_errors, exact):
+    for value, error, ref in zip(permuted.values, permuted.std_errors, exact, strict=False):
         assert abs(value - ref) < 5 * error + 1e-9
 
 

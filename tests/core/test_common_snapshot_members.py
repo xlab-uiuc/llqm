@@ -4,7 +4,14 @@ from qiskit import QuantumCircuit
 
 from llqm.backends.base import PYTHON_CPU, QISKIT_SAMPLER
 from llqm.core import (
-    Application, Artifact, CalibrationSnapshot, Continuation, JobContext, QPUOperation, Task, TaskResult,
+    Application,
+    Artifact,
+    CalibrationSnapshot,
+    Continuation,
+    JobContext,
+    QPUOperation,
+    Task,
+    TaskResult,
     TaskResultStatus,
 )
 
@@ -32,7 +39,7 @@ def test_classical_member_without_execution_snapshot_does_not_warn_or_block():
                             execution_calibration_snapshot_id=sid)
         job.accept_result(result)
         job.publish_task_artifacts(task.task_id, [Artifact(
-            kind=kind, output_name=name, data=outputs[name], job_id=job.job_id, plan_version=0,
+            kind=kind, output_name=name, data=outputs[name], job_id=job.job_id, plan_version=0,  # pyright: ignore[reportArgumentType]  (expected_outputs kinds are plain strings)
             producer_task_id=task.task_id, backend_id=backend, metadata={},
             calibration_snapshot_ids=tuple(dict.fromkeys((snapshot.snapshot_id,) + ((sid,) if sid else ()))))
             for name, kind in task.expected_outputs.items()])

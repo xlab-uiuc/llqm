@@ -120,7 +120,7 @@ def test_tiers_keep_one_shot_per_randomization():
 
 
 def test_identity_only_observables_are_rejected():
-    from llqm.backends.base import BackendDescription, QISKIT_SAMPLER
+    from llqm.backends.base import QISKIT_SAMPLER, BackendDescription
     from llqm.techniques.base import circuit_problems
 
     app = QiskitFrontend().convert(program(), observables=["III"])

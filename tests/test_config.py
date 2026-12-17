@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from llqm.config import BackendSpec, RuntimeConfig, build_backends, load_config, read_token
+from llqm.config import BackendKind, BackendSpec, RuntimeConfig, build_backends, load_config, read_token
 
 
 def test_json_and_toml_configurations_build_backends(tmp_path):
@@ -23,15 +23,15 @@ def test_json_and_toml_configurations_build_backends(tmp_path):
 
 def test_invalid_configurations_are_rejected():
     with pytest.raises(ValueError, match="unknown backend kind"):
-        BackendSpec(backend_id="x", kind="cirq")
+        BackendSpec(backend_id="x", kind="cirq")  # pyright: ignore[reportArgumentType]  (deliberately invalid)
     with pytest.raises(ValueError, match="credentials must not appear"):
-        BackendSpec(backend_id="x", kind="ibm", options={"token": "secret"})
+        BackendSpec(backend_id="x", kind=BackendKind.IBM, options={"token": "secret"})
     with pytest.raises(ValueError, match="unknown configuration keys"):
         RuntimeConfig.from_dict({"workers": 3})
     with pytest.raises(ValueError, match="classification is not implemented"):
         RuntimeConfig(classification=True)
     with pytest.raises(ValueError, match="unique"):
-        RuntimeConfig(backends=(BackendSpec(backend_id="a", kind="aer"), BackendSpec(backend_id="a", kind="local")))
+        RuntimeConfig(backends=(BackendSpec(backend_id="a", kind=BackendKind.AER), BackendSpec(backend_id="a", kind=BackendKind.LOCAL)))
 
 
 def test_tokens_come_from_the_environment_or_a_key_file(tmp_path, monkeypatch):
@@ -45,5 +45,5 @@ def test_tokens_come_from_the_environment_or_a_key_file(tmp_path, monkeypatch):
         read_token({"token_file": str(keys), "token_name": "missing"})
     with pytest.raises(ValueError, match="needs token_env or token_file"):
         read_token({})
-    spec = BackendSpec(backend_id="hw", kind="ibm", options={"token_env": "LLQM_TEST_TOKEN"})
+    spec = BackendSpec(backend_id="hw", kind=BackendKind.IBM, options={"token_env": "LLQM_TEST_TOKEN"})
     assert "abc" not in json.dumps(RuntimeConfig(backends=(spec,)).to_dict())

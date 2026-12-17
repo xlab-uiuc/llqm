@@ -1,7 +1,7 @@
 """OpenQASM conversion into applications without altering the program."""
 
-from pathlib import Path
 import time
+from pathlib import Path
 
 import pytest
 

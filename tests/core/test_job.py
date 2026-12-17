@@ -2,17 +2,40 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from typing import cast
 
 import pytest
 
 from llqm.common.measurement import Measurement, MeasurementStatus
 from llqm.common.types import ResourceType
 from llqm.core import (
-    Application, Artifact, BudgetAdmissionError, BudgetState, CalibrationSnapshot, Classification, Constraints,
-    Continuation, ContinuationRun, ContinuationState, JobContext, JobStatus,
-    QPUOperation, ReportDisposition, ResourceUsage, Task, TaskReservation,
-    TaskResult, TaskResultStatus, TaskState, TaskType,
+    Application,
+    Artifact,
+    BudgetAdmissionError,
+    BudgetState,
+    CalibrationSnapshot,
+    Classification,
+    Constraints,
+    Continuation,
+    ContinuationRun,
+    ContinuationState,
+    JobContext,
+    JobStatus,
+    QPUOperation,
+    ReportDisposition,
+    ResourceUsage,
+    Task,
+    TaskReservation,
+    TaskResult,
+    TaskResultStatus,
+    TaskState,
+    TaskType,
 )
+from llqm.core.artifact import ArtifactKind
+
+# Test-only kinds outside ArtifactKind; Artifact accepts any non-empty kind string.
+MODEL = cast(ArtifactKind, "model")
+ESTIMATE = cast(ArtifactKind, "estimate")
 
 
 def observed(value):
@@ -240,7 +263,7 @@ def test_reserved_tasks_are_created_by_a_successful_staged_handler():
     ))
     _, outputs = publish(context, 'seed')
     claim = context.claim_continuation('creator')
-    artifact = Artifact(kind='model', output_name='model', data=object(), job_id=context.job_id,
+    artifact = Artifact(kind=MODEL, output_name='model', data=object(), job_id=context.job_id,
                         plan_version=0, producer_continuation_id='creator',
                         dependency_ids=(outputs[0].artifact_id,))
     task = replace(future[0], input_refs={'model': artifact.artifact_id})
@@ -293,7 +316,7 @@ def test_failed_or_invalidated_handler_discards_stage_but_counts_cost(invalidate
     register(context, expected={'estimate': 'estimate'})
     _, outputs = publish(context, usage=ResourceUsage(cpu_time_s=observed(1)))
     claim = context.claim_continuation('c', allow_uncertain=True)
-    artifact = Artifact(kind='estimate', output_name='estimate', data=1, job_id=context.job_id,
+    artifact = Artifact(kind=ESTIMATE, output_name='estimate', data=1, job_id=context.job_id,
                         plan_version=0, producer_continuation_id='c', dependency_ids=(outputs[0].artifact_id,))
     context.stage_continuation(claim, artifacts=(artifact,))
     if invalidate:
@@ -400,7 +423,7 @@ def test_handler_can_stage_using_its_bound_id_and_inline_invalidation_requests_r
     continuation, tasks = group(context, expected={'final': 'estimate'})
 
     def handler(inputs):
-        output = Artifact(output_name='final', kind='estimate', data=42, job_id=context.job_id,
+        output = Artifact(output_name='final', kind=ESTIMATE, data=42, job_id=context.job_id,
                           plan_version=0, producer_continuation_id='c', artifact_id='final',
                           dependency_ids=(inputs['t'][0].artifact_id,))
         context.stage_continuation('c', artifacts=(output,))
@@ -445,7 +468,7 @@ def test_invalid_staged_work_cannot_partially_publish_successful_outputs():
     register(context, expected={'final': 'estimate'})
     _, outputs = publish(context)
     claim = context.claim_continuation('c')
-    artifact = Artifact(output_name='final', kind='estimate', data=42, job_id=context.job_id,
+    artifact = Artifact(output_name='final', kind=ESTIMATE, data=42, job_id=context.job_id,
                         plan_version=0, producer_continuation_id='c', dependency_ids=(outputs[0].artifact_id,))
     downstream, tasks = group(context, cid='downstream', tids=('child',))
     bad = replace(tasks[0], input_refs={'missing': 'missing'})
@@ -654,7 +677,7 @@ def test_unreported_cancellation_of_invalid_work_does_not_block_completion():
     context.supersede(replacement, tasks=tasks)
     _, outputs = publish(context, 'r3')
     claim = context.claim_continuation('g2')
-    final = Artifact(output_name='final', kind='estimate', data=1, job_id=context.job_id, plan_version=1,
+    final = Artifact(output_name='final', kind=ESTIMATE, data=1, job_id=context.job_id, plan_version=1,
                      producer_continuation_id='g2', artifact_id='final',
                      dependency_ids=tuple(a.artifact_id for group in claim.inputs.values() for a in group))
     context.stage_continuation(claim, artifacts=(final,))
@@ -685,7 +708,7 @@ def test_budget_overrun_is_named_in_the_outcome_reason():
     register(context, expected={'final': 'estimate'})
     _, outputs = publish(context, usage=ResourceUsage(cpu_time_s=observed(0)))
     claim = context.claim_continuation('c', allow_uncertain=True)
-    final = Artifact(output_name='final', kind='estimate', data=1, job_id=context.job_id, plan_version=0,
+    final = Artifact(output_name='final', kind=ESTIMATE, data=1, job_id=context.job_id, plan_version=0,
                      producer_continuation_id='c', artifact_id='final',
                      dependency_ids=tuple(a.artifact_id for a in outputs))
     context.stage_continuation(claim, artifacts=(final,))
@@ -753,7 +776,7 @@ def completed_zne(context):
     for tid in ('a', 'b', 'c'):
         publish(context, tid, execution_calibration_snapshot_id='s1')
     claim = context.claim_continuation('zne')
-    final = Artifact(output_name='final', kind='estimate', data=1.0, job_id=context.job_id, plan_version=0,
+    final = Artifact(output_name='final', kind=ESTIMATE, data=1.0, job_id=context.job_id, plan_version=0,
                      producer_continuation_id='zne', artifact_id='final',
                      dependency_ids=tuple(a.artifact_id for g in claim.inputs.values() for a in g))
     context.stage_continuation(claim, artifacts=(final,))
@@ -963,7 +986,7 @@ def staged_final(context, *, candidate=True, **kwargs):
     # Stage an inline final artifact for 'c', optionally submitting it as the candidate.
     publish(context)
     claim = context.claim_continuation('c')
-    final = Artifact(output_name='final', kind='estimate', data=1, job_id=context.job_id, plan_version=0,
+    final = Artifact(output_name='final', kind=ESTIMATE, data=1, job_id=context.job_id, plan_version=0,
                      producer_continuation_id='c', artifact_id='final',
                      dependency_ids=(claim.inputs['t'][0].artifact_id,))
     context.stage_continuation(claim, artifacts=(final,),
@@ -997,7 +1020,7 @@ def test_candidate_must_be_one_staged_artifact():
     claim = context.claim_continuation('c')
     with pytest.raises(ValueError, match='staged by this continuation'):
         context.stage_continuation(claim, candidate_artifact_id='elsewhere')
-    final = Artifact(output_name='final', kind='estimate', data=1, job_id=context.job_id, plan_version=0,
+    final = Artifact(output_name='final', kind=ESTIMATE, data=1, job_id=context.job_id, plan_version=0,
                      producer_continuation_id='c', artifact_id='final',
                      dependency_ids=(claim.inputs['t'][0].artifact_id,))
     context.stage_continuation(claim, artifacts=(final,), candidate_artifact_id='final')

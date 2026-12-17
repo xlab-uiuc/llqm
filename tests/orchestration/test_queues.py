@@ -5,7 +5,14 @@ import pytest
 from llqm.common.measurement import MeasurementStatus
 from llqm.common.types import ResourceType
 from llqm.core import (
-    Application, Continuation, JobContext, QPUOperation, Task, TaskResult, TaskResultStatus, TaskType,
+    Application,
+    Continuation,
+    JobContext,
+    QPUOperation,
+    Task,
+    TaskResult,
+    TaskResultStatus,
+    TaskType,
 )
 from llqm.orchestration.result_queue import ResultQueue
 from llqm.orchestration.task_queue import TaskQueues

@@ -27,7 +27,7 @@ def view(backend_id="q", calibrated=False):
     return BackendView(description, object() if calibrated else None, snapshot)
 
 
-def layouts(backend_id, log_esp=None, *, candidates=True, choice=0):
+def layouts(backend_id, log_esp=None, *, candidates=True, choice: int | None = 0):
     metrics = {} if log_esp is None else {"log_esp": log_esp}
     found = [Layout(layout=[0, 1], optimization_level=1, seed_transpiler=0, accepted=True, metrics=metrics)]
     return Layouts(candidate_layouts=found if candidates else [], backend_id=backend_id, calibration_snapshot_id=None,
@@ -38,6 +38,7 @@ def test_transpiler_layout_imposes_nothing_and_ignores_hints():
     backend = view(calibrated=True)
     result = TranspilerLayout().select(app(layouts=("esp_best",)), backend)
     assert result.candidate_layouts == [] and result.selected is None and result.usable
+    assert backend.calibration is not None
     assert result.backend_id == "q" and result.calibration_snapshot_id == backend.calibration.snapshot_id
     assert TranspilerLayout().admission_problems(app(), view()) == ()
     assert TranspilerLayout().configuration == {"policy": "TranspilerLayout"}
@@ -49,7 +50,7 @@ def test_esp_layout_validates_settings_when_built():
     with pytest.raises(ValueError, match="optimization_level"):
         EspLayout(optimization_level=4)
     with pytest.raises(TypeError):
-        EspLayout(max_candidatez=2)  # A misspelled setting fails too.
+        EspLayout(max_candidatez=2)  # pyright: ignore[reportCallIssue]  (a misspelled setting fails too)
     policy = EspLayout("esp_worst", max_candidates=2)
     assert policy.configuration == {"policy": "EspLayout", "strategy": "esp_worst", "optimization_level": 3,
                                     "seed_transpiler": 0, "max_coupling_error": 0.1, "max_candidates": 2,

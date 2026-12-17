@@ -65,7 +65,7 @@ def test_qiskit_and_openqasm_inputs_estimate_the_exact_values(runtime):
     for application in (app(), app(source=QASM)):
         job = runtime.run(application, technique_options={"shots": 20_000, "seed": 4}, timeout=TIMEOUT)
         data = final(job).data
-        for value, error, ref in zip(data["values"], data["std_errors"], application.ideal_expectation_values):
+        for value, error, ref in zip(data["values"], data["std_errors"], application.ideal_expectation_values, strict=False):
             assert abs(value - ref) < 5 * error + 1e-9
         # Every basis circuit is its own QPU task, and all of its shots are counted.
         qpu = [t for t in job.tasks.values() if t.task_type.resource == "qpu"]
