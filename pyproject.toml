@@ -86,6 +86,15 @@ ignore = [
     "E501",  # line too long (handled by formatter)
 ]
 
+[tool.ruff.lint.flake8-bugbear]
+# Frozen dataclasses, so a shared default instance is safe (B008).
+extend-immutable-calls = [
+    "llqm.core.application.Hints",
+    "llqm.core.application.Constraints",
+    "llqm.core.result.ResourceUsage",
+    "llqm.common.measurement.Measurement",
+]
+
 # Add any per-file ignores here. For example, to ignore all errors in a file.
 #[tool.ruff.lint.per-file-ignores]
 

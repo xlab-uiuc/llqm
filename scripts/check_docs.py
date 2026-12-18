@@ -4,10 +4,10 @@ Discover files from the working tree so tracked and untracked documentation
 use the same check. External URLs and heading fragments are not validated.
 """
 
+import re
 from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
-import re
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
