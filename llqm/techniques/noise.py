@@ -211,7 +211,7 @@ class PauliLindbladNoiseModel:
         A gate occurring in several layers with different rates gets their
         mean, because Mitiq holds one representation per gate and qubits.
         """
-        from mitiq.pec.types import NoisyOperation, OperationRepresentation
+        from mitiq.pec.types.types import NoisyOperation, OperationRepresentation
         from qiskit import QuantumCircuit
         from qiskit.circuit.library import IGate, XGate, YGate, ZGate
 

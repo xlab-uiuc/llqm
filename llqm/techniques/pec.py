@@ -100,7 +100,7 @@ def build_pec_model(program: Any, plan: Any, *, parameters: Mapping[str, Any], t
 
     Returns ``{"model": PECModel, "baseline": PreparedCircuits}``.
     """
-    from mitiq import pec
+    from mitiq.pec.sampling import sample_circuit
 
     from llqm.techniques.noise import build_pauli_lindblad_model, local_depolarizing_representations
 
@@ -118,8 +118,8 @@ def build_pec_model(program: Any, plan: Any, *, parameters: Mapping[str, Any], t
                                            fallback_1q_error=fallback_1q_error, fallback_2q_error=fallback_2q_error)
         representations, summary = model.to_mitiq_representations(), model.summary()
         log_gamma = model.gate_local_log_gamma
-    _, _, gamma = pec.sample_circuit(compiled, representations, num_samples=1,
-                                     random_state=np.random.RandomState(0))
+    _, _, gamma = sample_circuit(compiled, representations, num_samples=1,
+                                 random_state=np.random.RandomState(0))
     gamma = float(gamma)
     log10_gamma = log_gamma / math.log(10) if log_gamma is not None else (
         math.log10(gamma) if math.isfinite(gamma) else math.inf)
@@ -136,15 +136,15 @@ def sample_pec_circuits(model: PECModel, plan: Any, *, indices: Sequence[int], s
     """
     import warnings
 
-    from mitiq import pec
+    from mitiq.pec.sampling import sample_circuit
 
     samples = []
     for index, seed in zip(indices, seeds, strict=False):
         state = np.random.RandomState(np.random.MT19937(np.random.SeedSequence(seed)))
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            circuits, signs, norm = pec.sample_circuit(model.compiled.copy(), model.representations,
-                                                       random_state=state, num_samples=1)
+            circuits, signs, norm = sample_circuit(model.compiled.copy(), model.representations,
+                                                   random_state=state, num_samples=1)
         # Operations without a representation are executed as they are (no cancellation).
         missing = [str(w.message) for w in caught if "No representation found" in str(w.message)]
         non_identity = [m for m in missing if not set(m.split("for", 1)[1]) <= set(" \n:─.Iq_0123456789")]

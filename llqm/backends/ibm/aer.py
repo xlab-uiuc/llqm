@@ -52,7 +52,7 @@ def fake_device_names() -> list[str]:
     """Return the names of the installed fake IBM devices (for example ``fake_fez``), sorted."""
     from qiskit_ibm_runtime.fake_provider import FakeProviderForBackendV2
 
-    return sorted(backend.name for backend in FakeProviderForBackendV2().backends())
+    return sorted(backend.name for backend in FakeProviderForBackendV2().backends() if backend.name)
 
 
 def fake_device(name: str) -> Any:

@@ -36,7 +36,7 @@ from typing import Any
 
 import numpy as np
 from mitiq.zne.inference import ExpFactory, LinearFactory, PolyFactory, RichardsonFactory
-from mitiq.zne.scaling import fold_gates_at_random, fold_global
+from mitiq.zne.scaling.folding import fold_gates_at_random, fold_global
 
 from llqm.backends.base import PYTHON_CPU, BackendDescription
 from llqm.common.types import JSONObject, JSONValue
