@@ -30,7 +30,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
@@ -53,6 +53,9 @@ from llqm.techniques.base import (
 )
 from llqm.techniques.estimation import estimate, measurement_plan, prepare_measured_circuits
 from llqm.techniques.unmitigated import estimate_artifact_data
+
+if TYPE_CHECKING:
+    from qiskit import QuantumCircuit
 
 __all__ = ["PEC", "PECModel", "build_pec_model", "sample_pec_circuits", "num_samples_for_gamma"]
 
@@ -148,7 +151,8 @@ def sample_pec_circuits(model: PECModel, plan: Any, *, indices: Sequence[int], s
         # Operations without a representation are executed as they are (no cancellation).
         missing = [str(w.message) for w in caught if "No representation found" in str(w.message)]
         non_identity = [m for m in missing if not set(m.split("for", 1)[1]) <= set(" \n:─.Iq_0123456789")]
-        sampled = circuits[0]
+        # The input is a qiskit circuit, so Mitiq returns one (its stubs give the QPROGRAM union).
+        sampled = cast("QuantumCircuit", circuits[0])
         sampled._layout = model.compiled.layout
         prepared = prepare_measured_circuits(sampled, plan, parameters={}, target=target, optimization_level=0,
                                              seed_transpiler=None, compiled=sampled)["prepared"]
